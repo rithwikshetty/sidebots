@@ -81,7 +81,7 @@ export default function Layout() {
     colors: { ...base.colors, primary: theme.tintInk, background: theme.bg, card: theme.bg, text: theme.ink, border: theme.line },
   };
 
-  // No screen has a title bar. Each one floats its own controls over its content.
+  // The home screen and a chat float their own controls over their content. A sheet has the system's bar.
   // The gesture root is what lets a row and a message follow a swipe.
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
@@ -117,17 +117,15 @@ export default function Layout() {
                           {/* What a phone that has just paired shows first, which only its own buttons leave. */}
                           <Stack.Screen name="paired" options={{ animation: "fade", gestureEnabled: false }} />
                           <Stack.Screen name="chat/[id]" options={CHAT_IN_PLACE} />
-                          <Stack.Screen name="new-agent" options={{ presentation: "formSheet", sheetAllowedDetents: [0.62, 1], sheetGrabberVisible: true }} />
+                          <Stack.Screen name="new-agent" options={{ ...SHEET_BAR, presentation: "formSheet", sheetAllowedDetents: [0.62, 1], sheetGrabberVisible: true }} />
                           {/* The drawer where what an agent answers with is chosen, which comes up over its chat and pulls up to show all of a long list. */}
-                          <Stack.Screen name="model/[id]" options={{ presentation: "formSheet", sheetAllowedDetents: [0.75, 1], sheetGrabberVisible: true }} />
-                          {/* An agent's page, a note or a job opened from it, an exchange between two agents, settings, usage and connections, each a sheet over what is behind. */}
+                          <Stack.Screen name="model/[id]" options={{ ...SHEET_BAR, presentation: "formSheet", sheetAllowedDetents: [0.75, 1], sheetGrabberVisible: true }} />
+                          {/* An agent's page and Settings, each a sheet over what is behind with screens of its own, which bring their bars. */}
                           <Stack.Screen name="agent/[id]" options={{ presentation: "modal" }} />
-                          <Stack.Screen name="note" options={{ presentation: "modal" }} />
-                          <Stack.Screen name="job" options={{ presentation: "modal" }} />
-                          <Stack.Screen name="exchange" options={{ presentation: "modal" }} />
                           <Stack.Screen name="settings" options={{ presentation: "modal" }} />
-                          <Stack.Screen name="usage" options={{ presentation: "modal" }} />
-                          <Stack.Screen name="connections" options={{ presentation: "modal" }} />
+                          {/* A job and an exchange between two agents, each a sheet of one screen. */}
+                          <Stack.Screen name="job" options={{ ...SHEET_BAR, presentation: "modal" }} />
+                          <Stack.Screen name="exchange" options={{ ...SHEET_BAR, ...CLEAR_BAR, presentation: "modal" }} />
                           <Stack.Screen
                             name="camera"
                             // Full screen and a quick fade, so the camera is up the moment it's chosen. The status bar is light on its black.
@@ -150,6 +148,12 @@ export default function Layout() {
     </GestureHandlerRootView>
   );
 }
+
+// A sheet of one screen shows the system's bar, with its title and buttons.
+const SHEET_BAR = { headerShown: true, title: "" } as const;
+
+// An exchange draws its own header and the fade under it, so its bar is clear over them.
+const CLEAR_BAR = { headerTransparent: true, scrollEdgeEffects: { top: "hidden", bottom: "hidden" } } as const;
 
 // A chat shows in place, and has no swipe back to the home screen under it.
 const CHAT_IN_PLACE = { animation: "none", gestureEnabled: false } as const;

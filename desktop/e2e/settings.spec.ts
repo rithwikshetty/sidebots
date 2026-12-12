@@ -1,9 +1,9 @@
 // Settings, in a dialog over the window: Usage, with the plan's limits and
 // what the agents used; Connections, the apps the agents can use as the
 // person; Phones, the phones paired with the computer and the code that
-// pairs another; and About. The phone's versions are mobile/src/app/usage.tsx
-// and connections.tsx, whose words these sections use, and the Mac's panel
-// and mac/Sources/PairView.swift for Phones.
+// pairs another; and About. The phone's versions are usage.tsx and
+// connections.tsx in mobile/src/app/settings, whose words these sections use,
+// and the Mac's panel and mac/Sources/PairView.swift for Phones.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";

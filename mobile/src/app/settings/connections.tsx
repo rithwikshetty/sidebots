@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { useRouter } from "expo-router";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Stack } from "expo-router";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
 import type { Connected } from "@server/contract";
 import { BrandLogo } from "@/components/BrandLogo";
@@ -15,7 +14,7 @@ import { connect, loadConnections, useConnections } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
 /**
- * The apps the person's agents can use as them, opened from the side menu:
+ * The apps the person's agents can use as them, which Settings opens:
  * each with its logo and what connecting it lets the agents do, or the account it is
  * connected as, and a button that connects it through the app's own sign-in
  * or removes it. It opens on what the phone last had, and what the computer
@@ -23,8 +22,6 @@ import { useTheme } from "@/lib/theme";
  */
 export default function ConnectionsPage() {
   const theme = useTheme();
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
   const connections = useConnections();
   const [failure, setFailure] = useState<string | null>(null);
   useEffect(() => {
@@ -35,15 +32,10 @@ export default function ConnectionsPage() {
     });
   }, []);
   return (
-    <View style={[styles.sheet, { backgroundColor: theme.bg }]}>
-      <Pressable onPress={() => router.back()} accessibilityRole="button" hitSlop={10} style={styles.done}>
-        <Text style={[styles.doneText, { color: theme.tintInk }]}>Done</Text>
-      </Pressable>
+    <>
+      <Stack.Title>Connections</Stack.Title>
       <LayoutAnimationConfig skipEntering>
-        <ScrollView contentContainerStyle={[styles.page, { paddingBottom: insets.bottom + 32 }]}>
-          <Text accessibilityRole="header" style={[styles.title, { color: theme.ink }]}>
-            Connections
-          </Text>
+        <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.page}>
           {connections ? (
             <Animated.View entering={SHOW}>
               <Section note="An app you connect is there for all your agents. You sign in on the app's own page, and what it gives Sidebots stays on your computer.">
@@ -60,7 +52,7 @@ export default function ConnectionsPage() {
           ) : null}
         </ScrollView>
       </LayoutAnimationConfig>
-    </View>
+    </>
   );
 }
 
@@ -93,12 +85,7 @@ function ConnectionRow({ connected }: { connected: Connected }) {
 const LOGO = 28;
 
 const styles = StyleSheet.create({
-  sheet: { flex: 1, width: "100%", maxWidth: 680, alignSelf: "center" },
-  page: { paddingHorizontal: 20 },
-  // Done stays at the sheet's top while the page scrolls under it.
-  done: { alignSelf: "flex-end", paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8 },
-  doneText: { fontSize: 17, fontWeight: "600" },
-  title: { fontSize: 28, fontWeight: "700", letterSpacing: 0.2 },
+  page: { width: "100%", maxWidth: 680, alignSelf: "center", paddingHorizontal: 16, paddingBottom: 32 },
   failure: { fontSize: 15, lineHeight: 20, marginTop: 24, paddingHorizontal: 4 },
   row: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 4, paddingVertical: 14 },
   about: { flex: 1, gap: 3 },

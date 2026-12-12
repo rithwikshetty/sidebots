@@ -1,5 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import Animated from "react-native-reanimated";
 import { FadingText } from "@/components/FadingText";
 import { HIDE, MOVE, SHOW } from "@/lib/motion";
@@ -26,24 +26,6 @@ export function Section({ title, note, children }: { title?: string; note?: stri
   );
 }
 
-export function SectionTabs<Id extends string>({ options, value, onChange }: { options: Record<Id, string>; value: Id; onChange: (id: Id) => void }) {
-  const theme = useTheme();
-  return (
-    <View accessibilityRole="tablist" style={styles.tabs}>
-      {(Object.keys(options) as Id[]).map((id) => (
-        <Pressable
-          key={id}
-          onPress={() => onChange(id)}
-          accessibilityRole="tab"
-          accessibilityState={{ selected: value === id }}
-          style={({ pressed }) => [styles.tab, { borderBottomColor: value === id ? theme.tintInk : "transparent", opacity: pressed ? 0.6 : 1 }]}>
-          <Text style={[styles.tabText, { color: value === id ? theme.ink : theme.ink2, fontWeight: value === id ? "600" : "400" }]}>{options[id]}</Text>
-        </Pressable>
-      ))}
-    </View>
-  );
-}
-
 /** The small title over a group, or over anything set out as one. */
 export function SectionTitle({ style, ...props }: ComponentProps<typeof Text>) {
   const theme = useTheme();
@@ -59,9 +41,6 @@ export function Rule() {
 const styles = StyleSheet.create({
   section: { marginTop: 24, gap: 8 },
   title: { fontSize: 20, fontWeight: "600", letterSpacing: -0.45, flexShrink: 1 },
-  tabs: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", columnGap: 12 },
-  tab: { minHeight: 44, minWidth: 44, maxWidth: "100%", alignItems: "center", justifyContent: "center", paddingVertical: 6, borderBottomWidth: 2 },
-  tabText: { fontSize: 15 },
   note: { fontSize: 14, lineHeight: 20 },
   rule: { height: StyleSheet.hairlineWidth, marginHorizontal: 4 },
 });

@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { useRouter } from "expo-router";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Stack } from "expo-router";
 import Animated, { LayoutAnimationConfig, useAnimatedStyle, withTiming } from "react-native-reanimated";
 import { PROVIDERS, USAGE_DAYS, type Day, type Limit, type Usage } from "@server/contract";
 import { dayLabel, listTime, nextTime } from "@client/time";
@@ -17,7 +16,7 @@ import { loadUsage, useAgents, useUsage } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
 /**
- * Where the person's plan or API credit goes, opened from the side menu.
+ * Where the person's plan or API credit goes, which Settings opens.
  * First, for each provider their agents sign in to with a plan, how much of
  * each of the plan's limits is left and when it resets, as the provider says
  * when the computer asks it. Then the last days, by cost or by tokens as the
@@ -29,8 +28,6 @@ import { useTheme } from "@/lib/theme";
  */
 export default function UsagePage() {
   const theme = useTheme();
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
   const usage = useUsage();
   const [failure, setFailure] = useState<string | null>(null);
   useEffect(() => {
@@ -41,15 +38,10 @@ export default function UsagePage() {
     });
   }, []);
   return (
-    <View style={[styles.sheet, { backgroundColor: theme.bg }]}>
-      <Pressable onPress={() => router.back()} accessibilityRole="button" hitSlop={10} style={styles.done}>
-        <Text style={[styles.doneText, { color: theme.tintInk }]}>Done</Text>
-      </Pressable>
+    <>
+      <Stack.Title>Usage</Stack.Title>
       <LayoutAnimationConfig skipEntering>
-        <ScrollView contentContainerStyle={[styles.page, { paddingBottom: insets.bottom + 32 }]}>
-          <Text accessibilityRole="header" style={[styles.title, { color: theme.ink }]}>
-            Usage
-          </Text>
+        <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.page}>
           {usage ? (
             <Animated.View entering={SHOW}>
               {usage.accounts.map((account) => (
@@ -62,7 +54,7 @@ export default function UsagePage() {
           ) : null}
         </ScrollView>
       </LayoutAnimationConfig>
-    </View>
+    </>
   );
 }
 
@@ -203,12 +195,7 @@ const BAR_LEAST = 2;
 const FADED = 0.35;
 
 const styles = StyleSheet.create({
-  sheet: { flex: 1, width: "100%", maxWidth: 680, alignSelf: "center" },
-  page: { paddingHorizontal: 20 },
-  // Done stays at the sheet's top while the page scrolls under it.
-  done: { alignSelf: "flex-end", paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8 },
-  doneText: { fontSize: 17, fontWeight: "600" },
-  title: { fontSize: 28, fontWeight: "700", letterSpacing: 0.2 },
+  page: { width: "100%", maxWidth: 680, alignSelf: "center", paddingHorizontal: 16, paddingBottom: 32 },
   failure: { fontSize: 15, lineHeight: 20, marginTop: 24, paddingHorizontal: 4 },
   row: { gap: 8, paddingHorizontal: 4, paddingVertical: 14 },
   agent: { flexDirection: "row", alignItems: "center", gap: 12 },

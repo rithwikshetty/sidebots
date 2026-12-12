@@ -37,8 +37,6 @@
   --muted: #6e6e73;
   --tooltip: #1d1d1f;
   --on-tooltip: #ffffff;
-  --scrollbar: rgb(0 0 0 / 16%);
-  --scrollbar-hover: rgb(0 0 0 / 30%);
   /* How much of an agent's colour shows in a wash of it, as on its row while its chat is open. */
   --chat-wash: 13%;
   /* What an agent says in its chat sits on, as a message bubble. */
@@ -76,8 +74,6 @@
     --muted: #5a5a5f;
     --tooltip: #2c2c2f;
     --on-tooltip: #f5f5f7;
-    --scrollbar: rgb(255 255 255 / 18%);
-    --scrollbar-hover: rgb(255 255 255 / 32%);
     --chat-wash: 22%;
     --bubble: #262629;
     --line-solid: #141414;
@@ -268,23 +264,6 @@
 
   ::selection {
     background: color-mix(in srgb, var(--tint-ink) 30%, transparent);
-  }
-
-  /* Thin scrollbars that sit over what scrolls. */
-  ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
-  ::-webkit-scrollbar-track,
-  ::-webkit-scrollbar-corner {
-    background: transparent;
-  }
-  ::-webkit-scrollbar-thumb {
-    background: var(--scrollbar);
-    border-radius: 3px;
-  }
-  ::-webkit-scrollbar-thumb:hover {
-    background: var(--scrollbar-hover);
   }
 }
 
