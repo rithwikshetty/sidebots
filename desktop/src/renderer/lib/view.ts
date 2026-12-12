@@ -34,7 +34,13 @@ export type OpenChat = { agentId: string; messageId?: string };
 /** The sidebar's width in pixels: what it starts at, and the least and most it can be dragged to. */
 export const SIDEBAR = { initial: 236, least: 220, most: 420 };
 /** The panel's width in pixels, and the most it takes of the window, as a fraction. */
-export const PANEL = { initial: 360, least: 360, share: 0.6 };
+export const PANEL = {
+  least: 360,
+  share: 0.6,
+  initial(width: number) {
+    return Math.max(this.least, Math.min(480, Math.round(width * 0.3)));
+  },
+};
 /** The least the chat is ever given, in pixels. */
 export const CHAT_LEAST = 380;
 // Below this window width, the panel lies over the chat as a sheet.
@@ -47,7 +53,7 @@ type View = {
   newAgent: boolean;
   searching: boolean;
   sidebar: { collapsed: boolean; width: number };
-  panelWidth: number;
+  panelWidth: number | undefined;
   // How many times the person has asked to write. Each is a new value, so the open chat hears every one.
   writes: number;
 };
@@ -71,7 +77,7 @@ let view: View = {
   newAgent: false,
   searching: false,
   sidebar: { collapsed: saved.sidebarCollapsed ?? false, width: saved.widths?.sidebar ?? SIDEBAR.initial },
-  panelWidth: saved.widths?.panel ?? PANEL.initial,
+  panelWidth: saved.widths?.panel,
   writes: 0,
 };
 const listeners = new Set<() => void>();
@@ -94,7 +100,7 @@ function useView<T>(pick: (view: View) => T): T {
 function keep(): void {
   const kept: Kept = { widths: {}, sidebarCollapsed: view.sidebar.collapsed, chat: view.chat?.agentId ?? null };
   if (view.sidebar.width !== SIDEBAR.initial) kept.widths.sidebar = view.sidebar.width;
-  if (view.panelWidth !== PANEL.initial) kept.widths.panel = view.panelWidth;
+  if (view.panelWidth !== undefined) kept.widths.panel = view.panelWidth;
   localStorage.setItem(KEPT_KEY, JSON.stringify(kept));
 }
 
@@ -235,11 +241,11 @@ export function columns(width: number, sidebar: { collapsed: boolean; width: num
 
 /** Sets the panel's width as the person drags it. `done` keeps it, once they let go. */
 export function setPanelWidth(width: number, done = false): void {
-  set({ panelWidth: width });
+  set({ panelWidth: done && width === PANEL.initial(window.innerWidth) ? undefined : width });
   if (done) keep();
 }
 
-export function usePanelWidth(): number {
+export function usePanelWidth(): number | undefined {
   return useView((view) => view.panelWidth);
 }
 

@@ -67,7 +67,8 @@ export function Frame() {
   const { sidebarWidth, room, sheet } = columns(width, sidebar);
   const sidebarShown = sidebar.collapsed ? 0 : sidebarWidth;
   const panelMost = sheet ? width * PANEL.share : Math.min(width * PANEL.share, room);
-  const panelWidth = clamp(keptPanelWidth, PANEL.least, panelMost);
+  const initial = PANEL.initial(width);
+  const panelWidth = clamp(keptPanelWidth ?? initial, PANEL.least, panelMost);
   const beside = panel !== null && !sheet;
 
   const toggle = <IconButton icon={PanelLeft} label={sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} shortcut={shortcut("B")} onClick={toggleSidebar} data-testid="toggle-sidebar" />;
@@ -96,13 +97,13 @@ export function Frame() {
         </ColumnProvider>
         {panel && sheet ? <div aria-hidden onClick={closePanel} className="absolute inset-0 z-20 animate-fade-in bg-scrim" /> : null}
       </main>
-      {panel ? <PanelColumn view={panel} width={panelWidth} most={panelMost} sheet={sheet} end={buttons} /> : null}
+      {panel ? <PanelColumn view={panel} initial={initial} width={panelWidth} most={panelMost} sheet={sheet} end={buttons} /> : null}
     </div>
   );
 }
 
 /** The panel's column: its top bar, with its title, the buttons for what can be done with what it shows and one that closes it, and what it shows. Esc closes it while focus is inside it. */
-function PanelColumn({ view, width, most, sheet, end }: { view: PanelView; width: number; most: number; sheet: boolean; end: number }) {
+function PanelColumn({ view, initial, width, most, sheet, end }: { view: PanelView; initial: number; width: number; most: number; sheet: boolean; end: number }) {
   const close = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented) return;
     event.preventDefault();
@@ -118,7 +119,7 @@ function PanelColumn({ view, width, most, sheet, end }: { view: PanelView; width
       style={{ ...useChatTint(view.agentId), width }}
       className={cn("relative flex h-full shrink-0 flex-col", view.kind === "agent" ? "bg-sidebar" : "border-l border-line bg-canvas", sheet && "fixed inset-y-0 right-0 z-30 animate-sheet-in shadow-sheet")}
     >
-      <Resizer side="left" label="Panel width" width={width} least={PANEL.least} most={most} initial={PANEL.initial} onResize={setPanelWidth} />
+      <Resizer side="left" label="Panel width" width={width} least={PANEL.least} most={most} initial={initial} onResize={setPanelWidth} />
       <ColumnProvider value={{ start: view.kind === "agent" ? 22 : 16, end }}>
         <Panel view={view} />
       </ColumnProvider>

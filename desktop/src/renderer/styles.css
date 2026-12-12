@@ -123,7 +123,7 @@
   /* The message field's corners, which follow the round buttons at its edge. */
   --radius-composer: 22px;
 
-  /* How wide a chat's column grows: 52rem of messages and composer, and the 1rem padding each side. */
+  /* How wide the messages and composer grow, including their padding. */
   --container-chat: 54rem;
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);

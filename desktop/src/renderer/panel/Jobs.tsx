@@ -207,11 +207,10 @@ export function JobEditor({ agentId, job, onDone }: { agentId: string; job: Job 
           <label className="flex flex-col gap-1.5">
             <span className={label}>Instructions</span>
             <textarea
-              className={cn(field, "min-h-20 resize-y text-message")}
+              className={cn(field, "field-sizing-content min-h-[6lh] resize-none text-message")}
               value={draft.what}
               onChange={(event) => change({ what: event.target.value })}
               placeholder="What should the agent do each time this runs?"
-              rows={3}
               data-testid="job-what-field"
             />
           </label>
