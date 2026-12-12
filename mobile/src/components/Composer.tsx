@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { PixelRatio, Pressable, StyleSheet, Text, TextInput, View, type TextInputInstance, type TextStyle } from "react-native";
+import { Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View, type TextInputInstance, type TextStyle } from "react-native";
 import Animated, { FadeIn, LayoutAnimationConfig, useAnimatedStyle, useReducedMotion, withTiming } from "react-native-reanimated";
 import { ArrowUp, Mic, Plus, Square } from "lucide-react-native";
 import type { AgentWithLatest } from "@server/contract";
@@ -21,13 +21,11 @@ const MAX_LINES = 6;
 const FIELD_MAX_SCALE = 2;
 const INSET = 6;
 const BUTTON = 36;
-const RADIUS = 24;
-// The bottom right holds the model and Send, with the microphone between them on a phone that can dictate.
-const TRAILING = canDictate ? BUTTON * 3 + 8 : BUTTON * 2 + 4;
+const RADIUS = 28;
 // Where the text sits in each shape. At rest it shares one line with the
 // buttons; while typing it fills the card above them.
 const TEXT_FRAME = {
-  resting: { left: INSET + BUTTON + 4, right: INSET + TRAILING + 6, top: INSET },
+  resting: { left: INSET + BUTTON + 8, right: INSET + BUTTON * 2 + 10, top: INSET },
   typing: { left: 16, right: 16, top: 16 },
 };
 // The tray sits at the card's top, its tiles' remove targets reaching to the
@@ -41,18 +39,15 @@ const ATTACH_ACTIONS: (MessageMenuAction & { id: PickSource })[] = [
 ];
 
 /**
- * The message field, as Assist's: + at the bottom left, which opens a menu
- * of Photos, Camera and Files, and the round Send at the bottom right, with
- * the microphone before it on iOS 26 and later and the agent's model before
- * that. The model button shows its provider's logo and opens
+ * The message field has a + menu for Photos, Camera and Files, the agent's
+ * model and, on iOS 26 and later, a microphone. The model button shows its provider's logo and opens
  * the drawer where what the agent answers with is chosen. At rest the field
  * is one slim line between the buttons. With focus, a draft or attachments,
  * it shows the model and effort and opens into a card with the text above the
  * buttons, growing with the text up to about six lines, then scrolling;
  * picked photos and files sit in a tray above the text. A message can go
  * with only photos or files. While the agent works and there is nothing to
- * send, Send is Stop, so stopping is one tap on the button the person
- * already uses. A tap on the microphone turns the buttons away for the
+ * send, the field shows Stop. A tap on the microphone turns the buttons away for the
  * dictation row, whose ✓ adds what the person said to the end of the text.
  * The field keeps what the person has typed, so typing draws the field again
  * and nothing around it, and the words are there when they leave the chat
@@ -106,7 +101,8 @@ export function Composer({
   const [contentHeight, setContentHeight] = useState(0);
   // The field's font as this phone draws it, which says where its capitals sit.
   const [font, setFont] = useState<LineFont | null>(null);
-  const lineHeight = LINE_HEIGHT * Math.min(PixelRatio.getFontScale(), FIELD_MAX_SCALE);
+  const { fontScale } = useWindowDimensions();
+  const lineHeight = LINE_HEIGHT * Math.min(fontScale, FIELD_MAX_SCALE);
   const maxHeight = lineHeight * MAX_LINES;
   const canSend = value.trim().length > 0 || attachments.length > 0;
   // With nothing to send, the button stops the agent's work instead.
@@ -124,9 +120,10 @@ export function Composer({
   }, [value]);
 
   const frame = open ? TEXT_FRAME.typing : TEXT_FRAME.resting;
+  const right = frame.right + (!open && stops && canDictate ? BUTTON + 4 : 0);
   const textTop = hasTray ? TRAY_SPACE + 10 : frame.top;
-  const textHeight = open ? Math.min(Math.max(contentHeight, lineHeight * 2), maxHeight) : BUTTON;
-  const fieldHeight = open ? textTop + textHeight + 4 + BUTTON + INSET : BUTTON + INSET * 2;
+  const textHeight = open ? Math.min(Math.max(contentHeight, lineHeight * 2), maxHeight) : Math.max(BUTTON, lineHeight);
+  const fieldHeight = open ? textTop + textHeight + 4 + BUTTON + INSET : textHeight + INSET * 2;
   const layout = reduceMotion ? undefined : MOVE;
   const turn = <T,>(animation: T) => (reduceMotion ? undefined : animation);
 
@@ -157,9 +154,9 @@ export function Composer({
   };
 
   return (
-    <Animated.View layout={layout} style={[styles.field, { height: fieldHeight, borderColor: theme.line, backgroundColor: theme.card }]}>
+    <Animated.View layout={layout} style={[styles.field, { height: fieldHeight, backgroundColor: theme.field }]}>
       <View
-        style={[styles.measure, { left: frame.left, right: frame.right }]}
+        style={[styles.measure, { left: frame.left, right }]}
         pointerEvents="none"
         importantForAccessibility="no-hide-descendants"
         accessibilityElementsHidden>
@@ -179,7 +176,7 @@ export function Composer({
           {"​"}
         </Text>
       </View>
-      <Animated.View layout={layout} style={[styles.textFrame, { left: frame.left, right: frame.right, top: textTop, height: textHeight }]}>
+      <Animated.View layout={layout} style={[styles.textFrame, { left: frame.left, right, top: textTop, height: textHeight }]}>
         <Animated.View style={[styles.turning, textAway]} pointerEvents={dictating && !open ? "none" : "auto"}>
           <TextInput
             ref={inputRef}
@@ -229,34 +226,36 @@ export function Composer({
                 onAction={({ nativeEvent }) => attach(nativeEvent.id as PickSource)}
                 style={styles.attach}>
                 <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none" style={{ opacity: attachDisabled ? 0.35 : 1 }}>
-                  <IconButton icon={Plus} label="Add photos and files" iconSize={19} color={theme.ink2} onPress={() => undefined} />
+                  <IconButton icon={Plus} label="Add photos and files" iconSize={22} color={theme.ink} onPress={() => undefined} />
                 </View>
               </MessageMenuView>
             </Animated.View>
             <Animated.View entering={turn(BUTTONS_ENTERING)} exiting={turn(BUTTONS_EXITING)} style={[styles.corner, styles.trailing, open && styles.openTrailing]}>
               <ModelButton agent={agent} display={open ? "short" : "icon"} />
-              {canDictate ? <IconButton icon={Mic} label="Dictate" iconSize={19} color={theme.ink2} onPress={() => void dictation.start()} /> : null}
-              <Animated.View style={sendStyle}>
-                <Pressable
-                  onPress={() => (stops ? onStop() : canSend && void send())}
-                  disabled={!canSend && !stops}
-                  accessibilityRole="button"
-                  accessibilityLabel={stops ? "Stop" : "Send message"}
-                  accessibilityState={{ disabled: !canSend && !stops }}
-                  hitSlop={8}
-                  style={({ pressed }) => [styles.round, { backgroundColor: theme.tint, opacity: pressed ? 0.75 : 1 }]}>
-                  {/* The arrow and the square fade through each other as the button changes what it does. */}
-                  {stops ? (
-                    <Animated.View key="stop" entering={SHOW} exiting={HIDE} style={styles.glyph}>
-                      <Square size={13} strokeWidth={2.5} color={theme.onTint} fill={theme.onTint} />
-                    </Animated.View>
-                  ) : (
-                    <Animated.View key="send" entering={SHOW} exiting={HIDE} style={styles.glyph}>
-                      <ArrowUp size={18} strokeWidth={2.5} color={theme.onTint} />
-                    </Animated.View>
-                  )}
-                </Pressable>
-              </Animated.View>
+              {canDictate ? <IconButton icon={Mic} label="Dictate" iconSize={21} color={theme.ink} onPress={() => void dictation.start()} /> : null}
+              {open || stops || !canDictate ? (
+                <Animated.View style={sendStyle}>
+                  <Pressable
+                    onPress={() => (stops ? onStop() : canSend && void send())}
+                    disabled={!canSend && !stops}
+                    accessibilityRole="button"
+                    accessibilityLabel={stops ? "Stop" : "Send message"}
+                    accessibilityState={{ disabled: !canSend && !stops }}
+                    hitSlop={8}
+                    style={({ pressed }) => [styles.round, { backgroundColor: theme.tint, opacity: pressed ? 0.75 : 1 }]}>
+                    {/* The arrow and the square fade through each other as the button changes what it does. */}
+                    {stops ? (
+                      <Animated.View key="stop" entering={SHOW} exiting={HIDE} style={styles.glyph}>
+                        <Square size={13} strokeWidth={2.5} color={theme.onTint} fill={theme.onTint} />
+                      </Animated.View>
+                    ) : (
+                      <Animated.View key="send" entering={SHOW} exiting={HIDE} style={styles.glyph}>
+                        <ArrowUp size={18} strokeWidth={2.5} color={theme.onTint} />
+                      </Animated.View>
+                    )}
+                  </Pressable>
+                </Animated.View>
+              ) : null}
             </Animated.View>
           </>
         )}
@@ -278,12 +277,12 @@ type LineFont = { ascender: number; capHeight: number };
  * measured the line takes half the room it leaves.
  */
 function restingLine(font: LineFont | null, lineHeight: number): TextStyle {
-  const paddingTop = font ? BUTTON / 2 + font.capHeight / 2 - font.ascender : (BUTTON - lineHeight) / 2;
+  const paddingTop = Math.max(0, font ? BUTTON / 2 + font.capHeight / 2 - font.ascender : (BUTTON - lineHeight) / 2);
   return { paddingTop, textAlignVertical: "top" };
 }
 
 const styles = StyleSheet.create({
-  field: { borderRadius: RADIUS, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  field: { borderRadius: RADIUS, borderCurve: "continuous", overflow: "hidden" },
   measure: { position: "absolute", top: 0, opacity: 0 },
   text: { includeFontPadding: false, fontWeight: "400", fontSize: FONT_SIZE },
   textFrame: { position: "absolute" },

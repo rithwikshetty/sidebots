@@ -184,7 +184,7 @@ test.describe("an agent's page", () => {
     await expect(section.getByRole("heading", { name: "Usage, last 7 days" })).toBeVisible();
     const used = usedBy(await usage(server), atlas.id);
     expect(used.map((each) => each.kind)).toEqual(["reply", "memory"]);
-    const rows = section.locator(":scope > div > div");
+    const rows = section.locator(":scope > div");
     await expect(rows).toHaveCount(used.length);
     for (const [index, each] of used.entries()) {
       await expect(rows.nth(index)).toContainText(KINDS[each.kind]);
@@ -273,31 +273,44 @@ test.describe("an agent's page", () => {
 test.describe("an agent's jobs and memory", () => {
   test.use({ world: "seeded" });
 
+  test("a scheduled reply opens its editor and the chat header toggles Jobs", async ({ page, server }) => {
+    const planner = await agentNamed(server, "Planner");
+    await openChat(page, planner.id);
+    await page.getByTestId("job-link").filter({ hasText: "Morning brief" }).last().click();
+    await expect(page.getByTestId("job-title-field")).toHaveValue("Morning brief");
+    await page.getByTestId("job-editor").getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByRole("radio", { name: "Jobs" })).toBeChecked();
+    await page.getByTestId("chat-jobs").click();
+    await expect(page.getByTestId("panel")).toHaveCount(0);
+    await page.getByTestId("chat-jobs").click();
+    await expect(page.getByTestId("job")).toHaveCount(3);
+  });
+
   test("lists each job with its title, what it does, its schedule in words and when it next runs", async ({ page, server }) => {
     const planner = await agentNamed(server, "Planner");
     await openAgentPage(page, planner.id);
-    await page.getByRole("radio", { name: "Jobs & memory" }).click();
+    await page.getByRole("radio", { name: "Jobs" }).click();
     const { jobs } = await about(server, planner.id);
     expect(jobs).toHaveLength(3);
     const rows = page.getByTestId("job");
     await expect(rows).toHaveCount(3);
+    jobs.sort((a, b) => a.next_at! - b.next_at!);
     for (const [index, job] of jobs.entries()) {
       await expect(rows.nth(index).getByTestId("job-title")).toHaveText(job.title);
+      await rows.nth(index).getByTestId("job-title").click();
       await expect(rows.nth(index)).toContainText(job.what);
       await expect(rows.nth(index).getByTestId("job-when")).toContainText(`${scheduleWords(job.schedule)} · Next ${await nextTimeInWindow(page, job.next_at!)}`);
     }
   });
 
-  test("Delete in a job's menu asks first, then the job is gone from the page and the server", async ({ page, server }) => {
+  test("Delete in an expanded job asks first, then the job is gone from the page and the server", async ({ page, server }) => {
     const planner = await agentNamed(server, "Planner");
     await openAgentPage(page, planner.id);
-    await page.getByRole("radio", { name: "Jobs & memory" }).click();
+    await page.getByRole("radio", { name: "Jobs" }).click();
     const [first] = (await about(server, planner.id)).jobs;
-    const row = page.getByTestId("job").filter({ hasText: first.what });
-    const remove = async () => {
-      await row.getByRole("button", { name: `Actions for ${first.title}` }).click();
-      await page.getByRole("menuitem", { name: "Delete" }).click();
-    };
+    const row = page.getByTestId("job").filter({ hasText: first.title });
+    await row.getByTestId("job-title").click();
+    const remove = () => row.getByRole("button", { name: "Delete" }).click();
     await remove();
     const confirm = page.getByTestId("confirm");
     await expect(confirm).toContainText(`Delete "${first.title}"?`);
@@ -310,10 +323,10 @@ test.describe("an agent's jobs and memory", () => {
     await until(() => about(server, planner.id), (now) => now.jobs.length === 2 && !now.jobs.some((job) => job.id === first.id));
   });
 
-  test("New job makes a job, Edit changes it, its switch pauses it, and Run now runs it", async ({ page, server }) => {
+  test("New job makes a job, Edit changes it, Pause suspends it, and Run now runs it", async ({ page, server }) => {
     const planner = await agentNamed(server, "Planner");
     await openAgentPage(page, planner.id);
-    await page.getByRole("radio", { name: "Jobs & memory" }).click();
+    await page.getByRole("radio", { name: "Jobs" }).click();
     await page.getByTestId("new-job").click();
     const editor = page.getByTestId("job-editor");
     await expect(editor.getByTestId("job-title-field")).toBeFocused();
@@ -326,36 +339,34 @@ test.describe("an agent's jobs and memory", () => {
     await editor.getByTestId("job-minutes-field").fill("30");
     await editor.getByTestId("save-job").click();
     await expect(editor).toHaveCount(0);
-    const row = page.getByTestId("job").filter({ hasText: "Remind Tester to water the plants." });
+    const row = page.getByTestId("job").filter({ hasText: /plants/i });
     await expect(row.getByTestId("job-title")).toHaveText("Plants");
+    await row.getByTestId("job-title").click();
     await expect(row.getByTestId("job-when")).toContainText("Every 30 min · Next ");
     const made = (await until(() => about(server, planner.id), (now) => now.jobs.some((job) => job.title === "Plants"))).jobs.find((job) => job.title === "Plants")!;
     expect([made.schedule, made.enabled]).toEqual([{ type: "every", minutes: 30 }, true]);
 
     // Edit opens the job as it is, and saves what changed.
-    await row.getByRole("button", { name: "Actions for Plants" }).click();
-    await page.getByRole("menuitem", { name: "Edit" }).click();
+    await row.getByRole("button", { name: "Edit" }).click();
     await expect(editor.getByTestId("job-minutes-field")).toHaveValue("30");
     await editor.getByTestId("job-title-field").fill("Water the plants");
     await editor.getByTestId("save-job").click();
     await expect(row.getByTestId("job-title")).toHaveText("Water the plants");
     await until(() => about(server, planner.id), (now) => now.jobs.some((job) => job.id === made.id && job.title === "Water the plants" && job.next_at === made.next_at));
 
-    // Its switch pauses it, and it says so.
-    await row.getByRole("switch", { name: "Run Water the plants" }).click();
+    await row.getByRole("button", { name: "Pause" }).click();
     await expect(row.getByTestId("job-when")).toContainText("Every 30 min · Paused");
     await until(() => about(server, planner.id), (now) => now.jobs.some((job) => job.id === made.id && !job.enabled));
 
     // Run now runs it all the same.
-    await row.getByRole("button", { name: "Actions for Water the plants" }).click();
-    await page.getByRole("menuitem", { name: "Run now" }).click();
+    await row.getByRole("button", { name: "Run now" }).click();
     await until(() => about(server, planner.id), (now) => now.jobs.some((job) => job.id === made.id && job.run_count === 1));
   });
 
   test("the instructions open as a note in rich text, and back returns to the page on the same tab", async ({ page, server }) => {
     const planner = await agentNamed(server, "Planner");
     await openAgentPage(page, planner.id);
-    await page.getByRole("radio", { name: "Jobs & memory" }).click();
+    await page.getByRole("radio", { name: "Memory" }).click();
     await expect(page.getByTestId("open-instructions")).toContainText("You are Planner, one of Tester's agents in Sidebots.");
     await page.getByTestId("open-instructions").click();
     const note = page.getByTestId("note");
@@ -365,14 +376,14 @@ test.describe("an agent's jobs and memory", () => {
     await expect(page.getByTestId("panel-title")).toContainText("Planner");
     await page.getByRole("button", { name: "Back to Planner" }).click();
     await expect(page.getByTestId("agent-page")).toBeVisible();
-    await expect(page.getByRole("radio", { name: "Jobs & memory" })).toBeChecked();
-    await expect(page.getByTestId("job")).toHaveCount(3);
+    await expect(page.getByRole("radio", { name: "Memory" })).toBeChecked();
+    await expect(page.getByTestId("memory")).toHaveCount(4);
   });
 
   test("each memory opens as a note under its description, with its markdown drawn", async ({ page, server }) => {
     const planner = await agentNamed(server, "Planner");
     await openAgentPage(page, planner.id);
-    await page.getByRole("radio", { name: "Jobs & memory" }).click();
+    await page.getByRole("radio", { name: "Memory" }).click();
     const memories = page.getByTestId("memory");
     await expect(memories).toHaveCount(4);
     await memories.filter({ hasText: "Birthdays, and who is who" }).click();
@@ -380,7 +391,7 @@ test.describe("an agent's jobs and memory", () => {
     await expect(note.getByRole("heading", { name: "Birthdays, and who is who" })).toBeVisible();
     await expect(note.getByRole("listitem")).toHaveText(["Mum: Helen, birthday 2 March", "Dad: Rob, birthday 28 November, likes coffee and cricket", "Sister: Priya, birthday 14 December, vegetarian"]);
     await page.getByTestId("note-back").click();
-    await expect(page.getByRole("radio", { name: "Jobs & memory" })).toBeChecked();
+    await expect(page.getByRole("radio", { name: "Memory" })).toBeChecked();
     await memories.filter({ hasText: "When Tester works" }).click();
     await expect(note).toContainText("Works 9 to 5:30, Monday to Friday.");
   });
@@ -389,8 +400,9 @@ test.describe("an agent's jobs and memory", () => {
     const pip = await agentNamed(server, "Pip");
     rmSync(join(server.home, "agents", pip.id, PROVIDERS.codex.instructions), { force: true });
     await openAgentPage(page, pip.id);
-    await page.getByRole("radio", { name: "Jobs & memory" }).click();
+    await page.getByRole("radio", { name: "Jobs" }).click();
     await expect(page.getByTestId("agent-jobs")).toContainText("None. Make one here, or ask the agent to remind you of something or keep an eye on something.");
+    await page.getByRole("radio", { name: "Memory" }).click();
     await expect(page.getByTestId("agent-memory")).toContainText("Nothing yet. It saves what it learns as you talk.");
     await expect(page.getByTestId("open-instructions")).toHaveText("Nothing yet.");
     await page.getByTestId("open-instructions").click();
@@ -400,12 +412,13 @@ test.describe("an agent's jobs and memory", () => {
   test("a job saved in the chat shows on the page", async ({ page, server }) => {
     const pip = await agentNamed(server, "Pip");
     await openAgentPage(page, pip.id);
-    await page.getByRole("radio", { name: "Jobs & memory" }).click();
+    await page.getByRole("radio", { name: "Jobs" }).click();
     await expect(page.getByTestId("agent-jobs")).toContainText("None. Make one here, or ask the agent to remind you of something or keep an eye on something.");
     await server.say(pip.id, "/job");
     // The page stays open, and shows the job once the turn that saved it has ended.
     await expect(page.getByTestId("job")).toHaveCount(1);
-    await expect(page.getByTestId("job")).toContainText("Daily at 07:30");
+    await page.getByTestId("job-title").click();
+    await expect(page.getByTestId("job-when")).toContainText("Daily at 07:30");
     await expect(page.getByTestId("agent-jobs")).not.toContainText("None.");
     expect((await about(server, pip.id)).jobs).toHaveLength(1);
   });
@@ -431,7 +444,7 @@ test.describe("an agent's jobs and memory", () => {
     expect(usedBy(await usage(server), pip.id)).toMatchObject([{ kind: "reply", turns: 2 }]);
 
     // A job removed on another device is gone from the open page once the agent next says something.
-    await page.getByRole("radio", { name: "Jobs & memory" }).click();
+    await page.getByRole("radio", { name: "Jobs" }).click();
     await server.say(pip.id, "/job");
     await expect(page.getByTestId("job")).toHaveCount(1);
     const [job] = (await about(server, pip.id)).jobs;
@@ -705,7 +718,7 @@ test.describe("the panel's frame", () => {
     await page.getByTestId("close-panel").click();
     await expect(page.getByTestId("panel")).toBeHidden();
     await page.getByTestId("chat-agent").click();
-    await page.getByRole("radio", { name: "Jobs & memory" }).click();
+    await page.getByRole("radio", { name: "Jobs" }).click();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("panel")).toBeHidden();
     // The chat stays open behind it.
@@ -715,13 +728,13 @@ test.describe("the panel's frame", () => {
   test("the panel is dragged wider and narrower within its limits", async ({ page, server, setWindowSize }) => {
     await setWindowSize(1400, 900);
     await openAgentPage(page, (await agentNamed(server, "Atlas")).id);
-    // It opens at 480, its first width.
-    await expect.poll(() => panelWidth(page)).toBe(480);
+    // It opens at 360, its first width.
+    await expect.poll(() => panelWidth(page)).toBe(360);
     await dragPanelEdge(page, -100);
-    await expect.poll(() => panelWidth(page)).toBe(580);
-    // At most it leaves the sidebar its 280 and the chat its 380.
+    await expect.poll(() => panelWidth(page)).toBe(460);
+    // At most it leaves the sidebar its 236 and the chat its 380.
     await dragPanelEdge(page, -600);
-    await expect.poll(() => panelWidth(page)).toBe(1400 - 280 - 380);
+    await expect.poll(() => panelWidth(page)).toBe(1400 - 236 - 380);
     await dragPanelEdge(page, 900);
     await expect.poll(() => panelWidth(page)).toBe(360);
     await expect(page.getByRole("separator", { name: "Panel width" })).toHaveAttribute("aria-valuenow", "360");
@@ -753,9 +766,9 @@ test.describe("the panel's frame", () => {
   test("the sheet at the smallest window is still usable", async ({ page, server, setWindowSize }) => {
     await setWindowSize(760, 520);
     await openAgentPage(page, (await agentNamed(server, "Atlas")).id);
-    const box = (await page.getByTestId("panel").boundingBox())!;
-    expect(box.width).toBeGreaterThanOrEqual(360);
-    expect(box.width).toBeLessThanOrEqual(760 * 0.6 + 1);
+    const width = await panelWidth(page);
+    expect(width).toBeGreaterThanOrEqual(360);
+    expect(width).toBeLessThanOrEqual(760 * 0.6);
     await expect(page.getByTestId("delete-agent")).toBeAttached();
     await page.getByTestId("delete-agent").scrollIntoViewIfNeeded();
     await expect(page.getByTestId("delete-agent")).toBeInViewport();
@@ -794,10 +807,10 @@ test.describe("pictures for review @shots", () => {
     const views: [string, () => Promise<void>][] = [
       ["agent-settings", async () => openAgentPage(page, atlas.id)],
       [
-        "agent-jobs-memory",
+        "agent-jobs",
         async () => {
           await openAgentPage(page, planner.id);
-          await page.getByRole("radio", { name: "Jobs & memory" }).click();
+          await page.getByRole("radio", { name: "Jobs" }).click();
         },
       ],
       [
@@ -811,7 +824,7 @@ test.describe("pictures for review @shots", () => {
         "note-memory",
         async () => {
           await openAgentPage(page, planner.id);
-          await page.getByRole("radio", { name: "Jobs & memory" }).click();
+          await page.getByRole("radio", { name: "Memory" }).click();
           await page.getByTestId("memory").filter({ hasText: "Birthdays" }).click();
         },
       ],
@@ -819,7 +832,7 @@ test.describe("pictures for review @shots", () => {
         "note-instructions",
         async () => {
           await openAgentPage(page, planner.id);
-          await page.getByRole("radio", { name: "Jobs & memory" }).click();
+          await page.getByRole("radio", { name: "Memory" }).click();
           await page.getByTestId("open-instructions").click();
         },
       ],
@@ -862,6 +875,7 @@ test.describe("pictures for review @shots", () => {
           await open();
           if ((await panelWidth(page)) !== width) await setPanelTo(page, width);
           await shoot(`${name}-${scheme}-${width}`);
+          if (name === "agent-edit") await page.getByTestId("cancel-edit").click();
         }
       }
       if (await page.getByTestId("panel").isVisible()) await page.getByTestId("close-panel").click();

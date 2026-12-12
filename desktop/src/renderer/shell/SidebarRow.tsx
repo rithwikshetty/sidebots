@@ -12,14 +12,12 @@ import { Avatar } from "../ui/Avatar.tsx";
 import { IconButton } from "../ui/Button.tsx";
 import { ContextMenu, Menu, type MenuEntry } from "../ui/Menu.tsx";
 
-
-/** What every row of the sidebar shares: its height, its corners, and how it answers the pointer. */
-export const ROW = "flex min-h-14 w-full items-center gap-2.5 rounded-lg px-2 text-left transition-colors duration-150 ease-out";
+/** What every row of the sidebar shares: its height, its spacing, and how it answers the pointer. */
+export const ROW = "relative flex min-h-15.5 w-full items-center gap-3 px-4 text-left transition-colors duration-150 ease-out";
 
 /**
  * An agent as a row of the sidebar, which opens its chat. A `selected` row
- * is the chat that is open, washed in the agent's colour, where what reads
- * second takes the ink that reads on the wash. A right-click on
+ * marks the open chat with a line in the agent's colour. A right-click on
  * it, or the button that shows as the pointer rests on it, offers what can
  * be done to it: mute, hide and delete.
  */
@@ -27,7 +25,7 @@ export function AgentRow({ agent, online, selected, onOpen }: { agent: AgentWith
   const color = useChatColor(agent);
   const entries = agentActions(agent);
   return (
-    <ContextMenu entries={entries} className="group/row relative block px-2">
+    <ContextMenu entries={entries} className="group/row relative block">
       <button
         type="button"
         data-row
@@ -35,11 +33,11 @@ export function AgentRow({ agent, online, selected, onOpen }: { agent: AgentWith
         aria-current={selected || undefined}
         onClick={onOpen}
         style={color ? ({ "--chat": color } as CSSProperties) : undefined}
-        className={cn(ROW, selected ? "bg-chat-wash [--ink2:var(--ink2-wash)]" : "hover:bg-hover active:bg-press", "focus-visible:-outline-offset-2")}
+        className={cn(ROW, "group hover:bg-hover focus-visible:-outline-offset-2 active:bg-press", selected && "before:absolute before:left-0 before:h-7 before:w-[3px] before:rounded-r-full before:bg-chat")}
       >
         <RowBody agent={agent} online={online} />
       </button>
-      <div className="absolute top-2 right-3.5 opacity-0 transition-opacity duration-150 group-has-[:focus-visible]/row:opacity-100 group-hover/row:opacity-100 has-[[data-popup-open]]:opacity-100">
+      <div className="absolute top-2.5 right-3.5 opacity-0 transition-opacity duration-150 group-has-[:focus-visible]/row:opacity-100 group-hover/row:opacity-100 has-[[data-popup-open]]:opacity-100">
         <Menu align="end" entries={entries} trigger={<IconButton icon={Ellipsis} label={`More for ${agent.name}`} size="sm" />} />
       </div>
     </ContextMenu>
@@ -78,7 +76,7 @@ export function RowBody({ agent, online, found, search = "" }: { agent: AgentWit
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex items-baseline gap-2">
           <span className="flex min-w-0 flex-1 items-center gap-1">
-            <span className="truncate text-sm font-semibold text-ink">{agent.name}</span>
+            <span className="truncate text-base font-medium text-ink group-hover:text-tint-ink group-aria-[current=true]:font-semibold group-aria-[current=true]:text-tint-ink">{agent.name}</span>
             {agent.muted ? <BellOff role="img" aria-label="Muted" className="size-3 shrink-0 text-ink2" strokeWidth={2.25} /> : null}
           </span>
           <Time className="transition-opacity duration-150 group-has-[:focus-visible]/row:opacity-0 group-hover/row:opacity-0 group-has-[[data-popup-open]]/row:opacity-0">
@@ -86,7 +84,7 @@ export function RowBody({ agent, online, found, search = "" }: { agent: AgentWit
           </Time>
         </span>
         <span className="flex items-center gap-2">
-          <span className={cn("min-w-0 flex-1 truncate text-sm", unread ? "text-ink" : "text-ink2", working && "italic")}>{said}</span>
+          <span className={cn("min-w-0 flex-1 truncate text-xs", working ? "text-tint-ink" : unread ? "text-ink" : "text-ink2")}>{said}</span>
           {unread ? (
             <span
               aria-label={`${agent.unread} unread`}

@@ -61,7 +61,7 @@ export function SidebarSearch() {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col pt-13">
+    <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-1 px-3 pb-2">
         <Input
           autoFocus
@@ -82,7 +82,7 @@ export function SidebarSearch() {
         />
         <IconButton icon={X} label="Close search" onClick={closeSearch} />
       </div>
-      <div ref={list} id="search-results" role="listbox" aria-label="Results" className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+      <div ref={list} id="search-results" role="listbox" aria-label="Results" className="min-h-0 flex-1 overflow-y-auto pb-2">
         {results.map((result, index) => (
           <div
             key={result.found ? `found-${result.found.id}` : `agent-${result.agent.id}`}

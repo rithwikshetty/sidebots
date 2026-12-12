@@ -1,5 +1,5 @@
 import { useEffect, type CSSProperties, type KeyboardEvent } from "react";
-import { PanelLeft, X } from "lucide-react";
+import { PanelLeft } from "lucide-react";
 import { Chat } from "../chat/Chat.tsx";
 import { cn } from "../lib/cn.ts";
 import { useAgent, useAgents, useAvatars, useBehind, useChatColor } from "../lib/store.ts";
@@ -23,7 +23,7 @@ import {
   type PanelView,
 } from "../lib/view.ts";
 import { SYSTEM_BUTTONS, mac, shortcut, useFullScreen, useWindowWidth } from "../lib/window.ts";
-import { Panel, PanelActions, PanelTitle } from "../panel/Panel.tsx";
+import { Panel } from "../panel/Panel.tsx";
 import { Button, IconButton } from "../ui/Button.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Resizer } from "./Resizer.tsx";
@@ -116,21 +116,12 @@ function PanelColumn({ view, width, most, sheet, end }: { view: PanelView; width
       aria-label="Panel"
       onKeyDown={close}
       style={{ ...useChatTint(view.agentId), width }}
-      className={cn("relative flex h-full shrink-0 flex-col border-l border-line bg-canvas", sheet && "fixed inset-y-0 right-0 z-30 animate-sheet-in shadow-sheet")}
+      className={cn("relative flex h-full shrink-0 flex-col", view.kind === "agent" ? "bg-sidebar" : "border-l border-line bg-canvas", sheet && "fixed inset-y-0 right-0 z-30 animate-sheet-in shadow-sheet")}
     >
       <Resizer side="left" label="Panel width" width={width} least={PANEL.least} most={most} initial={PANEL.initial} onResize={setPanelWidth} />
-      <ColumnProvider value={{ start: 16, end }}>
-        <TopBar>
-          <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" data-testid="panel-title">
-            <PanelTitle view={view} />
-          </h2>
-          <PanelActions view={view} />
-          <IconButton icon={X} label="Close" shortcut={["Esc"]} onClick={closePanel} data-testid="close-panel" />
-        </TopBar>
-      </ColumnProvider>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <ColumnProvider value={{ start: view.kind === "agent" ? 22 : 16, end }}>
         <Panel view={view} />
-      </div>
+      </ColumnProvider>
     </aside>
   );
 }

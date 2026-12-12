@@ -13,7 +13,7 @@ const VARIANTS: Record<ButtonVariant, string> = {
   danger: "bg-danger text-on-tint hover:brightness-110 active:brightness-95",
 };
 
-const SIZES = { sm: "h-7 gap-1.5 rounded-sm px-2.5 text-sm", md: "h-8 gap-2 rounded-md px-3 text-sm", lg: "h-9 gap-2 rounded-md px-4 text-base" };
+const SIZES = { sm: "h-7 gap-1.5 rounded-full px-2.5 text-sm", md: "h-8 gap-2 rounded-full px-3 text-sm", lg: "h-9 gap-2 rounded-full px-4 text-base" };
 
 /** What every button shares: it presses in, fades when it can't be used, and shows the keyboard's focus ring. */
 const PRESS = "relative inline-flex shrink-0 select-none items-center justify-center font-medium whitespace-nowrap transition-[background-color,color,filter,scale,opacity] duration-150 ease-out active:scale-[0.97] disabled:pointer-events-none disabled:opacity-45";

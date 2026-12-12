@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { PROVIDERS, selectionWords, type Provider } from "@server/contract";
@@ -80,13 +80,11 @@ export default function NewAgent() {
         maxLength={24}
         returnKeyType="done"
         onSubmitEditing={onCreate}
-        style={[styles.name, { color: theme.ink, backgroundColor: theme.field }]}
+        style={[styles.name, { color: theme.ink, borderBottomColor: theme.line }]}
       />
       <AvatarPicker value={avatarId} onChange={setPicked} />
       {providers.length > 1 ? (
-        <View style={[styles.providers, { backgroundColor: theme.field }]}>
-          <Choices options={Object.fromEntries(providers.map((id) => [id, PROVIDERS[id].name]))} value={provider} onChange={setChosen} />
-        </View>
+        <Choices options={Object.fromEntries(providers.map((id) => [id, PROVIDERS[id].name]))} value={provider} onChange={setChosen} />
       ) : null}
       {error ? (
         <FadingText style={[styles.hint, { color: theme.danger }]}>{error}</FadingText>
@@ -108,9 +106,8 @@ export default function NewAgent() {
 const styles = StyleSheet.create({
   page: { paddingHorizontal: 24, paddingTop: 28, gap: 16 },
   title: { fontSize: 20, fontWeight: "600", textAlign: "center" },
-  name: { fontSize: 22, fontWeight: "600", textAlign: "center", paddingVertical: 12, paddingHorizontal: 12, borderRadius: 14, borderCurve: "continuous" },
-  providers: { borderRadius: 16, borderCurve: "continuous" },
+  name: { fontSize: 22, fontWeight: "600", textAlign: "center", paddingVertical: 12, paddingHorizontal: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   hint: { fontSize: 15, textAlign: "center" },
-  button: { minHeight: 50, paddingHorizontal: 16, borderRadius: 14, alignItems: "center", justifyContent: "center", paddingVertical: 12 },
+  button: { minHeight: 50, paddingHorizontal: 16, borderRadius: 25, alignItems: "center", justifyContent: "center", paddingVertical: 12 },
   buttonText: { textAlign: "center", fontSize: 17, fontWeight: "600" },
 });

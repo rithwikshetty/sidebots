@@ -63,7 +63,7 @@ test.describe("the sidebar's width and whether it shows", () => {
   test.use({ world: "seeded" });
 
   test("the sidebar's button collapses it, and the chat's brings it back", async ({ page }) => {
-    await expect.poll(() => chatStart(page)).toBe(280);
+    await expect.poll(() => chatStart(page)).toBe(236);
     await page.getByRole("button", { name: "Hide sidebar" }).click();
     await expect.poll(() => chatStart(page)).toBe(0);
     await expect(page.getByTestId("sidebar").locator("xpath=..")).toHaveAttribute("inert", "");
@@ -71,7 +71,7 @@ test.describe("the sidebar's width and whether it shows", () => {
     const show = page.getByTestId("chat-column").getByRole("button", { name: "Show sidebar" });
     expect((await box(show)).x).toBeGreaterThanOrEqual(80);
     await show.click();
-    await expect.poll(() => chatStart(page)).toBe(280);
+    await expect.poll(() => chatStart(page)).toBe(236);
     await expect(page.getByTestId("sidebar").locator("xpath=..")).not.toHaveAttribute("inert", /.*/);
   });
 
@@ -79,14 +79,14 @@ test.describe("the sidebar's width and whether it shows", () => {
     await chooseMenu(electronApp, "Toggle Sidebar");
     await expect.poll(() => chatStart(page)).toBe(0);
     await chooseMenu(electronApp, "Toggle Sidebar");
-    await expect.poll(() => chatStart(page)).toBe(280);
+    await expect.poll(() => chatStart(page)).toBe(236);
   });
 
   test("dragging the edge makes the sidebar wider or narrower, within its limits", async ({ page }) => {
     const edge = page.getByRole("separator", { name: "Sidebar width" });
     await dragEdge(page, 60);
-    await expect(edge).toHaveAttribute("aria-valuenow", "340");
-    await expect.poll(() => chatStart(page)).toBe(340);
+    await expect(edge).toHaveAttribute("aria-valuenow", "296");
+    await expect.poll(() => chatStart(page)).toBe(296);
     await dragEdge(page, 400);
     await expect(edge).toHaveAttribute("aria-valuenow", "420");
     await dragEdge(page, -600);
@@ -96,38 +96,38 @@ test.describe("the sidebar's width and whether it shows", () => {
 
   test("a double-click on the edge puts the width back", async ({ page }) => {
     await dragEdge(page, 80);
-    await expect.poll(() => chatStart(page)).toBe(360);
+    await expect.poll(() => chatStart(page)).toBe(316);
     await page.getByRole("separator", { name: "Sidebar width" }).dblclick();
-    await expect.poll(() => chatStart(page)).toBe(280);
+    await expect.poll(() => chatStart(page)).toBe(236);
   });
 
   test("the arrow keys move the edge once it has focus", async ({ page }) => {
     const edge = page.getByRole("separator", { name: "Sidebar width" });
     await edge.focus();
     await page.keyboard.press("ArrowRight");
-    await expect(edge).toHaveAttribute("aria-valuenow", "296");
+    await expect(edge).toHaveAttribute("aria-valuenow", "252");
     await page.keyboard.press("ArrowLeft");
     await page.keyboard.press("ArrowLeft");
-    await expect(edge).toHaveAttribute("aria-valuenow", "264");
+    await expect(edge).toHaveAttribute("aria-valuenow", "220");
   });
 
   test("a drag that loses the pointer ends where it had got to, and gives the cursor back", async ({ page, restartApp }) => {
     const edge = page.getByRole("separator", { name: "Sidebar width" });
     const { x, y } = await pressEdge(page);
     await page.mouse.move(x + 30, y, { steps: 4 });
-    await expect(edge).toHaveAttribute("aria-valuenow", "310");
+    await expect(edge).toHaveAttribute("aria-valuenow", "266");
     // The pointer is taken from the edge with the button still down, as when the system swallows the release.
     await edge.evaluate((handle) => handle.releasePointerCapture(1));
     await page.mouse.move(x + 60, y, { steps: 4 });
     await page.mouse.up();
-    await expect(edge).toHaveAttribute("aria-valuenow", "310");
+    await expect(edge).toHaveAttribute("aria-valuenow", "266");
     await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).cursor)).not.toBe("col-resize");
     // The pointer passing over the edge afterwards doesn't move it.
     await page.mouse.move(x + 30, y);
     await page.mouse.move(x + 33, y);
-    await expect(edge).toHaveAttribute("aria-valuenow", "310");
+    await expect(edge).toHaveAttribute("aria-valuenow", "266");
     const again = await restartApp();
-    await expect.poll(() => chatStart(again.page)).toBe(310);
+    await expect.poll(() => chatStart(again.page)).toBe(266);
   });
 
   test("a press on the edge that loses the pointer before it moves changes nothing", async ({ page }) => {
@@ -138,19 +138,19 @@ test.describe("the sidebar's width and whether it shows", () => {
     await page.mouse.up();
     await page.mouse.move(x, y);
     await page.mouse.move(x + 3, y);
-    await expect(edge).toHaveAttribute("aria-valuenow", "280");
+    await expect(edge).toHaveAttribute("aria-valuenow", "236");
     await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).cursor)).not.toBe("col-resize");
   });
 
   test("the sidebar's width and its collapse are kept across a restart", async ({ page, restartApp }) => {
     await dragEdge(page, 60);
-    await expect.poll(() => chatStart(page)).toBe(340);
+    await expect.poll(() => chatStart(page)).toBe(296);
     await page.getByRole("button", { name: "Hide sidebar" }).click();
     await expect.poll(() => chatStart(page)).toBe(0);
     const again = await restartApp();
     await expect.poll(() => chatStart(again.page)).toBe(0);
     await again.page.getByTestId("chat-column").getByRole("button", { name: "Show sidebar" }).click();
-    await expect.poll(() => chatStart(again.page)).toBe(340);
+    await expect.poll(() => chatStart(again.page)).toBe(296);
   });
 });
 
@@ -196,7 +196,7 @@ test.describe("the panel", () => {
     expect(chat.x).toBeGreaterThanOrEqual(sidebar.x + sidebar.width - 0.5);
     expect(chat.width).toBeGreaterThanOrEqual(380);
     // The chat's own parts each show whole inside its column, with nothing over them.
-    for (const part of [page.getByTestId("chat-name"), page.getByTestId("chat-menu"), page.getByTestId("message-field"), page.getByTestId("model"), page.getByTestId("send"), page.getByTestId("add-files")]) {
+    for (const part of [page.getByTestId("chat-name"), page.getByTestId("chat-jobs"), page.getByTestId("chat-menu"), page.getByTestId("message-field"), page.getByTestId("model"), page.getByTestId("send"), page.getByTestId("add-files")]) {
       expect(inside(await box(part), chat), String(part)).toBe(true);
       expect(await onTop(part), String(part)).toBe(true);
     }
@@ -212,7 +212,7 @@ test.describe("the panel", () => {
     const panel = await box(page.getByTestId("panel"));
     expect(inside(panel, window)).toBe(true);
     expect(panel.x).toBeGreaterThanOrEqual(sidebar.x + sidebar.width - 0.5);
-    for (const part of [page.getByTestId("panel-title"), page.getByTestId("close-panel")]) {
+    for (const part of [...["Jobs", "Work", "Memory", "Settings"].map((name) => page.getByRole("radio", { name, exact: true })), page.getByTestId("close-panel")]) {
       expect(inside(await box(part), panel), String(part)).toBe(true);
       expect(await onTop(part), String(part)).toBe(true);
     }

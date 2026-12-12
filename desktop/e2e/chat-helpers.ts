@@ -77,7 +77,7 @@ export async function sendFromApp(page: Page, text: string): Promise<void> {
 }
 
 /** A message the agent said, by its words. */
-export const said = (page: Page, words: string | RegExp) => theirs(page).filter({ hasText: words });
+export const said = (page: Page, words: string | RegExp) => theirs(page).filter({ has: page.getByTestId("bubble").filter({ hasText: words }) });
 
 /** Waits until the agent has finished working, as the server says. */
 export const idle = (server: TestServer, agentId: string) => until(() => agentOf(server, agentId), (agent) => !agent.working && agent.waiting_on === null);

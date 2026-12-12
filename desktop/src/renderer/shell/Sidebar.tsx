@@ -1,5 +1,5 @@
-import { memo, useEffect, useState, type KeyboardEvent } from "react";
-import { ChevronRight, Plus, Search, Settings } from "lucide-react";
+import { memo, useState, type KeyboardEvent } from "react";
+import { ChevronRight, Laptop, Plus, Search, Settings } from "lucide-react";
 import { cn } from "../lib/cn.ts";
 import { UPDATE, useAgents, useAvatars, useBehind, useConnection, useOnline, type Behind } from "../lib/store.ts";
 import { openChat, openNewAgent, openSearch, closeSearch, openSettings, useOpenChat, useSearching } from "../lib/view.ts";
@@ -18,7 +18,7 @@ const BEHIND_NOTE: Record<Behind, string> = {
 
 /**
  * The person's agents, in a column at the left of the window. Its top bar
- * has search and a new agent. Each row opens its agent's chat, and the open
+ * shows the wordmark above Search and New agent. Each row opens its agent's chat, and the open
  * chat's row is marked. Hidden agents wait under a line at the list's end,
  * which a click opens, and stay open or closed as the person left them while
  * search takes the agents' place. When the server on this computer and this
@@ -33,29 +33,27 @@ export const Sidebar = memo(function Sidebar() {
   const searching = useSearching();
   // The avatars come with the server's first answer, so until then the app can't tell whether there are no agents.
   const empty = useAvatars().length > 0 && agents.length === 0;
-  const [scrolled, setScrolled] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
-  // The list starts again at its top once search closes.
-  useEffect(() => setScrolled(false), [searching]);
-
   return (
     <nav aria-label="Agents" data-testid="sidebar" className="relative flex h-full flex-col bg-sidebar">
-      {/* The agents scroll under the top bar, which shows a line under it once they have. */}
-      <TopBar className={cn("absolute inset-x-0 top-0 z-10 border-b border-transparent bg-sidebar transition-colors duration-150", scrolled && "border-line")}>
-        <div className="flex-1" />
+      <TopBar>
+        <span className="text-lg font-semibold tracking-tight">Sidebots</span>
+      </TopBar>
+      <div className="flex shrink-0 items-center gap-1 py-2 pr-3 pl-4">
+        <h2 className="flex-1 text-xs font-semibold text-ink2">{searching ? "Search" : "Agents"}</h2>
         {behind || empty ? null : (
           <IconButton icon={Search} label="Search" shortcut={shortcut("K")} aria-pressed={searching} onClick={searching ? closeSearch : openSearch} data-testid="search-button" />
         )}
         {behind ? null : <IconButton icon={Plus} label="New agent" shortcut={shortcut("N")} onClick={openNewAgent} data-testid="new-agent-button" />}
-      </TopBar>
-      {searching && !behind ? <SidebarSearch /> : <AgentList behind={behind} onScroll={setScrolled} showHidden={showHidden} onShowHidden={setShowHidden} />}
+      </div>
+      {searching && !behind ? <SidebarSearch /> : <AgentList behind={behind} showHidden={showHidden} onShowHidden={setShowHidden} />}
       <Foot />
     </nav>
   );
 });
 
 /** The agents as rows, the ones the person hid under a line at the end. */
-function AgentList({ behind, onScroll, showHidden, onShowHidden }: { behind: Behind | null; onScroll: (scrolled: boolean) => void; showHidden: boolean; onShowHidden: (shown: boolean) => void }) {
+function AgentList({ behind, showHidden, onShowHidden }: { behind: Behind | null; showHidden: boolean; onShowHidden: (shown: boolean) => void }) {
   const agents = useAgents();
   const online = useOnline();
   const open = useOpenChat()?.agentId;
@@ -73,7 +71,7 @@ function AgentList({ behind, onScroll, showHidden, onShowHidden }: { behind: Beh
   }
 
   return (
-    <div onScroll={(event) => onScroll(event.currentTarget.scrollTop > 0)} onKeyDown={moveFocus} className="min-h-0 flex-1 overflow-y-auto pt-13 pb-2" data-testid="agent-list">
+    <div onKeyDown={moveFocus} className="min-h-0 flex-1 overflow-y-auto pb-2" data-testid="agent-list">
       {shown.map(row)}
       {hidden.length ? (
         <>
@@ -81,7 +79,7 @@ function AgentList({ behind, onScroll, showHidden, onShowHidden }: { behind: Beh
             type="button"
             aria-expanded={showHidden}
             onClick={() => onShowHidden(!showHidden)}
-            className="mx-2 mt-1 flex h-8 w-[calc(100%-16px)] items-center gap-1 rounded-md px-2.5 text-sm text-ink2 transition-colors hover:bg-hover hover:text-ink active:bg-press"
+            className="mx-2 mt-2 flex h-8 w-[calc(100%-16px)] items-center gap-1 rounded-md px-2 text-sm text-ink2 transition-colors hover:bg-hover hover:text-ink active:bg-press"
             data-testid="hidden-agents"
           >
             Hidden · {hidden.length}
@@ -115,7 +113,7 @@ function Foot() {
   const behind = useBehind();
   const reached = online && !behind;
   return (
-    <footer className="shrink-0 border-t border-line">
+    <footer className="shrink-0">
       {connection.phase === "failed" ? (
         <div className="flex animate-fade-in items-center gap-2 border-b border-line py-2 pr-2.5 pl-4" data-testid="unreached">
           <p role="status" className="min-w-0 flex-1 text-xs text-pretty text-ink2">
@@ -124,9 +122,10 @@ function Foot() {
           <RetryButton size="sm" />
         </div>
       ) : null}
-      <div className="flex h-13 items-center gap-2 pr-2.5 pl-4">
+      <div className="flex items-center gap-2 py-4 pr-3 pl-4">
+        <Laptop aria-hidden className="size-4.5 shrink-0" />
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-sm font-medium" data-testid="machine">
+          <span className="truncate text-sm font-semibold" data-testid="machine">
             {connection.phase === "ready" ? connection.machine : "Your computer"}
           </span>
           <span className="flex items-center gap-1.5 text-xs text-ink2" data-testid="reach">

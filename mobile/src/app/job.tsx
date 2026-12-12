@@ -1,16 +1,17 @@
-import { useState } from "react";
-import { Keyboard, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { Keyboard, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View, type TextInputInstance } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
-import { WEEK, WEEKDAYS, type Schedule } from "@server/contract";
+import { Clock3, Repeat2 } from "lucide-react-native";
+import { WEEK, WEEKDAYS, type Job, type Schedule } from "@server/contract";
 import { jobChanges, jobDraft, toggleDay, type JobDraft } from "@client/jobs";
 import { BarButton } from "@/components/BarButton";
-import { Choices } from "@/components/Choices";
 import { FadingText } from "@/components/FadingText";
-import { Rule, Section } from "@/components/Section";
+import { SectionTabs, SectionTitle } from "@/components/Section";
 import { confirmDeleteJob, problem } from "@/lib/alerts";
-import { runJob, saveJob, useAbout } from "@/lib/state";
+import { follow } from "@/lib/motion";
+import { loadAbout, runJob, saveJob, useAbout } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
 const KINDS: Record<Schedule["type"], string> = { daily: "At a time", once: "Once", every: "Interval" };
@@ -25,7 +26,7 @@ const timeValue = (time: string) => {
 };
 
 /**
- * A job of an agent's, opened from its page, or a new one with no `job`: its
+ * A job opened from chat or the agent's page, or a new one with no `job`: its
  * name, what the agent does on each run, when it runs and whether it runs.
  * Save keeps it, and leaves a schedule it still has as it was, so its next
  * run stays. A job that is saved can also be run now, beside its schedule,
@@ -33,164 +34,217 @@ const timeValue = (time: string) => {
  */
 export default function JobSheet() {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const { agent, job } = useLocalSearchParams<{ agent: string; job?: string }>();
+  return (
+    <View style={[styles.sheet, { backgroundColor: theme.bg, paddingTop: 10, paddingLeft: insets.left, paddingRight: insets.right }]}>
+      {job === undefined && agent ? <JobForm key={agent} agentId={agent} job={null} /> : <ExistingJob key={`${agent}/${job}`} agentId={agent} jobId={job} />}
+    </View>
+  );
+}
+
+function ExistingJob({ agentId, jobId }: { agentId: string; jobId?: string }) {
+  const theme = useTheme();
+  const router = useRouter();
+  const job = useAbout(agentId)?.jobs.find((each) => each.id === jobId && each.agent_id === agentId);
+  const [state, setState] = useState<"loading" | "failed" | "loaded">(agentId && jobId ? "loading" : "loaded");
+  const running = job?.last_run_status === "running";
+  useEffect(() => {
+    if (state !== "loading") return;
+    loadAbout(agentId).then(() => setState("loaded"), () => setState("failed"));
+  }, [agentId, state]);
+  useEffect(() => {
+    if (state === "loaded" && running) return follow(3_000, () => void loadAbout(agentId).catch(() => {}));
+  }, [agentId, running, state]);
+  if (state === "loaded" && job) return <JobForm agentId={agentId} job={job} />;
+  return (
+    <>
+      <View style={styles.bar}>
+        <BarButton label="Cancel" onPress={() => router.back()} />
+      </View>
+      <View style={styles.message}>
+        <Text style={[styles.label, { color: theme.ink }]}>
+          {state === "loading" ? "Loading job…" : state === "failed" ? "Couldn’t load this job." : "This job is no longer available."}
+        </Text>
+        {state === "failed" ? <BarButton label="Try again" onPress={() => setState("loading")} /> : null}
+      </View>
+    </>
+  );
+}
+
+function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
+  const theme = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { agent: agentId, job: jobId } = useLocalSearchParams<{ agent: string; job?: string }>();
-  const job = useAbout(agentId)?.jobs.find((each) => each.id === jobId) ?? null;
+  const { width } = useWindowDimensions();
+  const instructions = useRef<TextInputInstance>(null);
   const [draft, setDraft] = useState(() => jobDraft(job));
   const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [busy, setBusy] = useState(false);
   const change = (patch: Partial<JobDraft>) => setDraft((current) => ({ ...current, ...patch }));
 
   const save = async () => {
     Keyboard.dismiss();
-    setSaving(true);
+    setBusy(true);
     try {
       await saveJob(agentId, jobChanges(draft, job), job?.id);
       router.back();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Couldn't save it.");
-      setSaving(false);
+      setBusy(false);
     }
   };
   const runNow = () => {
-    if (!job) return;
+    if (!job || busy || job.last_run_status === "running") return;
+    setBusy(true);
     runJob(agentId, job.id).then(
       () => router.back(),
-      (failure) => problem("Couldn't run it", failure),
+      (failure) => {
+        setBusy(false);
+        problem("Couldn't run it", failure);
+      },
     );
   };
   const remove = () => job && confirmDeleteJob(job, () => router.back());
 
-  const field = [styles.field, { color: theme.ink }];
+  const running = job?.last_run_status === "running";
+  const field = [styles.field, { color: theme.ink, borderBottomColor: theme.line }];
+  const title = [styles.title, { color: theme.ink2 }];
   return (
-    <View style={[styles.sheet, { backgroundColor: theme.bg }]}>
+    <>
       <View style={styles.bar}>
-        <BarButton label="Cancel" onPress={() => router.back()} />
+        <BarButton label="Cancel" disabled={busy} onPress={() => router.back()} />
         <Text numberOfLines={1} maxFontSizeMultiplier={1.3} style={[styles.barTitle, { color: theme.ink }]}>{job ? "Edit job" : "New job"}</Text>
-        <BarButton label="Save" strong disabled={saving} onPress={() => void save()} />
+        <BarButton label="Save" strong disabled={busy} onPress={() => void save()} />
       </View>
       <ScrollView contentContainerStyle={[styles.page, { paddingBottom: insets.bottom + 32 }]} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-        <Section note="Each run starts a separate session and posts the result in your chat.">
-          <TextInput
-            value={draft.title}
-            onChangeText={(title) => change({ title })}
-            placeholder="Name, such as Morning brief"
-            placeholderTextColor={theme.ink2}
-            selectionColor={theme.tintInk}
-            autoFocus={!job}
-            returnKeyType="next"
-            accessibilityLabel="Name"
-            style={field}
-          />
-          <Rule />
-          <TextInput
-            value={draft.what}
-            onChangeText={(what) => change({ what })}
-            placeholder="What should the agent do each time this runs?"
-            placeholderTextColor={theme.ink2}
-            selectionColor={theme.tintInk}
-            multiline
-            accessibilityLabel="Instructions"
-            style={[field, styles.instructions]}
-          />
-        </Section>
-
-        <Section title="Schedule">
-          <Choices options={KINDS} value={draft.kind} onChange={(kind) => change({ kind })} />
-          <Rule />
-          {draft.kind === "daily" ? (
-            <>
-              <View style={styles.row}>
-                <Text style={[styles.label, { color: theme.ink }]}>Time</Text>
-                <DateTimePicker
-                  value={timeValue(draft.time)}
-                  mode="time"
-                  display="compact"
-                  accentColor={theme.tint}
-                  onValueChange={(_, picked) => change({ time: `${two(picked.getHours())}:${two(picked.getMinutes())}` })}
-                />
-              </View>
-              <Rule />
-              <View style={styles.days} accessibilityRole="toolbar" accessibilityLabel="Days to run">
-                {WEEK.map((day) => {
-                  const on = draft.weekdays.includes(day);
-                  return (
-                    <Pressable
-                      key={day}
-                      hitSlop={{ top: 4, bottom: 4 }}
-                      onPress={() => change({ weekdays: toggleDay(draft, day) })}
-                      accessibilityRole="button"
-                      accessibilityLabel={WEEKDAYS[day]}
-                      accessibilityState={{ selected: on }}
-                      style={[styles.day, { backgroundColor: on ? theme.tint : theme.bg }]}
-                    >
-                      <Text maxFontSizeMultiplier={1.3} style={[styles.dayText, { color: on ? theme.onTint : theme.ink2 }]}>{WEEKDAYS[day].slice(0, 1)}</Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </>
-          ) : draft.kind === "once" ? (
+        <SectionTitle style={title}>Name</SectionTitle>
+        <TextInput
+          value={draft.title}
+          onChangeText={(title) => change({ title })}
+          placeholder="Morning brief"
+          placeholderTextColor={theme.ink2}
+          selectionColor={theme.tintInk}
+          autoFocus={!job}
+          returnKeyType="next"
+          onSubmitEditing={() => instructions.current?.focus()}
+          accessibilityLabel="Name"
+          style={[field, styles.name]}
+        />
+        <SectionTitle style={title}>Instructions</SectionTitle>
+        <TextInput
+          ref={instructions}
+          value={draft.what}
+          onChangeText={(what) => change({ what })}
+          placeholder="What should the agent do each time?"
+          placeholderTextColor={theme.ink2}
+          selectionColor={theme.tintInk}
+          multiline
+          scrollEnabled={false}
+          accessibilityLabel="Instructions"
+          style={[field, styles.instructions]}
+        />
+        <SectionTitle style={title}>Schedule</SectionTitle>
+        <SectionTabs options={KINDS} value={draft.kind} onChange={(kind) => change({ kind })} />
+        {draft.kind === "daily" ? (
+          <>
             <View style={styles.row}>
-              <Text style={[styles.label, { color: theme.ink }]}>Runs on</Text>
-              <DateTimePicker value={new Date(draft.at)} mode="datetime" display="compact" minimumDate={new Date()} accentColor={theme.tint} onValueChange={(_, picked) => change({ at: picked.getTime() })} />
-            </View>
-          ) : (
-            <View style={styles.row}>
-              <Text style={[styles.label, { color: theme.ink }]}>Every</Text>
-              <TextInput
-                value={draft.minutes}
-                onChangeText={(minutes) => change({ minutes: minutes.replace(/\D/g, "") })}
-                keyboardType="number-pad"
-                selectionColor={theme.tintInk}
-                accessibilityLabel="Minutes"
-                style={[styles.minutes, { color: theme.ink, backgroundColor: theme.bg }]}
+              <Clock3 size={18} color={theme.ink2} />
+              <Text style={[styles.label, { color: theme.ink }]}>Run at</Text>
+              <DateTimePicker
+                value={timeValue(draft.time)}
+                mode="time"
+                display="compact"
+                accentColor={theme.tint}
+                onValueChange={(_, picked) => change({ time: `${two(picked.getHours())}:${two(picked.getMinutes())}` })}
               />
-              <Text style={[styles.unit, { color: theme.ink2 }]}>{draft.minutes === "1" ? "minute" : "minutes"}</Text>
             </View>
-          )}
-        </Section>
-
-        <Section note="A paused job stays saved but doesn't run.">
+            <View style={[styles.days, width < 352 && styles.narrowDays]} accessibilityRole="toolbar" accessibilityLabel="Days to run">
+              {WEEK.map((day) => {
+                const on = draft.weekdays.includes(day);
+                return (
+                  <Pressable
+                    key={day}
+                    onPress={() => change({ weekdays: toggleDay(draft, day) })}
+                    accessibilityRole="button"
+                    accessibilityLabel={WEEKDAYS[day]}
+                    accessibilityState={{ selected: on }}
+                    style={({ pressed }) => [styles.day, pressed && styles.pressed]}
+                  >
+                    <View style={[styles.dayFill, on && { backgroundColor: theme.tint + (theme.dark ? "44" : "18") }]}>
+                      <Text style={[styles.dayText, { color: on ? theme.tintInk : theme.ink2 }]}>{WEEKDAYS[day]}</Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </>
+        ) : draft.kind === "once" ? (
           <View style={styles.row}>
-            <Text style={[styles.label, { color: theme.ink }]}>Enabled</Text>
-            <Switch value={draft.enabled} onValueChange={(enabled) => change({ enabled })} trackColor={{ true: theme.tint }} accessibilityLabel="Enabled" />
+            <Clock3 size={18} color={theme.ink2} />
+            <Text style={[styles.label, { color: theme.ink }]}>Run on</Text>
+            <DateTimePicker value={new Date(draft.at)} mode="datetime" display="compact" minimumDate={new Date()} accentColor={theme.tint} onValueChange={(_, picked) => change({ at: picked.getTime() })} />
           </View>
-        </Section>
-
-        {error ? <FadingText style={[styles.error, { color: theme.danger }]}>{error}</FadingText> : null}
-
+        ) : (
+          <View style={styles.row}>
+            <Repeat2 size={18} color={theme.ink2} />
+            <Text style={[styles.label, { color: theme.ink }]}>Run every</Text>
+            <TextInput
+              value={draft.minutes}
+              onChangeText={(minutes) => change({ minutes: minutes.replace(/\D/g, "") })}
+              keyboardType="number-pad"
+              selectionColor={theme.tintInk}
+              accessibilityLabel="Minutes"
+              style={[styles.minutes, { color: theme.ink, backgroundColor: theme.field }]}
+            />
+            <Text style={[styles.unit, { color: theme.ink2 }]}>{draft.minutes === "1" ? "minute" : "minutes"}</Text>
+          </View>
+        )}
+        <View style={styles.row}>
+          <Text style={[styles.label, { color: theme.ink }]}>Enabled</Text>
+          <Switch value={draft.enabled} onValueChange={(enabled) => change({ enabled })} trackColor={{ true: theme.tint }} accessibilityLabel="Enabled" />
+        </View>
+        <Text style={[styles.note, { color: theme.ink2 }]}>
+          {draft.enabled ? "Each run starts a separate session and posts the result in your chat." : "A paused job stays saved but doesn’t run on schedule."}
+        </Text>
+        {error ? <FadingText accessibilityRole="alert" style={[styles.error, { color: theme.danger }]}>{error}</FadingText> : null}
         {job ? (
-          <Section>
-            <Pressable onPress={runNow} accessibilityRole="button" style={styles.row}>
-              <Text style={[styles.label, { color: theme.tintInk }]}>Run now</Text>
+          <View style={styles.actions}>
+            <Pressable onPress={runNow} disabled={busy || running} accessibilityRole="button" style={({ pressed }) => [styles.action, (pressed || busy || running) && styles.pressed]}>
+              <Text style={[styles.label, { color: theme.tintInk }]}>{running ? "Running" : "Run now"}</Text>
             </Pressable>
-            <Rule />
-            <Pressable onPress={remove} accessibilityRole="button" style={styles.row}>
+            <Pressable onPress={remove} disabled={busy} accessibilityRole="button" style={({ pressed }) => [styles.action, (pressed || busy) && styles.pressed]}>
               <Text style={[styles.label, { color: theme.danger }]}>Delete job</Text>
             </Pressable>
-          </Section>
+          </View>
         ) : null}
       </ScrollView>
-    </View>
+    </>
   );
 }
 
 const styles = StyleSheet.create({
-  sheet: { flex: 1 },
-  // Cancel and Save stay at the sheet's top while the form scrolls under them.
-  bar: { flexDirection: "row", gap: 12, alignItems: "center", justifyContent: "space-between", paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8 },
+  sheet: { flex: 1, width: "100%", maxWidth: 680, alignSelf: "center" },
+  bar: { flexDirection: "row", gap: 12, alignItems: "center", justifyContent: "space-between", paddingHorizontal: 22, minHeight: 54, paddingTop: 4 },
   barTitle: { flexShrink: 1, fontSize: 17, fontWeight: "600" },
-  page: { paddingHorizontal: 20 },
-  field: { fontSize: 16, lineHeight: 21, paddingHorizontal: 16, paddingVertical: 14, minHeight: 50 },
-  instructions: { minHeight: 132, textAlignVertical: "top" },
-  row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12, rowGap: 6, paddingHorizontal: 16, paddingVertical: 8, minHeight: 50 },
+  message: { padding: 22, gap: 24, alignItems: "flex-start" },
+  page: { paddingHorizontal: 22 },
+  title: { marginTop: 24, marginBottom: 6, paddingHorizontal: 0, fontSize: 15 },
+  field: { fontSize: 16, lineHeight: 23, paddingHorizontal: 0, paddingTop: 6, paddingBottom: 12, minHeight: 44, borderBottomWidth: StyleSheet.hairlineWidth },
+  name: { fontSize: 22, lineHeight: 28, fontWeight: "600" },
+  instructions: { minHeight: 88, textAlignVertical: "top" },
+  row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, rowGap: 6, paddingVertical: 12, minHeight: 54 },
   label: { flexGrow: 1, flexShrink: 1, fontSize: 16, lineHeight: 21 },
-  days: { flexDirection: "row", justifyContent: "space-between", paddingHorizontal: 12, paddingVertical: 12 },
-  day: { width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center" },
-  dayText: { fontSize: 15, fontWeight: "600" },
+  days: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", paddingVertical: 6 },
+  narrowDays: { marginHorizontal: -16 },
+  day: { minWidth: 44, minHeight: 44, justifyContent: "center", alignItems: "center" },
+  dayFill: { minWidth: 40, minHeight: 40, paddingHorizontal: 4, borderRadius: 50, justifyContent: "center", alignItems: "center" },
+  dayText: { fontSize: 14, fontWeight: "600" },
   minutes: { minWidth: 72, maxWidth: "100%", minHeight: 44, paddingVertical: 6, borderRadius: 10, borderCurve: "continuous", paddingHorizontal: 10, fontSize: 16, textAlign: "right" },
   unit: { fontSize: 16 },
-  error: { fontSize: 14, lineHeight: 19, marginTop: 16, paddingHorizontal: 4 },
+  note: { fontSize: 14, lineHeight: 19 },
+  error: { fontSize: 14, lineHeight: 19, marginTop: 16 },
+  actions: { flexDirection: "row", flexWrap: "wrap", columnGap: 20, marginTop: 20 },
+  action: { flexDirection: "row", alignItems: "center", minHeight: 44 },
+  pressed: { opacity: 0.5 },
 });

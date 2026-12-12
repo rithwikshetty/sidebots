@@ -113,7 +113,7 @@ test.describe("sending and replies", () => {
     await expect(second).toBeVisible();
     await expect(reply).toBeVisible();
     await expect(page.getByTestId("working-line")).toHaveCount(0);
-    const words = await theirs(page).allInnerTexts();
+    const words = await theirs(page).getByTestId("bubble").allInnerTexts();
     expect(words.map((each) => each.slice(0, 12))).toEqual(["Found 23 fli", "Down to four", "The best pai"]);
     await idle(server, id);
   });
@@ -324,69 +324,49 @@ const drawn = (part: Locator) =>
   });
 
 test.describe("the card's shape", () => {
-  test("empty, the card is one round line with the text between + and the model beside Send, and it opens with the text above them while it holds text", async ({ page, server }) => {
+  test("the field stays above the actions as typing starts and the draft clears", async ({ page, server }) => {
     await chatWith(page, server);
     const card = page.getByTestId("composer-card");
-    const parts = async () => {
-      const [whole, text, add, model, send] = await Promise.all([drawn(card), drawn(field(page)), drawn(page.getByTestId("add-files")), drawn(page.getByTestId("model")), drawn(page.getByTestId("send"))]);
-      return { whole, text, add, model, send };
-    };
-
-    // One line: the card is as tall as its corners are round, and the text and the buttons share its middle.
-    await expect.poll(async () => (await drawn(card)).height).toBe(44);
     expect(await card.evaluate((element) => getComputedStyle(element).borderRadius)).toBe("22px");
-    const resting = await parts();
-    expect(resting.add.middle).toBe(resting.whole.middle);
-    expect(resting.model.middle).toBe(resting.whole.middle);
-    expect(resting.send.middle).toBe(resting.whole.middle);
-    expect(resting.text.middle).toBe(resting.whole.middle);
-    expect(resting.text.left).toBeGreaterThanOrEqual(resting.add.right);
-    expect(resting.text.right).toBeLessThanOrEqual(resting.model.left);
-
-    // Open: the text runs across the card above the buttons, which keep to its bottom corners.
-    await field(page).pressSequentially("Hi");
-    await expect.poll(async () => (await drawn(card)).height).toBe(76);
-    const open = await parts();
-    expect(open.text.bottom).toBeLessThanOrEqual(open.add.top);
-    expect(open.text.left).toBeLessThan(open.add.right);
-    expect(open.text.right).toBeGreaterThan(open.send.left);
-    for (const { whole, add, model, send } of [resting, open]) {
-      expect(add.left - whole.left).toBe(6);
+    for (const draft of ["", "Hi", ""]) {
+      await field(page).fill(draft);
+      await expect(field(page)).toBeFocused();
+      await expect(field(page)).toHaveValue(draft);
+      const [whole, text, add, model, send] = await Promise.all([drawn(card), drawn(field(page)), drawn(page.getByTestId("add-files")), drawn(page.getByTestId("model")), drawn(page.getByTestId("send"))]);
+      expect(whole.height).toBe(92);
+      expect(text.bottom).toBeLessThanOrEqual(Math.min(add.top, model.top, send.top));
+      expect(text.left).toBeLessThan(add.right);
+      expect(text.right).toBeGreaterThan(send.left);
+      expect(add.right).toBeLessThanOrEqual(model.left);
       expect(model.right).toBeLessThanOrEqual(send.left);
-      expect(whole.right - send.right).toBe(6);
-      expect(whole.bottom - add.bottom).toBe(6);
-      expect(whole.bottom - model.bottom).toBe(6);
-      expect(whole.bottom - send.bottom).toBe(6);
+      expect(add.middle).toBe(send.middle);
+      expect(model.middle).toBe(send.middle);
+      expect(whole.bottom - send.bottom).toBe(10);
     }
-    await expect(field(page)).toBeFocused();
-    await expect(field(page)).toHaveValue("Hi");
-
-    await field(page).fill("");
-    await expect.poll(async () => (await drawn(card)).height).toBe(44);
   });
 
-  test("a name too long for the field is cut short, and the empty card stays one line", async ({ page, server, setWindowSize }) => {
+  test("a name too long for the field is cut short, and the placeholder stays one line", async ({ page, server, setWindowSize }) => {
     await setWindowSize(760, 520);
     await chatWith(page, server, "🏡 Home renovation & garden project coordinator 🌱");
     await expect(field(page)).toHaveAttribute("placeholder", "Message 🏡 Home renovation & garden project coordinator 🌱");
-    expect((await drawn(page.getByTestId("composer-card"))).height).toBe(44);
+    expect((await drawn(page.getByTestId("composer-card"))).height).toBe(92);
   });
 
-  test("text past eight lines scrolls above the buttons, and files alone open the card", async ({ page, server }) => {
+  test("text past eight lines scrolls above the buttons, and attachments stay above the field", async ({ page, server }) => {
     await chatWith(page, server);
     const add = page.getByTestId("add-files");
     await field(page).fill(Array.from({ length: 12 }, (_, line) => `line ${line + 1}`).join("\n"));
     await expect.poll(async () => (await drawn(field(page))).height).toBe(176);
     expect(await field(page).evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
-    await expect.poll(async () => (await drawn(add)).top - (await drawn(field(page))).bottom).toBe(4);
+    await expect.poll(async () => (await drawn(add)).top - (await drawn(field(page))).bottom).toBeGreaterThanOrEqual(14);
 
     await field(page).fill("");
     await page.getByTestId("file-input").setInputFiles([payload("a.txt", Buffer.from("a"), "text/plain")]);
     await expect(page.getByTestId("tray-item")).toBeVisible();
-    await expect.poll(async () => (await drawn(add)).top - (await drawn(field(page))).bottom).toBe(4);
+    await expect.poll(async () => (await drawn(add)).top - (await drawn(field(page))).bottom).toBeGreaterThanOrEqual(14);
     expect((await drawn(page.getByTestId("tray"))).bottom).toBeLessThanOrEqual((await drawn(field(page))).top);
     await page.getByTestId("remove-file").click();
-    await expect.poll(async () => (await drawn(page.getByTestId("composer-card"))).height).toBe(44);
+    await expect.poll(async () => (await drawn(page.getByTestId("composer-card"))).height).toBe(92);
   });
 });
 
@@ -676,7 +656,7 @@ test.describe("keyboard and focus", () => {
     await expect(field(page)).toBeFocused();
   });
 
-  test("Tab moves through the composer in order: Cancel reply, the files, +, the field, the model, Send", async ({ page, server }) => {
+  test("Tab moves through the composer in order: Cancel reply, the files, the field, +, the model, Send", async ({ page, server }) => {
     await chatWith(page, server);
     await sendFromApp(page, "Hi");
     const answer = said(page, "Hi Tester!");
@@ -691,7 +671,8 @@ test.describe("keyboard and focus", () => {
       await page.keyboard.press("Tab");
       order.push(await page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? document.activeElement?.getAttribute("aria-label") ?? null));
     }
-    expect(order).toEqual(["remove-file", "add-files", "message-field", "model", "send"]);
+    expect(order).toEqual(["remove-file", "message-field", "add-files", "model", "send"]);
+    await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Shift+Tab");
     await expect(field(page)).toBeFocused();

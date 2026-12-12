@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Ellipsis, Menu } from "lucide-react-native";
+import { CalendarClock, ChevronDown, ChevronLeft, Ellipsis } from "lucide-react-native";
 import type { AvatarState } from "@server/contract";
 import { Glass } from "@/components/Glass";
 import { AvatarView } from "@/components/AvatarView";
@@ -14,14 +14,12 @@ import { MessageMenuView, type MessageMenuAction } from "../../modules/message-m
 
 /** The height of the bar the menu button and the avatar sit in, under the status bar. */
 export const BAR_HEIGHT = 44;
-/** How far the avatar's name reaches below the bar, which the chat clears. */
+/** How far the avatars' names reach below the exchange bar. */
 export const HEADER_OVERHANG = 14;
 /** The room the messages leave below the header. */
 export const HEADER_CLEARANCE = 16;
 
-const AVATAR = 40;
-const BAR_BUTTON = 44;
-const BAR_INSET = 16;
+export const CHAT_HEADER_HEIGHT = 50;
 // The unread count keeps its size, and its text fits it up to this text size.
 const COUNT_MAX_SCALE = 1.3;
 
@@ -30,17 +28,7 @@ const MENU_ACTIONS: MessageMenuAction[] = [
   { id: "fresh-start", title: "Fresh start", subtitle: "Clears what the agent has in mind. Your chat and its memory stay.", systemImage: "sparkles" },
 ];
 
-/**
- * The top of a chat, as Messages draws a conversation's: no bar, only
- * floating parts. A glass button at the left opens the side menu, given
- * `onMenu`, which a chat beside the agents' column has no need of. It
- * carries the count of what the person's other agents sent that is `unread`.
- * The agent's avatar in the
- * middle with its name in a glass pill under it, which a tap opens the
- * agent's page from, and a glass button at the right that opens the chat's menu. Behind them the screen fades from the
- * page colour, so messages scrolling up pass softly under them.
- */
-export function ChatHeader({ name, avatarId, avatarState, dimmed, unread = 0, onMenu, onAbout, onFreshStart }: {
+export function ChatHeader({ name, avatarId, avatarState, dimmed, unread = 0, onMenu, onAbout, onJobs, onFreshStart }: {
   name: string;
   avatarId: string;
   avatarState: AvatarState;
@@ -48,52 +36,62 @@ export function ChatHeader({ name, avatarId, avatarState, dimmed, unread = 0, on
   unread?: number;
   onMenu?: () => void;
   onAbout: () => void;
+  onJobs: () => void;
   onFreshStart: () => void;
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const controls = useWindowControls();
-  const height = insets.top + BAR_HEIGHT + HEADER_OVERHANG + HEADER_CLEARANCE;
+  const { width } = useWindowDimensions();
+  const compact = onMenu && width - controls < 300;
+  const height = insets.top + CHAT_HEADER_HEIGHT;
   return (
     <>
-      <EdgeFade edge="top" height={height} solid={insets.top} />
-      {onMenu ? (
+      <EdgeFade edge="top" height={height + HEADER_CLEARANCE} solid={height} />
+      <View style={[styles.header, { top: insets.top, paddingLeft: onMenu ? controls + 4 : 20 }]}>
+        {onMenu ? (
+          <Pressable
+            onPress={onMenu}
+            accessibilityRole="button"
+            accessibilityLabel={unread ? `Agents, ${unread} unread` : "Agents"}
+            style={({ pressed }) => [styles.button, { opacity: pressed ? 0.5 : 1 }]}>
+            <ChevronLeft size={24} color={theme.ink} />
+            {unread ? (
+              <Animated.View entering={POP_IN} exiting={POP_OUT} pointerEvents="none" style={[styles.count, { backgroundColor: theme.tint }]}>
+                <Text maxFontSizeMultiplier={COUNT_MAX_SCALE} style={[styles.countText, { color: theme.onTint }]}>
+                  {unread > 99 ? "99+" : unread}
+                </Text>
+              </Animated.View>
+            ) : null}
+          </Pressable>
+        ) : null}
         <Pressable
-          onPress={onMenu}
+          onPress={onAbout}
           accessibilityRole="button"
-          accessibilityLabel={unread ? `Agents, ${unread} unread` : "Agents"}
-          style={[styles.menu, { top: insets.top + (BAR_HEIGHT - BAR_BUTTON) / 2, marginLeft: controls }]}>
-          <Glass interactive style={styles.glass}>
-            <Menu size={24} strokeWidth={2.25} color={theme.tintInk} />
-          </Glass>
-          {unread ? (
-            <Animated.View entering={POP_IN} exiting={POP_OUT} pointerEvents="none" style={[styles.count, { backgroundColor: theme.tint }]}>
-              <Text maxFontSizeMultiplier={COUNT_MAX_SCALE} style={[styles.countText, { color: theme.onTint }]}>
-                {unread > 99 ? "99+" : unread}
-              </Text>
-            </Animated.View>
-          ) : null}
+          accessibilityLabel={`About ${name}`}
+          style={({ pressed }) => [styles.title, { opacity: pressed ? 0.5 : 1 }]}>
+          <AvatarView avatarId={avatarId} state={avatarState} size={32} dimmed={dimmed} />
+          <Text numberOfLines={1} maxFontSizeMultiplier={1.4} style={[styles.agent, { color: theme.ink }]}>{name}</Text>
+          <ChevronDown size={14} color={theme.ink2} />
         </Pressable>
-      ) : null}
-      {/* The native menu button over the glass takes the tap and reads to VoiceOver. */}
-      <MessageMenuView
-        actions={MENU_ACTIONS}
-        opensOnTap
-        label="Chat menu"
-        onAction={({ nativeEvent }) => nativeEvent.id === "fresh-start" && onFreshStart()}
-        style={[styles.more, { top: insets.top + (BAR_HEIGHT - BAR_BUTTON) / 2 }]}>
-        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
-          <Glass style={styles.glass}>
-            <Ellipsis size={22} strokeWidth={2.25} color={theme.tintInk} />
-          </Glass>
-        </View>
-      </MessageMenuView>
-      <View pointerEvents="box-none" style={[styles.header, { top: insets.top }]}>
-        <Pressable onPress={onAbout} accessibilityRole="button" accessibilityLabel={`About ${name}`} hitSlop={6}>
-          <Named name={name} interactive>
-            <AvatarView avatarId={avatarId} state={avatarState} size={AVATAR} dimmed={dimmed} />
-          </Named>
+        <Pressable
+          onPress={onJobs}
+          accessibilityRole="button"
+          accessibilityLabel="Jobs"
+          style={({ pressed }) => [styles.jobs, { opacity: pressed ? 0.5 : 1 }]}>
+          <CalendarClock size={20} color={theme.ink} />
+          {compact ? null : <Text maxFontSizeMultiplier={1.4} style={[styles.jobsText, { color: theme.ink }]}>Jobs</Text>}
         </Pressable>
+        <MessageMenuView
+          actions={MENU_ACTIONS}
+          opensOnTap
+          label="Chat menu"
+          onAction={({ nativeEvent }) => nativeEvent.id === "fresh-start" && onFreshStart()}
+          style={styles.button}>
+          <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
+            <Ellipsis size={22} color={theme.ink} />
+          </View>
+        </MessageMenuView>
       </View>
     </>
   );
@@ -118,12 +116,14 @@ export function Named({ name, interactive = false, children }: { name: string; i
 }
 
 const styles = StyleSheet.create({
-  menu: { position: "absolute", left: BAR_INSET, zIndex: 3 },
-  count: { position: "absolute", top: -4, right: -6, minWidth: 22, height: 22, borderRadius: 11, paddingHorizontal: 7, alignItems: "center", justifyContent: "center" },
-  countText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  more: { position: "absolute", right: BAR_INSET, zIndex: 3 },
-  glass: { width: BAR_BUTTON, height: BAR_BUTTON, borderRadius: BAR_BUTTON / 2, alignItems: "center", justifyContent: "center", overflow: "hidden" },
-  header: { position: "absolute", left: 0, right: 0, alignItems: "center", paddingTop: 2, zIndex: 2 },
+  header: { position: "absolute", left: 0, right: 0, height: CHAT_HEADER_HEIGHT, paddingRight: 6, flexDirection: "row", alignItems: "center", zIndex: 2 },
+  button: { width: BAR_HEIGHT, height: BAR_HEIGHT, alignItems: "center", justifyContent: "center" },
+  title: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: BAR_HEIGHT, flexShrink: 1 },
+  agent: { flexShrink: 1, fontSize: 17, fontWeight: "600", letterSpacing: -0.35 },
+  jobs: { flexDirection: "row", alignItems: "center", gap: 6, minWidth: BAR_HEIGHT, minHeight: BAR_HEIGHT, marginLeft: "auto", paddingHorizontal: 8, justifyContent: "center" },
+  jobsText: { fontSize: 15, fontWeight: "500" },
+  count: { position: "absolute", top: -2, right: 0, minWidth: 19, minHeight: 19, borderRadius: 12, paddingHorizontal: 4, alignItems: "center", justifyContent: "center" },
+  countText: { fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] },
   about: { alignItems: "center" },
   avatar: { flexDirection: "row", alignItems: "center", gap: 7, shadowColor: "#000", shadowOpacity: 0.12, shadowRadius: 6, shadowOffset: { width: 0, height: 2 } },
   pill: {

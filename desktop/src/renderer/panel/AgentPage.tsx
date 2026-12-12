@@ -1,76 +1,34 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
-import { PROVIDERS, USAGE_DAYS, plainText, type AgentWithLatest, type Message, type Offered } from "@server/contract.ts";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { AudioLines, ChevronRight, CircleAlert, CircleCheck, Clock3, NotebookText, X } from "lucide-react";
+import { PROVIDERS, USAGE_DAYS, plainText, type About, type AgentWithLatest, type Job, type Message, type Offered } from "@server/contract.ts";
 import { WORK } from "@client/suggestions.ts";
 import { listTime } from "@client/time.ts";
 import { COST_NOTE, KINDS, dollars, usedBy } from "@client/usage.ts";
 import { changeOrSay, confirmDelete, problem } from "../lib/alerts.ts";
-import { cn } from "../lib/cn.ts";
 import { answerAsk, loadAbout, loadUsage, useAbout, useAgent, useChatColor, useUsage, type AgentChanges } from "../lib/store.ts";
-import { openChat, openPanel, type AgentTab } from "../lib/view.ts";
+import { closePanel, openChat, openPanel, type AgentTab } from "../lib/view.ts";
+import { mac, useToday } from "../lib/window.ts";
+import { TopBar } from "../shell/TopBar.tsx";
 import { AvatarPicker } from "../ui/AvatarPicker.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
-import { Button } from "../ui/Button.tsx";
-import { Segmented } from "../ui/Segmented.tsx";
+import { Button, IconButton } from "../ui/Button.tsx";
 import { Switch } from "../ui/Switch.tsx";
 import { ColorPicker } from "./ColorPicker.tsx";
-import { JobsSection } from "./Jobs.tsx";
-import { LoadingRow, Row, RowButton, RowText, Section, SectionTitle } from "./Section.tsx";
+import { JobEditor, JobsSection } from "./Jobs.tsx";
+import { Choices, EditorBar, LoadingRow, Row, RowButton, RowText, Section, SectionTitle } from "./Section.tsx";
 
-const TABS: Record<AgentTab, string> = { settings: "Settings", work: "Jobs & memory" };
+const TABS: Record<AgentTab, string> = { jobs: "Jobs", work: "Work", memory: "Memory", settings: "Settings" };
 
-// The tab each agent's page was last on, and how far down it was, while the app runs, so going to a note and back keeps them.
-const tabs = new Map<string, AgentTab>();
 const scrolls = new Map<string, number>();
 
-// Whether the agent's name at the top of its page has scrolled under the panel's top bar, which then shows it.
-let nameHidden = false;
-const listeners = new Set<() => void>();
-
-function setNameHidden(hidden: boolean): void {
-  if (hidden === nameHidden) return;
-  nameHidden = hidden;
-  listeners.forEach((listener) => listener());
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
-
-/** The agent's name in the panel's top bar, which shows once the name at the top of its page has scrolled under the bar. */
-export function AgentTitle({ agentId }: { agentId: string }) {
-  const agent = useAgent(agentId);
-  const hidden = useSyncExternalStore(subscribe, () => nameHidden);
-  return (
-    <span aria-hidden={!hidden || undefined} className={cn("block truncate transition-opacity duration-150 ease-out", hidden ? "opacity-100" : "opacity-0")}>
-      {agent?.name}
-    </span>
-  );
-}
-
-/** Tells the top bar whether `element`, the agent's name, has scrolled under it. The bar is 52 pixels tall. */
-function useNameUnderBar(element: { current: HTMLElement | null }): void {
-  useEffect(() => {
-    const name = element.current;
-    if (!name) return;
-    const observer = new IntersectionObserver(([entry]) => setNameHidden(!entry.isIntersecting), { rootMargin: "-52px 0px 0px 0px" });
-    observer.observe(name);
-    return () => {
-      observer.disconnect();
-      setNameHidden(false);
-    };
-  }, [element]);
-}
-
 /** Scrolls the panel to where the agent's page was when it was last left, and keeps where it is as it is left. */
-function useKeptScroll(page: { current: HTMLElement | null }, agentId: string): void {
+function useKeptScroll(page: { current: HTMLElement | null }, key: string): void {
   useLayoutEffect(() => {
-    const scroller = page.current?.parentElement;
+    const scroller = page.current;
     if (!scroller) return;
-    scroller.scrollTop = scrolls.get(agentId) ?? 0;
-    return () => void scrolls.set(agentId, scroller.scrollTop);
-  }, [page, agentId]);
+    scroller.scrollTop = scrolls.get(key) ?? 0;
+    return () => void scrolls.set(key, scroller.scrollTop);
+  }, [page, key]);
 }
 
 /** Whether what the page fetches is on its way, came, or couldn't come, with the reason. */
@@ -99,89 +57,83 @@ function useLoading(load: () => Promise<void>, key: string): Loading {
   return loading;
 }
 
-/**
- * An agent's page, in the panel. It opens on the agent's avatar, large, with
- * its name and the model it answers with. Edit turns the name into a field
- * and brings up the avatars and the colours of its chat to choose from, and
- * Save keeps what changed. Below are two tabs. Settings holds what the agent
- * used in the last days, Mute and Hide, and Delete. Jobs & memory holds what
- * the agent works on and from: the work the person started from its
- * suggestions, each of which opens the chat at its suggestion and can be
- * stopped here until it ends, its jobs, which can be made, edited, paused, run now and deleted here, the instructions
- * it follows and what it remembers, each of which opens to read in full. The
- * agent writes its jobs, instructions and memories itself, as it is told
- * things in its chat. Every change but the edit's takes effect at once. The
- * page opens on the tab it was last on, or on `tab` when it is opened for
- * one.
- */
-export function AgentPage({ agentId, tab }: { agentId: string; tab?: AgentTab }) {
+export function AgentPage({ agentId, tab, jobId }: { agentId: string; tab?: AgentTab; jobId?: string }) {
   const agent = useAgent(agentId);
-  return agent ? <AgentAbout key={`${agent.id} ${tab}`} agent={agent} opensOn={tab} /> : null;
+  return agent ? <AgentAbout key={JSON.stringify([agentId, jobId])} agent={agent} tab={tab ?? "settings"} jobId={jobId} /> : null;
 }
 
-function AgentAbout({ agent, opensOn }: { agent: AgentWithLatest; opensOn?: AgentTab }) {
-  const [tab, setTab] = useState<AgentTab>(() => opensOn ?? tabs.get(agent.id) ?? "settings");
-  const [editing, setEditing] = useState(false);
-  // A turn is what changes what the agent used, its work, its jobs and what it remembers, so a page left open fetches them again as one starts or ends, as the agent's latest message changes and as its work moves on, which the agent says again once a dropped stream is back.
-  const turn = `${agent.id} ${agent.latest?.id} ${agent.working} ${agent.work.map((work) => `${work.id}:${work.status}`).join(",")}`;
-  const usage = useLoading(loadUsage, turn);
-  const about = useLoading(() => loadAbout(agent.id), turn);
-  const change = (changes: AgentChanges) => changeOrSay(agent.id, changes);
-  const pick = (next: AgentTab) => {
-    tabs.set(agent.id, next);
-    setTab(next);
-  };
-
-  // Once the edit is left, focus goes back to Edit, where it was.
-  const [edited, setEdited] = useState(false);
-  const done = () => {
-    setEditing(false);
-    setEdited(true);
-  };
-  if (editing) return <EditAgent agent={agent} onDone={done} change={change} />;
-  return <Shown agent={agent} tab={tab} pick={pick} edit={() => setEditing(true)} edited={edited} change={change} usage={usage} about={about} />;
-}
-
-/** The page as it reads, out of the edit. */
-function Shown({
-  agent,
-  tab,
-  pick,
-  edit,
-  edited,
-  change,
-  usage,
-  about,
-}: {
-  agent: AgentWithLatest;
-  tab: AgentTab;
-  pick: (tab: AgentTab) => void;
-  edit: () => void;
-  edited: boolean;
-  change: (changes: AgentChanges) => void;
-  usage: Loading;
-  about: Loading;
-}) {
-  const name = useRef<HTMLHeadingElement>(null);
+function AgentAbout({ agent, tab, jobId }: { agent: AgentWithLatest; tab: AgentTab; jobId?: string }) {
+  const [editing, setEditing] = useState<Job | "opening" | "new" | "agent" | null>(jobId === undefined ? null : "opening");
+  const trigger = useRef<HTMLElement | null>(null);
   const page = useRef<HTMLDivElement>(null);
-  useNameUnderBar(name);
-  useKeptScroll(page, agent.id);
+  useKeptScroll(page, `${agent.id} ${tab}`);
+  const turn = `${agent.id} ${agent.latest?.id} ${agent.working} ${agent.work.map((work) => `${work.id}:${work.status}`).join(",")}`;
+  const loading = useLoading(() => loadAbout(agent.id), turn);
+  const about = useAbout(agent.id);
+  const change = (changes: AgentChanges) => changeOrSay(agent.id, changes);
+  const pick = (next: AgentTab) => openPanel({ kind: "agent", agentId: agent.id, tab: next });
+  const edit = (target: Job | "new" | "agent") => {
+    trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setEditing(target);
+  };
+  const done = () => setEditing(null);
+
+  useLayoutEffect(() => {
+    if (jobId === undefined) setEditing(null);
+  }, [agent.id, tab, jobId]);
+
+  useLayoutEffect(() => {
+    if (editing === "opening") {
+      if (document.activeElement instanceof HTMLElement) trigger.current = document.activeElement;
+      if (loading.state === "loaded") setEditing(about?.jobs.find((job) => job.id === jobId && job.agent_id === agent.id) ?? null);
+      if (loading.state === "failed") setEditing(null);
+    } else if (editing === null) {
+      if (jobId !== undefined) openPanel({ kind: "agent", agentId: agent.id, tab: "jobs" });
+      trigger.current?.focus();
+      trigger.current = null;
+    } else if (typeof editing === "object" && about && !about.jobs.some((job) => job.id === editing.id)) {
+      setEditing(null);
+    }
+  }, [editing, loading, jobId, about, agent.id]);
+
+  const navigation = <Choices label="Agent" options={TABS} value={tab} onChange={pick} />;
+  const waiting = !about && loading.state === "loading" ? <LoadingRow /> : null;
+  const failed = !about && loading.state === "failed" ? loading.reason : undefined;
   return (
-    <div ref={page} className="mx-auto flex w-full max-w-[560px] flex-col gap-6 px-5 pt-2 pb-8" data-testid="agent-page">
-      <Hero avatarId={agent.avatar_id}>
-        <h3 ref={name} className="max-w-full truncate text-xl font-semibold" data-selectable data-testid="agent-page-name">
-          {agent.name}
-        </h3>
-        <p className="text-sm text-ink2" data-testid="agent-page-caption">
-          {caption(agent)}
-        </p>
-        <Button size="sm" className="mt-2" onClick={edit} autoFocus={edited} data-testid="edit-agent">
-          Edit
-        </Button>
-      </Hero>
-      <Segmented plain label="Agent" options={TABS} value={tab} onChange={pick} />
-      {tab === "settings" ? <SettingsTab agent={agent} change={change} usage={usage} /> : <WorkTab agent={agent} loading={about} />}
-    </div>
+    <>
+      <div className={editing === null || editing === "opening" ? "flex min-h-0 flex-1 flex-col" : "hidden"} data-testid="agent-page">
+        <TopBar className="justify-between">
+          {mac ? navigation : <h2 className="truncate text-sm font-semibold">{agent.name}</h2>}
+          <IconButton icon={X} label="Close" shortcut={["Esc"]} onClick={closePanel} data-testid="close-panel" />
+        </TopBar>
+        {mac ? null : <div className="px-[22px]">{navigation}</div>}
+        <div ref={page} className="min-h-0 flex-1 scroll-pt-10 overflow-y-auto">
+          <div className="mx-auto flex w-full max-w-[560px] flex-col gap-6 px-[22px] pt-[18px] pb-8">
+            {editing === "opening" ? (
+              <LoadingRow />
+            ) : tab === "jobs" ? (
+              <JobsSection agentId={agent.id} jobs={about?.jobs} note={failed} onEdit={edit}>
+                {waiting}
+              </JobsSection>
+            ) : tab === "work" ? (
+              <Section title="Work" note={failed ?? (about && !about.work.length ? "None. What you start from its suggestions shows here." : undefined)} testId="agent-work">
+                {waiting}
+                {about?.work.map((work) => <WorkRow key={work.id} work={work} />)}
+              </Section>
+            ) : tab === "memory" ? (
+              <MemoryTab agentId={agent.id} about={about} failed={failed} waiting={waiting} />
+            ) : (
+              <SettingsTab agent={agent} change={change} edit={() => edit("agent")} turn={turn} />
+            )}
+          </div>
+        </div>
+      </div>
+      {editing === "agent" ? (
+        <EditAgent agent={agent} change={change} onDone={done} />
+      ) : editing && editing !== "opening" ? (
+        <JobEditor agentId={agent.id} job={editing === "new" ? null : editing} onDone={done} />
+      ) : null}
+    </>
   );
 }
 
@@ -236,7 +188,7 @@ function EditAgent({ agent, onDone, change }: { agent: AgentWithLatest; onDone: 
 
   return (
     <form
-      className="flex min-h-full flex-col"
+      className="flex min-h-0 flex-1 flex-col"
       onKeyDown={keys}
       onSubmit={(event) => {
         event.preventDefault();
@@ -244,7 +196,8 @@ function EditAgent({ agent, onDone, change }: { agent: AgentWithLatest; onDone: 
       }}
       data-testid="edit-agent-form"
     >
-      <div className="mx-auto flex w-full max-w-[560px] flex-1 flex-col gap-6 px-5 pt-2 pb-6">
+      <EditorBar title="Edit agent" onClose={onDone} />
+      <div className="mx-auto flex min-h-0 w-full max-w-[560px] flex-1 flex-col gap-6 overflow-y-auto px-[22px] pt-2 pb-6">
         <Hero avatarId={avatarId} color={color ?? avatarColor}>
           <input
             value={name}
@@ -269,7 +222,7 @@ function EditAgent({ agent, onDone, change }: { agent: AgentWithLatest; onDone: 
         </div>
       </div>
       {/* Cancel and Save stay at the panel's foot while the choices scroll. */}
-      <footer className="sticky bottom-0 flex justify-end gap-2 border-t border-line bg-canvas px-5 py-3">
+      <footer className="flex shrink-0 justify-end gap-2 bg-sidebar px-5 py-3">
         <Button onClick={onDone} data-testid="cancel-edit">
           Cancel
         </Button>
@@ -281,9 +234,22 @@ function EditAgent({ agent, onDone, change }: { agent: AgentWithLatest; onDone: 
   );
 }
 
-function SettingsTab({ agent, change, usage }: { agent: AgentWithLatest; change: (changes: AgentChanges) => void; usage: Loading }) {
+function SettingsTab({ agent, change, edit, turn }: { agent: AgentWithLatest; change: (changes: AgentChanges) => void; edit: () => void; turn: string }) {
+  const usage = useLoading(loadUsage, turn);
   return (
     <>
+      <div className="flex flex-col items-center gap-2 text-center">
+        <Avatar avatarId={agent.avatar_id} state="resting" size={64} />
+        <h2 className="max-w-full truncate text-xl font-semibold tracking-tight" data-selectable data-testid="agent-page-name">
+          {agent.name}
+        </h2>
+        <p className="text-xs text-ink2" data-testid="agent-page-caption">
+          {caption(agent)}
+        </p>
+        <Button size="sm" variant="ghost" className="text-tint-ink" onClick={edit} data-testid="edit-agent">
+          Edit
+        </Button>
+      </div>
       <UsedSection agentId={agent.id} loading={usage} />
 
       <Section>
@@ -292,7 +258,7 @@ function SettingsTab({ agent, change, usage }: { agent: AgentWithLatest; change:
       </Section>
 
       <Section>
-        <RowButton onClick={() => void confirmDelete(agent)} className="text-sm font-medium text-danger" data-testid="delete-agent">
+        <RowButton onClick={() => void confirmDelete(agent)} className="text-sm font-medium text-danger hover:text-danger" data-testid="delete-agent">
           Delete agent
         </RowButton>
       </Section>
@@ -306,14 +272,16 @@ function UsedSection({ agentId, loading }: { agentId: string; loading: Loading }
   const title = `Usage, last ${USAGE_DAYS} days`;
   if (!usage) {
     return (
-      <Section title={title} note={loading.state === "failed" ? loading.reason : undefined} testId="agent-usage">
+      <Section note={loading.state === "failed" ? loading.reason : undefined} testId="agent-usage">
+        <SectionTitle>{title}</SectionTitle>
         {loading.state === "loading" ? <LoadingRow /> : null}
       </Section>
     );
   }
   const used = usedBy(usage, agentId);
   return (
-    <Section title={title} note={used.length ? COST_NOTE : "It hasn't run a turn."} testId="agent-usage">
+    <Section note={used.length ? COST_NOTE : "It hasn't run a turn."} testId="agent-usage">
+      <SectionTitle>{title}</SectionTitle>
       {used.map((each) => (
         <Row key={each.kind}>
           <RowText title={KINDS[each.kind]} note={each.turns === 1 ? "1 turn" : `${each.turns} turns`} />
@@ -327,33 +295,20 @@ function UsedSection({ agentId, loading }: { agentId: string; loading: Loading }
 /** A setting that is on or off, as a row whose words name it. A click anywhere on the row flips it. */
 function Toggle({ title, note, value, onChange }: { title: string; note: string; value: boolean; onChange: (value: boolean) => void }) {
   return (
-    <label className="flex min-h-11 items-center gap-3 px-3 py-2.5">
+    <label className="flex min-h-11 items-center gap-3 py-3.5">
       <RowText title={title} note={note} />
       <Switch label={title} checked={value} onChange={onChange} />
     </label>
   );
 }
 
-function WorkTab({ agent, loading }: { agent: AgentWithLatest; loading: Loading }) {
-  const about = useAbout(agent.id);
-  // Until the computer has said, each group holds one row's place, or says why it couldn't.
-  const waiting = about ? null : loading.state === "loading" ? <LoadingRow /> : null;
-  const failed = !about && loading.state === "failed" ? loading.reason : undefined;
+function MemoryTab({ agentId, about, failed, waiting }: { agentId: string; about?: About; failed?: string; waiting: ReactNode }) {
   return (
     <>
-      <Section title="Work" note={failed ?? (about && !about.work.length ? "None. What you start from its suggestions shows here." : undefined)} testId="agent-work">
-        {waiting}
-        {about?.work.map((work) => <WorkRow key={work.id} work={work} />)}
-      </Section>
-
-      <JobsSection agentId={agent.id} jobs={about?.jobs} note={failed}>
-        {waiting}
-      </JobsSection>
-
       <Section title="Instructions" note={failed} testId="agent-instructions">
         {about ? (
-          <RowButton onClick={() => openPanel({ kind: "note", agentId: agent.id, note: { kind: "instructions" } })} data-testid="open-instructions">
-            <RowText note={instructionsPreview(about.instructions) || "Nothing yet."} lines={4} />
+          <RowButton onClick={() => openPanel({ kind: "note", agentId, note: { kind: "instructions" } })} className="py-1" data-testid="open-instructions">
+            <span className="line-clamp-4 min-w-0 flex-1 text-message whitespace-pre-line wrap-anywhere">{instructionsPreview(about.instructions) || "Nothing yet."}</span>
             <ChevronRight aria-hidden className="size-4 shrink-0 text-ink3" strokeWidth={2} />
           </RowButton>
         ) : (
@@ -364,7 +319,8 @@ function WorkTab({ agent, loading }: { agent: AgentWithLatest; loading: Loading 
       <Section title="Memory" note={failed ?? (about && !about.memories.length ? "Nothing yet. It saves what it learns as you talk." : undefined)} testId="agent-memory">
         {waiting}
         {about?.memories.map((memory) => (
-          <RowButton key={memory.name} onClick={() => openPanel({ kind: "note", agentId: agent.id, note: { kind: "memory", name: memory.name } })} data-testid="memory">
+          <RowButton key={memory.name} onClick={() => openPanel({ kind: "note", agentId, note: { kind: "memory", name: memory.name } })} data-testid="memory">
+            <NotebookText aria-hidden className="size-4.5 shrink-0 text-ink2" />
             <RowText title={memory.description || memory.name} lines={2} />
             <ChevronRight aria-hidden className="size-4 shrink-0 text-ink3" strokeWidth={2} />
           </RowButton>
@@ -385,6 +341,8 @@ function instructionsPreview(instructions: string): string {
  * the suggestion, and Stop ends it while it waits its turn or runs.
  */
 function WorkRow({ work }: { work: Message }) {
+  const today = useToday();
+  const Icon = { running: AudioLines, done: CircleCheck, failed: CircleAlert, queued: Clock3 }[work.status];
   const [stopping, setStopping] = useState(false);
   const stop = () => {
     setStopping(true);
@@ -395,10 +353,11 @@ function WorkRow({ work }: { work: Message }) {
   return (
     <div className="flex items-center" data-testid="work">
       <RowButton onClick={() => openChat(work.agent_id, work.id)} className="min-w-0 flex-1">
-        <RowText title={work.question?.what} note={`${WORK[work.status]} · ${listTime(work.created_at)}`} lines={2} />
+        <Icon aria-hidden className="size-5 shrink-0 text-ink2" />
+        <RowText title={work.question?.what} note={`${WORK[work.status]} · ${listTime(work.created_at, today)}`} lines={2} />
       </RowButton>
       {work.status === "queued" || work.status === "running" ? (
-        <Button size="sm" busy={stopping} onClick={stop} className="mr-3 shrink-0" data-testid="stop-work">
+        <Button size="sm" busy={stopping} onClick={stop} variant="ghost" className="text-tint-ink" data-testid="stop-work">
           Stop
         </Button>
       ) : null}

@@ -47,8 +47,8 @@ function Model({ agent }: { agent: AgentWithLatest }) {
         <BarButton label="Done" strong onPress={() => router.back()} />
       </View>
       {providers.length > 1 ? (
-        <Animated.View entering={SHOW} layout={MOVE} style={[styles.providers, { backgroundColor: theme.field }]}>
-          <Choices options={Object.fromEntries(providers.map((each) => [each, PROVIDERS[each].name])) as Partial<Record<Provider, string>>} value={listed} onChange={setListed} plain />
+        <Animated.View entering={SHOW} layout={MOVE} style={styles.providers}>
+          <Choices options={Object.fromEntries(providers.map((each) => [each, PROVIDERS[each].name])) as Partial<Record<Provider, string>>} value={listed} onChange={setListed} />
         </Animated.View>
       ) : null}
       <Section title={provider.name + " model"} note={own ? undefined : `Choose a model to switch ${agent.name} to ${provider.name} on the next message.`}>
@@ -63,7 +63,7 @@ function Model({ agent }: { agent: AgentWithLatest }) {
       ) : null}
       {own && provider.fast.includes(agent.model) ? (
         <Section title="Speed" note={runsFast(agent) ? "Fast uses more of your plan or API credit." : undefined}>
-          <Choices options={SPEEDS} value={runsFast(agent) ? "fast" : "standard"} onChange={(speed) => change({ fast: speed === "fast" })} plain />
+          <Choices options={SPEEDS} value={runsFast(agent) ? "fast" : "standard"} onChange={(speed) => change({ fast: speed === "fast" })} />
         </Section>
       ) : null}
     </ScrollView>
@@ -90,7 +90,7 @@ function Options<Id extends string>({ options, value, onChange, grid = false }: 
             style={({ pressed }) => [
               styles.row,
               grid && styles.cell,
-              selected && { backgroundColor: grid ? theme.tint : theme.raised },
+              selected && grid && { backgroundColor: theme.tint },
               pressed && !selected && { backgroundColor: theme.line },
             ]}>
             <Text style={[grid ? styles.effort : styles.model, { color: grid && selected ? theme.onTint : theme.ink }, selected && styles.selected]}>{options[id]}</Text>
@@ -108,10 +108,10 @@ const styles = StyleSheet.create({
   selection: { flex: 1, gap: 2 },
   name: { fontSize: 20, fontWeight: "700" },
   current: { fontSize: 14, lineHeight: 19 },
-  providers: { marginTop: 16, borderRadius: 16, borderCurve: "continuous" },
+  providers: { marginTop: 16 },
   list: { padding: 4 },
   grid: { padding: 4, flexDirection: "row", flexWrap: "wrap", gap: 4 },
-  row: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 8, minHeight: 44, borderRadius: 12, borderCurve: "continuous" },
+  row: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4, paddingVertical: 8, minHeight: 44, borderRadius: 22, borderCurve: "continuous" },
   cell: { flexBasis: "30%", flexGrow: 1, paddingHorizontal: 4, justifyContent: "center" },
   effort: { fontSize: 15, textAlign: "center", flexShrink: 1 },
   model: { flex: 1, fontSize: 16, lineHeight: 21 },

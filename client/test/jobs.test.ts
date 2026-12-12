@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Job } from "../../server/src/contract.ts";
-import { jobChanges, jobDraft, nextWords, toggleDay } from "../jobs.ts";
+import { agenda, jobChanges, jobDraft, nextWords, toggleDay } from "../jobs.ts";
 
 const NOW = new Date(2026, 10, 16, 9, 30).getTime(); // A Monday.
 const brief: Job = {
@@ -54,4 +54,36 @@ test("the last day picked stays picked", () => {
   const draft = { ...jobDraft(null, NOW), weekdays: [3] };
   assert.deepEqual(toggleDay(draft, 3), [3]);
   assert.deepEqual(toggleDay(draft, 5), [3, 5]);
+});
+
+test("the agenda keeps each job once, in next-run order within each local day", () => {
+  const jobs: Job[] = [
+    brief,
+    { ...brief, id: "paused", enabled: false, last_run_status: "failed" },
+    { ...brief, id: "lunch", next_at: NOW + 3 * 3600_000 },
+    { ...brief, id: "error", last_run_status: "failed", next_at: null },
+    { ...brief, id: "complete", last_run_status: "succeeded", next_at: null },
+    { ...brief, id: "working", last_run_status: "running", next_at: null },
+    { ...brief, id: "first", last_run_status: "running", next_at: NOW + 60_000 },
+  ];
+  const groups = agenda(jobs, NOW);
+  assert.deepEqual(groups.map(({ title, jobs, timed }) => [title, jobs.map((job) => job.id), timed]), [
+    ["Needs attention", ["error"], false],
+    ["Running", ["working"], false],
+    ["Today", ["first", "lunch"], true],
+    ["Tomorrow", ["brief"], true],
+    ["Not scheduled", ["complete"], false],
+    ["Paused", ["paused"], false],
+  ]);
+  assert.equal(jobs[0], brief);
+  assert.deepEqual(agenda([], NOW), []);
+});
+
+test("agenda groups roll over at local midnight and keep the same date in different years separate", () => {
+  const end = new Date(2026, 11, 31, 23, 59).getTime();
+  const jobs = [2027, 2028, 2029].map((year) => ({ ...brief, next_at: new Date(year, 0, 1).getTime() }));
+  const groups = agenda(jobs, end);
+  assert.equal(groups[0].title, "Tomorrow");
+  assert.equal(groups.length, 3);
+  assert.equal(agenda(jobs, end + 60_000)[0].title, "Today");
 });

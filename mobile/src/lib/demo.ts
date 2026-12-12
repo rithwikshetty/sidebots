@@ -220,6 +220,8 @@ function start(): void {
       })),
       work: [],
     };
+    const brief = abouts[agent.id].jobs.find((job) => job.title === "Morning brief");
+    if (brief) chats[agent.id][0].job_id = brief.id;
   }
 }
 start();

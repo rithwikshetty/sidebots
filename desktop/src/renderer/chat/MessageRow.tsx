@@ -1,18 +1,19 @@
 import { memo, useRef, useState, type ReactNode } from "react";
-import { Copy, Reply } from "lucide-react";
-import type { Message } from "@server/contract.ts";
+import { ArrowUpRight, CalendarClock, Copy, Reply } from "lucide-react";
+import { isSuggestion, type Message } from "@server/contract.ts";
 import { fileKind, fileMeta, isImage, isPage } from "@client/files.ts";
 import { preview } from "@client/messages.ts";
 import type { Stacked } from "@client/suggestions.ts";
 import { listTime } from "@client/time.ts";
 import { problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
-import { resend } from "../lib/store.ts";
+import { resend, useAbout, useAgent } from "../lib/store.ts";
+import { openPanel } from "../lib/view.ts";
+import { Avatar } from "../ui/Avatar.tsx";
 import { IconButton } from "../ui/Button.tsx";
 import { ContextMenu } from "../ui/Menu.tsx";
 import { AskAnswer, AskCard } from "./AskCard.tsx";
 import { FileCard, FileTile, PageCard, Photos } from "./Attachments.tsx";
-import { Bubble } from "./Bubble.tsx";
 import { FILE_ICONS, usePreviews } from "./files.ts";
 import { Markdown } from "./Markdown.tsx";
 import { SwitchNotice } from "./SwitchNotice.tsx";
@@ -28,18 +29,9 @@ export function drawnAs(message: Message): "switch" | "notice" | "nothing" | "me
 }
 
 /**
- * A message in the chat, as the phone draws it: a notice from Sidebots as a
- * small grey line, or as a line across the chat when it tells of a change of
- * what the agent answers with, nothing at all for a message with nothing to show, as a
- * turn that ended without a reply, and anything else as its pictures, pages
- * and files above its bubble, at the end of the column for the person's and
- * at the start for the agent's. The bubble quotes the message it answers at its top, with
- * "An earlier message" when the window doesn't have it. An ask shows its card
- * in place of the words, with Allow and Don't allow while it waits. A
- * suggestion at the top of a stack says its place in it, and the edges of
- * those waiting under it show beneath its bubble. Under the
- * person's own is "Send again" when it failed, and the chat's receipt when it
- * is their newest. A Reply button shows beside the message while the pointer
+ * A message in the chat, with the agent or job above a reply and an
+ * inline action for a suggestion. The person's newest message shows its
+ * receipt and a failed message offers "Send again". A Reply button shows beside the message while the pointer
  * or focus is on it, and a right-click, or the menu key or Shift+F10 while it
  * has focus, offers Reply and Copy text.
  */
@@ -87,6 +79,7 @@ export const MessageRow = memo(function MessageRow({
   }
   if (drawnAs(message) === "nothing") return null;
   const mine = message.sender === "person";
+  const suggestion = isSuggestion(message);
   // A page is the agent's to send. An HTML file from the person is a file, as it is to the agent.
   const drawn = (path: string) => !mine && isPage(path);
   const photos = message.attachments.filter((path) => isImage(path));
@@ -120,13 +113,15 @@ export const MessageRow = memo(function MessageRow({
         data-testid={mine ? "message-mine" : "message-theirs"}
         data-status={message.status}
         className={cn(
-          "-mx-2 mt-1.5 flex flex-col gap-1 rounded-xl px-2 py-0.5 focus-visible:outline-offset-0",
+          "-mx-2 flex flex-col gap-1 rounded-xl px-2 focus-visible:outline-offset-0",
+          suggestion ? "mt-4" : "mt-5.5",
           mine ? "items-end" : "items-start",
           arrival === "rise" && "animate-rise-in",
           arrival === "settle" && "animate-settle",
           flashing && "animate-flash",
         )}
       >
+        {!mine && !suggestion && !from ? <Byline message={message} /> : null}
         <Said
           mine={mine}
           body={message.body}
@@ -140,7 +135,7 @@ export const MessageRow = memo(function MessageRow({
           ))}
           ask={message.question ? <AskCard question={message.question} from={from} place={place} /> : undefined}
           foot={message.ask ? <AskAnswer message={message} ask={message.ask} /> : undefined}
-          under={place?.under}
+          suggestion={suggestion}
           aside={
             near ? <IconButton icon={Reply} label="Reply" size="sm" onClick={reply} tooltipSide="top" className="animate-fade-in" data-testid="reply-button" /> : null
           }
@@ -161,6 +156,39 @@ export const MessageRow = memo(function MessageRow({
     </ContextMenu>
   );
 });
+
+function Byline({ message }: { message: Message }) {
+  const agent = useAgent(message.agent_id);
+  const about = useAbout(message.job_id ? message.agent_id : "");
+  const job = about?.jobs.find((each) => each.id === message.job_id);
+  const time = new Date(message.created_at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (job) {
+    return (
+      <div className="mb-2.5 flex w-full items-center gap-3">
+        <button
+          type="button"
+          onClick={() => openPanel({ kind: "agent", agentId: message.agent_id, tab: "jobs", jobId: job.id })}
+          className="flex min-w-0 items-center gap-2 rounded-sm text-left text-xl font-semibold tracking-tight hover:text-tint-ink"
+          data-testid="job-link"
+        >
+          <CalendarClock aria-hidden className="size-5 shrink-0 text-tint-ink" />
+          <span className="truncate" title={job.title}>
+            {job.title}
+          </span>
+          <ArrowUpRight aria-hidden className="size-3.5 shrink-0 text-ink2" />
+        </button>
+        <time className="ml-auto shrink-0 text-sm text-ink2">{time}</time>
+      </div>
+    );
+  }
+  return (
+    <div className="mb-0.5 flex w-full items-center gap-2">
+      {agent ? <Avatar avatarId={agent.avatar_id} state="resting" size={24} /> : null}
+      <span className="truncate text-sm font-semibold">{agent?.name}</span>
+      <time className="shrink-0 text-xs text-ink2">{time}</time>
+    </div>
+  );
+}
 
 /**
  * Under the person's newest message: "Delivered" while it waits for the
@@ -191,7 +219,7 @@ export function OutgoingRow({ outgoing }: { outgoing: Outgoing }) {
   const previews = usePreviews(photos);
   const urls = photos.map((file) => previews.get(file)).filter((url) => url !== undefined);
   return (
-    <div className="mt-1.5 flex flex-col items-end gap-1 opacity-70" data-testid="message-sending">
+    <div className="mt-5.5 flex flex-col items-end gap-1 opacity-70" data-testid="message-sending">
       <Said
         mine
         body={outgoing.body}
@@ -214,13 +242,9 @@ export function OutgoingRow({ outgoing }: { outgoing: Outgoing }) {
 }
 
 /**
- * A message as the chat draws it: its pictures and files above its bubble,
- * its pages between them, and the message it answers quoted at the bubble's
- * top. The agent's words are markdown; the person's are as they typed them.
- * An ask shows its card in place of the words. `foot` sits under either,
- * inside the bubble, and `aside` beside the last of what was sent. `under`
- * is how many suggestions wait under it, of which up to two show their edge
- * beneath the bubble.
+ * Pictures, pages and files above the words, with the message being
+ * answered quoted first. An ask takes the place of the words. Its answer
+ * sits below it and Reply beside the last part of the message.
  */
 function Said({
   mine,
@@ -231,7 +255,7 @@ function Said({
   files,
   ask,
   foot,
-  under = 0,
+  suggestion = false,
   aside,
 }: {
   mine: boolean;
@@ -242,7 +266,7 @@ function Said({
   files: ReactNode[];
   ask?: ReactNode;
   foot?: ReactNode;
-  under?: number;
+  suggestion?: boolean;
   aside?: ReactNode;
 }) {
   const parts: { key: string; node: ReactNode; width: string }[] = [];
@@ -252,29 +276,28 @@ function Said({
   if (body || quote || ask) {
     parts.push({
       key: "bubble",
-      width: "max-w-[85%]",
+      width: mine ? "max-w-[85%]" : "w-full",
       node: (
-        <>
-          <Bubble side={mine ? "end" : "start"} className="max-w-full" data-testid="bubble">
-            {quote ? (
-              <div aria-label={`In reply to: ${quote}`} className={cn("mt-0.5 mb-1.5 border-l-2 pl-2 text-sm opacity-80", mine ? "border-on-tint" : "border-ink2 text-ink2")} data-testid="quote">
-                <p className="line-clamp-3 break-words">{quote}</p>
-              </div>
-            ) : null}
-            {ask ?? (body && mine ? <p data-selectable className="whitespace-pre-wrap">{body}</p> : body ? <Markdown text={body} /> : null)}
-            {foot}
-          </Bubble>
-          {Array.from({ length: Math.min(under, 2) }, (_, index) => (
-            <div key={index} aria-hidden className={cn("mx-auto h-1 animate-fade-in rounded-b-md bg-bubble", index === 0 ? "w-[92%] opacity-70" : "w-[84%] opacity-40")} data-testid="stack-edge" />
-          ))}
-        </>
+        <div
+          data-side={mine ? "end" : "start"}
+          data-testid="bubble"
+          className={cn("min-w-0 text-message wrap-anywhere", mine && "rounded-bubble bg-field px-3.5 py-2.25", suggestion && "border-l-2 border-tint-ink pl-3.5")}
+        >
+          {quote ? (
+            <div aria-label={`In reply to: ${quote}`} className="mt-0.5 mb-1.5 border-l-2 border-ink2 pl-2 text-sm text-ink2" data-testid="quote">
+              <p className="line-clamp-3 break-words">{quote}</p>
+            </div>
+          ) : null}
+          {ask ?? (body && mine ? <p data-selectable className="whitespace-pre-wrap">{body}</p> : body ? <Markdown text={body} /> : null)}
+          {foot}
+        </div>
       ),
     });
   }
   return parts.map((part, index) => (
     <div key={part.key} className={cn("relative min-w-0", part.width)}>
       {part.node}
-      {aside && index === parts.length - 1 ? <span className={cn("absolute top-1/2 -translate-y-1/2", mine ? "right-full mr-1" : "left-full ml-1")}>{aside}</span> : null}
+      {aside && index === parts.length - 1 ? <span className={cn("absolute top-1/2 -translate-y-1/2", mine ? "right-full mr-1" : "left-full")}>{aside}</span> : null}
     </div>
   ));
 }

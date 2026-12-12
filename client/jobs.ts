@@ -1,7 +1,7 @@
 // A job as its form holds it, in the phone app and the desktop app alike.
 
-import { WEEK, type Job, type JobFields, type Schedule } from "../server/src/contract.ts";
-import { nextTime } from "./time.ts";
+import { WEEK, isSuggestion, type About, type Message, type Job, type JobFields, type Schedule } from "../server/src/contract.ts";
+import { nextDay, nextTime } from "./time.ts";
 
 /**
  * A job's form: its title, what the agent does on each run, which way of
@@ -52,4 +52,38 @@ export function jobChanges(draft: JobDraft, job: Job | null): Partial<JobFields>
 export function nextWords(job: Job, now = Date.now()): string {
   if (!job.enabled) return "Paused";
   return job.next_at === null ? "Not scheduled" : `Next ${nextTime(job.next_at, now)}`;
+}
+
+export function missingJobId(agentId: string, messages: Message[], about: About | undefined) {
+  const known = new Set(about?.jobs.map((job) => job.id));
+  for (const work of about?.work ?? []) known.add(work.id);
+  return messages.findLast((message) =>
+    message.sender === "agent" && message.agent_id === agentId && message.job_id && message.job_id !== message.reply_to && !isSuggestion(message) && !known.has(message.job_id)
+  )?.job_id;
+}
+
+export function agenda(jobs: Job[], now = Date.now()) {
+  const failed: Job[] = [];
+  const running: Job[] = [];
+  const days = new Map<string, Job[]>();
+  const finished: Job[] = [];
+  const paused: Job[] = [];
+  for (const job of [...jobs].sort((a, b) => (a.next_at ?? Infinity) - (b.next_at ?? Infinity))) {
+    if (!job.enabled) paused.push(job);
+    else if (job.last_run_status === "failed") failed.push(job);
+    else if (job.next_at !== null) {
+      const title = nextDay(job.next_at, now);
+      const day = days.get(title) ?? [];
+      day.push(job);
+      days.set(title, day);
+    } else if (job.last_run_status === "running") running.push(job);
+    else finished.push(job);
+  }
+  return [
+    { title: "Needs attention", jobs: failed, timed: false },
+    { title: "Running", jobs: running, timed: false },
+    ...Array.from(days, ([title, jobs]) => ({ title, jobs, timed: true })),
+    { title: "Not scheduled", jobs: finished, timed: false },
+    { title: "Paused", jobs: paused, timed: false },
+  ].filter((group) => group.jobs.length);
 }

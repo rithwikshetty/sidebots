@@ -1,13 +1,13 @@
 import { isSuggestion, type AgentWithLatest, type Message, type Status } from "../server/src/contract.ts";
 
-/** A suggestion at the top of its stack: its place among those the agent offered together, and how many still wait under it. */
-export type Stacked = { at: number; of: number; under: number };
+/** A suggestion at the top of its stack: its place among those the agent offered together. */
+export type Stacked = { at: number; of: number };
 
 /**
  * How a chat draws the suggestions in its messages. Those an agent offered
  * together, one after another, are a stack: the first of them that still
- * waits shows, with its place among them, and the rest that wait are `under`
- * it, out of sight until it is answered. One the person started stays in the
+ * waits shows, with its place among them, and the rest stay
+ * out of sight until it is answered. One the person started stays in the
  * chat as its own card, which says where its work stands. One they said not
  * now to, and one the agent's next suggestions took the place of, are gone.
  */
@@ -19,9 +19,9 @@ export function stacksIn(messages: Message[]): { top: Map<string, Stacked>; hidd
     let end = start;
     while (end + 1 < messages.length && isSuggestion(messages[end + 1])) end++;
     const offered = messages.slice(start, end + 1);
-    const waiting = offered.filter((each) => each.ask === "waiting");
-    for (const each of offered) if (each.ask !== "allowed" && each !== waiting[0]) hidden.add(each.id);
-    if (waiting[0]) top.set(waiting[0].id, { at: offered.indexOf(waiting[0]) + 1, of: offered.length, under: waiting.length - 1 });
+    const waiting = offered.find((each) => each.ask === "waiting");
+    for (const each of offered) if (each.ask !== "allowed" && each !== waiting) hidden.add(each.id);
+    if (waiting) top.set(waiting.id, { at: offered.indexOf(waiting) + 1, of: offered.length });
     start = end;
   }
   return { top, hidden };

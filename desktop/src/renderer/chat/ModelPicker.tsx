@@ -2,7 +2,7 @@ import { Popover } from "@base-ui/react/popover";
 import { Radio } from "@base-ui/react/radio";
 import { RadioGroup } from "@base-ui/react/radio-group";
 import { Tabs } from "@base-ui/react/tabs";
-import { Check, Gauge, Zap } from "lucide-react";
+import { Check, ChevronDown, Gauge, Zap } from "lucide-react";
 import { useState, type RefObject } from "react";
 import { PROVIDERS, effortMoved, runsFast, type AgentWithLatest, type Logo, type Offered, type Provider } from "@server/contract.ts";
 import { cn } from "../lib/cn.ts";
@@ -28,10 +28,9 @@ const SPEEDS = {
 
 /**
  * What the agent answers with, in the message field: a button with its
- * provider's logo, whose tooltip names its model, its effort, and "Fast"
- * when it answers in fast mode. It opens a panel above it. At the panel's
- * start is a rail of the providers, by logo, with a mark beside the one whose
- * models are listed next to it. A provider the person hasn't set up is
+ * provider's logo and model. Its tooltip adds the effort and speed.
+ * In the panel, the provider tabs choose which models to list.
+ * A provider the person hasn't set up is
  * faded, and says where to set it up in place of its models. Beside the
  * models are the efforts the agent's own provider has, and across the foot
  * is its speed, which only a model with a fast mode can change, and which
@@ -65,10 +64,12 @@ export function ModelPicker({ agent, onSet, returnTo }: { agent: AgentWithLatest
       <Tooltip label={label} side="top">
         <Popover.Trigger
           aria-label={`Model: ${label}`}
-          className="grid size-8 shrink-0 place-items-center rounded-md transition-colors duration-150 hover:bg-hover data-[popup-open]:bg-press"
+          className="ml-auto flex h-8 min-w-0 items-center gap-2 rounded-md px-1.5 text-xs text-ink2 transition-colors hover:bg-hover hover:text-ink data-[popup-open]:bg-press"
           data-testid="model"
         >
           <BrandLogo logo={own.logo} size={18} />
+          <span className="truncate">{own.models[agent.model]?.replace(/^Claude /, "")}</span>
+          <ChevronDown aria-hidden className="size-3.5 shrink-0" />
         </Popover.Trigger>
       </Tooltip>
       <Popover.Portal>
@@ -77,35 +78,34 @@ export function ModelPicker({ agent, onSet, returnTo }: { agent: AgentWithLatest
             data-floating
             aria-label="Model"
             finalFocus={returnTo}
-            className="w-[33rem] max-w-[calc(100vw-2rem)] origin-(--transform-origin) overflow-hidden rounded-xl bg-raised text-ink shadow-menu outline-none transition-[opacity,scale] duration-150 ease-out data-ending-style:scale-[0.97] data-ending-style:opacity-0 data-starting-style:scale-[0.97] data-starting-style:opacity-0"
+            className="w-[29rem] max-w-[calc(100vw-2rem)] origin-(--transform-origin) overflow-hidden rounded-composer bg-raised p-3 text-ink shadow-menu outline-none transition-[opacity,scale] duration-150 ease-out data-ending-style:scale-[0.97] data-ending-style:opacity-0 data-starting-style:scale-[0.97] data-starting-style:opacity-0"
             data-testid="model-picker"
           >
-            <div className="flex max-h-[19rem]">
-              <Tabs.Root orientation="vertical" value={listed} onValueChange={(provider) => setListed(provider as Provider)} className="flex min-w-0 flex-1">
-                <Tabs.List aria-label="Providers" className="relative flex w-12 shrink-0 flex-col gap-1 bg-field/60 p-1.5">
+            <div className="flex max-h-[min(19rem,calc(100vh-11rem))] gap-3">
+              <Tabs.Root value={listed} onValueChange={(provider) => setListed(provider as Provider)} className="flex min-w-0 flex-1 flex-col">
+                <Tabs.List aria-label="Providers" className="relative mx-2.5 flex h-10 shrink-0 items-center gap-5">
                   {(Object.keys(PROVIDERS) as Provider[]).map((provider) => (
                     <Tabs.Tab
                       key={provider}
                       value={provider}
                       aria-label={PROVIDERS[provider].name}
                       title={PROVIDERS[provider].name}
-                      className={cn("grid aspect-square w-full place-items-center rounded-md text-ink outline-none transition-colors hover:bg-hover focus-visible:bg-hover", !setUp(provider) && "opacity-45")}
+                      className={cn("flex h-full items-center text-sm text-ink2 transition-colors hover:text-ink aria-selected:font-semibold aria-selected:text-ink", !setUp(provider) && "opacity-45")}
                       data-testid={`provider-${provider}`}
                     >
-                      <BrandLogo logo={PROVIDERS[provider].logo} size={20} />
+                      {PROVIDERS[provider].name}
                     </Tabs.Tab>
                   ))}
-                  <Tabs.Indicator className="absolute top-[calc(var(--active-tab-top)+8px)] right-0.5 h-5 w-[3px] rounded-full bg-tint transition-[top] duration-200 ease-out" />
+                  <Tabs.Indicator className="absolute bottom-0 left-(--active-tab-left) h-0.5 w-(--active-tab-width) rounded-full bg-tint-ink transition-[left,width] duration-200 ease-out" />
                 </Tabs.List>
                 {(Object.keys(PROVIDERS) as Provider[]).map((provider) => {
                   const { name, models }: Offered = PROVIDERS[provider];
                   return (
-                    <Tabs.Panel key={provider} value={provider} className="flex min-w-0 flex-1 flex-col border-l border-line outline-none">
-                      <Heading title={name} />
+                    <Tabs.Panel key={provider} value={provider} className="flex min-h-0 flex-1 flex-col outline-none">
                       {setUp(provider) ? (
                         <Options label={`${name} models`} options={models} value={provider === agent.provider ? agent.model : undefined} onPick={(model) => pick(provider, model)} logo={PROVIDERS[provider].logo} />
                       ) : (
-                        <p className="px-4 pt-3 text-sm text-ink2" data-testid="not-set-up">
+                        <p className="px-2.5 pt-3 text-sm text-ink2" data-testid="not-set-up">
                           {name} isn't set up on this computer. Set it up from Sidebots in the menu bar.
                         </p>
                       )}
@@ -113,13 +113,16 @@ export function ModelPicker({ agent, onSet, returnTo }: { agent: AgentWithLatest
                   );
                 })}
               </Tabs.Root>
-              <div className="flex w-48 shrink-0 flex-col border-l border-line bg-field/40">
-                <Heading title="Effort" detail={own.models[agent.model]} />
+              <div className="flex w-44 shrink-0 flex-col">
+                <div className="mx-2.5 flex h-10 shrink-0 items-center gap-2 text-sm">
+                  <span className="font-semibold">Effort</span>
+                  <span className="ml-auto truncate text-xs text-ink2">{own.models[agent.model]}</span>
+                </div>
                 <Options label="Effort" options={own.efforts} value={agent.effort} onPick={(effort) => onSet({ effort })} />
               </div>
             </div>
-            <div className="flex h-12 items-center gap-3 border-t border-line bg-field/40 px-3" title={own.fast.includes(agent.model) ? undefined : `${own.models[agent.model]} has no fast mode`}>
-              <Segmented label="Speed" options={SPEEDS} value={fast ? "fast" : "standard"} onChange={(speed) => onSet({ fast: speed === "fast" })} disabled={!own.fast.includes(agent.model)} plain className="h-7 w-48 shrink-0" />
+            <div className="flex items-center gap-3 px-2.5 pt-2 pb-1" title={own.fast.includes(agent.model) ? undefined : `${own.models[agent.model]} has no fast mode`}>
+              <Segmented label="Speed" options={SPEEDS} value={fast ? "fast" : "standard"} onChange={(speed) => onSet({ fast: speed === "fast" })} disabled={!own.fast.includes(agent.model)} className="h-7 w-48 shrink-0" />
               {fast ? <p className="ml-auto min-w-0 truncate text-xs text-ink2">Fast uses more of your plan</p> : null}
             </div>
           </Popover.Popup>
@@ -129,25 +132,15 @@ export function ModelPicker({ agent, onSet, returnTo }: { agent: AgentWithLatest
   );
 }
 
-/** What heads a column of the panel: its title over a line, with a `detail` at the line's end, as the model an effort is for. */
-function Heading({ title, detail }: { title: string; detail?: string }) {
-  return (
-    <div className="mx-4 flex h-11 shrink-0 items-center gap-2 border-b border-line text-sm">
-      <span className="truncate font-semibold">{title}</span>
-      {detail ? <span className="ml-auto truncate text-xs text-ink2">{detail}</span> : null}
-    </div>
-  );
-}
-
 /** A column of choices where one may be in effect, which wears a check. Models wear their maker's `logo`. */
 function Options<Id extends string>({ label, options, value, onPick, logo }: { label: string; options: Partial<Record<Id, string>>; value: Id | undefined; onPick: (id: Id) => void; logo?: Logo }) {
   return (
-    <RadioGroup value={value ?? null} onValueChange={(id) => onPick(id as Id)} aria-label={label} className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 py-2">
+    <RadioGroup value={value ?? null} onValueChange={(id) => onPick(id as Id)} aria-label={label} className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto py-2">
       {(Object.keys(options) as Id[]).map((id) => (
         <Radio.Root key={id} value={id} className="flex h-8 shrink-0 items-center gap-2.5 rounded-md px-2.5 text-left text-sm outline-none select-none hover:bg-hover focus-visible:bg-hover active:bg-press">
           {logo ? <BrandLogo logo={logo} size={16} /> : null}
           <span className="min-w-0 flex-1 truncate">{options[id]}</span>
-          {id === value ? <Check aria-hidden className="size-3.5 shrink-0 text-ink2" strokeWidth={2.5} /> : null}
+          {id === value ? <Check aria-hidden className="size-3.5 shrink-0 text-tint-ink" strokeWidth={2.5} /> : null}
         </Radio.Root>
       ))}
     </RadioGroup>
