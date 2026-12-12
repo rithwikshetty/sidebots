@@ -22,6 +22,7 @@ import { Glass } from "@/components/Glass";
 import { IconButton } from "@/components/IconButton";
 import { Markdown } from "@/components/Markdown";
 import { FileCard, MessagePage, MessagePhotos, type Shown } from "@/components/MessageAttachments";
+import { ModelButton } from "@/components/ModelButton";
 import { SwipeToReply } from "@/components/SwipeToReply";
 import { SwitchNotice } from "@/components/SwitchNotice";
 import { WorkingLine } from "@/components/WorkingLine";
@@ -311,8 +312,10 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
             <View style={styles.foot}>
               {/* A new agent's chat says what to do first. Its instructions have it ask what it's for. */}
               {!agent.latest && messages.length === 0 && !outgoing ? (
-                <Animated.View entering={SHOW} exiting={HIDE}>
-                  <Text style={[styles.hint, { color: theme.ink2 }]}>{agent.name} is new. Tell it what it's for.</Text>
+                <Animated.View entering={SHOW} exiting={HIDE} style={styles.start}>
+                  <Text style={[styles.greeting, { color: theme.ink }]}>What should {agent.name} do?</Text>
+                  <Text style={[styles.hint, { color: theme.ink2 }]}>Start with a task or tell {agent.name} what to remember.</Text>
+                  <ModelButton agent={agent} />
                 </Animated.View>
               ) : null}
               {/* The faded copy goes once the server's copy is in the chat, which may come over the event stream first. */}
@@ -427,7 +430,6 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
           <View collapsable={false} style={styles.bar}>
             <Composer
               agent={agent}
-              onModel={() => router.push(`/model/${agent.id}`)}
               onSend={onSend}
               onStop={(agent.working || waitingOn) && online ? onStop : undefined}
               placeholder={`Message ${agent.name}`}
@@ -665,7 +667,7 @@ const styles = StyleSheet.create({
   hole: { paddingVertical: 20 },
   wash: { position: "absolute", top: 0, right: 6, bottom: -3, left: 6 },
   washColour: { borderRadius: 12, borderCurve: "continuous" },
-  day: { alignSelf: "center", fontSize: 13, marginTop: 12, marginBottom: 6 },
+  day: { alignSelf: "center", fontSize: 13, fontWeight: "600", marginTop: 20, marginBottom: 10 },
   mine: { alignItems: "flex-end", marginTop: 6, gap: 4 },
   theirs: { alignItems: "flex-start", marginTop: 6, gap: 4 },
   pending: { opacity: PENDING_OPACITY },
@@ -696,11 +698,13 @@ const styles = StyleSheet.create({
   overOne: { marginBottom: 6 },
   overTwo: { marginBottom: 11 },
   note: { alignSelf: "center", textAlign: "center", fontSize: 13, lineHeight: 18, marginTop: 10, paddingHorizontal: 24 },
-  hint: { textAlign: "center", fontSize: 15, lineHeight: 20, paddingHorizontal: 24 },
-  receipt: { fontSize: 11, lineHeight: 15, marginTop: 2, marginRight: 4 },
-  answers: { flexDirection: "row", gap: 8, marginTop: 2, marginBottom: 6 },
+  start: { alignItems: "center", paddingHorizontal: 20, paddingVertical: 24, gap: 8 },
+  greeting: { textAlign: "center", fontSize: 22, fontWeight: "700" },
+  hint: { textAlign: "center", fontSize: 15, lineHeight: 21, maxWidth: 300, marginBottom: 8 },
+  receipt: { fontSize: 12, lineHeight: 16, marginTop: 2, marginRight: 4 },
+  answers: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 2, marginBottom: 6 },
   answer: { flex: 1, minWidth: 108, minHeight: 44, paddingHorizontal: 14, borderRadius: 14, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
-  answerText: { fontSize: 16, fontWeight: "600" },
+  answerText: { textAlign: "center", fontSize: 16, fontWeight: "600" },
   asked: { fontSize: 13, lineHeight: 18, fontWeight: "600", marginBottom: 2 },
   resend: { fontSize: 13, fontWeight: "600", marginTop: 4, marginRight: 4 },
   sticky: { position: "absolute", left: 0, right: 0, bottom: 0 },

@@ -37,7 +37,7 @@ export function Section({ title, note, action, children }: { title?: string; not
 /** The small title over a group, or over anything set out as one. */
 export function SectionTitle({ style, ...props }: ComponentProps<typeof Text>) {
   const theme = useTheme();
-  return <Text {...props} style={[styles.title, { color: theme.ink2 }, style]} />;
+  return <Text accessibilityRole="header" {...props} style={[styles.title, { color: theme.ink }, style]} />;
 }
 
 /** The hairline between two rows of a card. */
@@ -49,8 +49,8 @@ export function Rule() {
 const styles = StyleSheet.create({
   section: { marginTop: 24, gap: 8 },
   heading: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingRight: 4 },
-  title: { fontSize: 13, fontWeight: "600", textTransform: "uppercase", letterSpacing: 0.4, paddingHorizontal: 4 },
-  note: { fontSize: 13, lineHeight: 18, paddingHorizontal: 4 },
+  title: { fontSize: 17, fontWeight: "600", paddingHorizontal: 4, flexShrink: 1 },
+  note: { fontSize: 14, lineHeight: 20, paddingHorizontal: 4 },
   card: { borderRadius: 16, borderCurve: "continuous", overflow: "hidden" },
   rule: { height: StyleSheet.hairlineWidth, marginLeft: 16 },
 });

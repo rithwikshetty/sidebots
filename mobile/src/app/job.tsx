@@ -67,11 +67,11 @@ export default function JobSheet() {
     <View style={[styles.sheet, { backgroundColor: theme.bg }]}>
       <View style={styles.bar}>
         <BarButton label="Cancel" onPress={() => router.back()} />
-        <Text style={[styles.barTitle, { color: theme.ink }]}>{job ? "Edit job" : "New job"}</Text>
+        <Text numberOfLines={1} maxFontSizeMultiplier={1.3} style={[styles.barTitle, { color: theme.ink }]}>{job ? "Edit job" : "New job"}</Text>
         <BarButton label="Save" strong disabled={saving} onPress={() => void save()} />
       </View>
       <ScrollView contentContainerStyle={[styles.page, { paddingBottom: insets.bottom + 32 }]} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-        <Section note="The agent runs it by itself, in a session of its own, and what it finds comes to its chat.">
+        <Section note="Each run starts a separate session and posts the result in your chat.">
           <TextInput
             value={draft.title}
             onChangeText={(title) => change({ title })}
@@ -118,13 +118,14 @@ export default function JobSheet() {
                   return (
                     <Pressable
                       key={day}
+                      hitSlop={{ top: 4, bottom: 4 }}
                       onPress={() => change({ weekdays: toggleDay(draft, day) })}
                       accessibilityRole="button"
                       accessibilityLabel={WEEKDAYS[day]}
                       accessibilityState={{ selected: on }}
                       style={[styles.day, { backgroundColor: on ? theme.tint : theme.bg }]}
                     >
-                      <Text style={[styles.dayText, { color: on ? theme.onTint : theme.ink2 }]}>{WEEKDAYS[day].slice(0, 1)}</Text>
+                      <Text maxFontSizeMultiplier={1.3} style={[styles.dayText, { color: on ? theme.onTint : theme.ink2 }]}>{WEEKDAYS[day].slice(0, 1)}</Text>
                     </Pressable>
                   );
                 })}
@@ -179,17 +180,17 @@ export default function JobSheet() {
 const styles = StyleSheet.create({
   sheet: { flex: 1 },
   // Cancel and Save stay at the sheet's top while the form scrolls under them.
-  bar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8 },
-  barTitle: { fontSize: 17, fontWeight: "600" },
+  bar: { flexDirection: "row", gap: 12, alignItems: "center", justifyContent: "space-between", paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8 },
+  barTitle: { flexShrink: 1, fontSize: 17, fontWeight: "600" },
   page: { paddingHorizontal: 20 },
   field: { fontSize: 16, lineHeight: 21, paddingHorizontal: 16, paddingVertical: 14, minHeight: 50 },
   instructions: { minHeight: 132, textAlignVertical: "top" },
-  row: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 8, minHeight: 50 },
-  label: { flex: 1, fontSize: 16, lineHeight: 21 },
+  row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12, rowGap: 6, paddingHorizontal: 16, paddingVertical: 8, minHeight: 50 },
+  label: { flexGrow: 1, flexShrink: 1, fontSize: 16, lineHeight: 21 },
   days: { flexDirection: "row", justifyContent: "space-between", paddingHorizontal: 12, paddingVertical: 12 },
   day: { width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center" },
   dayText: { fontSize: 15, fontWeight: "600" },
-  minutes: { width: 72, height: 36, borderRadius: 10, borderCurve: "continuous", paddingHorizontal: 10, fontSize: 16, textAlign: "right" },
+  minutes: { minWidth: 72, maxWidth: "100%", minHeight: 44, paddingVertical: 6, borderRadius: 10, borderCurve: "continuous", paddingHorizontal: 10, fontSize: 16, textAlign: "right" },
   unit: { fontSize: 16 },
   error: { fontSize: 14, lineHeight: 19, marginTop: 16, paddingHorizontal: 4 },
 });

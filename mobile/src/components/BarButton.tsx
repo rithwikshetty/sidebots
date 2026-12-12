@@ -7,7 +7,7 @@ export function BarButton({ label, strong = false, disabled = false, onPress }: 
   const theme = useTheme();
   return (
     <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityState={{ disabled }} hitSlop={10} style={({ pressed }) => ({ opacity: disabled ? 0.35 : pressed ? 0.6 : 1 })}>
-      <FadingText style={[styles.barText, strong && styles.barStrong, { color: theme.tintInk }]}>{label}</FadingText>
+      <FadingText maxFontSizeMultiplier={1.3} style={[styles.barText, strong && styles.barStrong, { color: theme.tintInk }]}>{label}</FadingText>
     </Pressable>
   );
 }

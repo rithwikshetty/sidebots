@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { PixelRatio, Pressable, StyleSheet, Text, TextInput, View, type TextInputInstance, type TextStyle } from "react-native";
 import Animated, { FadeIn, LayoutAnimationConfig, useAnimatedStyle, useReducedMotion, withTiming } from "react-native-reanimated";
 import { ArrowUp, Mic, Plus, Square } from "lucide-react-native";
-import { PROVIDERS, runsFast, type AgentWithLatest, type Offered } from "@server/contract";
+import type { AgentWithLatest } from "@server/contract";
 import { MessageMenuView, type MessageMenuAction } from "../../modules/message-menu/src";
 import { AttachmentTray, TRAY_HEIGHT, TRAY_TILE_EXIT_MS } from "@/components/AttachmentTray";
-import { BrandLogo } from "@/components/BrandLogo";
+import { ModelButton } from "@/components/ModelButton";
 import { BUTTONS_ENTERING, BUTTONS_EXITING, DICTATION_ENTERING, DICTATION_EXITING, DictationBar, useFlipAway } from "@/components/DictationBar";
 import { IconButton } from "@/components/IconButton";
 import { canDictate, useDictation } from "@/lib/dictation";
@@ -44,10 +44,10 @@ const ATTACH_ACTIONS: (MessageMenuAction & { id: PickSource })[] = [
  * The message field, as Assist's: + at the bottom left, which opens a menu
  * of Photos, Camera and Files, and the round Send at the bottom right, with
  * the microphone before it on iOS 26 and later and the agent's model before
- * that. The model is a square button with its provider's logo, which opens
+ * that. The model button shows its provider's logo and opens
  * the drawer where what the agent answers with is chosen. At rest the field
- * is one slim line between the buttons. While the person types, or
- * once something is attached, it opens into a card with the text above the
+ * is one slim line between the buttons. With focus, a draft or attachments,
+ * it shows the model and effort and opens into a card with the text above the
  * buttons, growing with the text up to about six lines, then scrolling;
  * picked photos and files sit in a tray above the text. A message can go
  * with only photos or files. While the agent works and there is nothing to
@@ -60,7 +60,6 @@ const ATTACH_ACTIONS: (MessageMenuAction & { id: PickSource })[] = [
  */
 export function Composer({
   agent,
-  onModel,
   onSend,
   onStop,
   placeholder,
@@ -70,8 +69,6 @@ export function Composer({
   attachDisabled = false,
 }: {
   agent: AgentWithLatest;
-  /** Opens the drawer where what the agent answers with is chosen. */
-  onModel: () => void;
   /** Sends the words with what is attached, and resolves to whether they went. Words that didn't go come back to the field. */
   onSend: (text: string) => Promise<boolean>;
   /** Stops the agent's work. Given while the agent works. */
@@ -86,7 +83,6 @@ export function Composer({
 }) {
   const theme = useTheme();
   const reduceMotion = useReducedMotion();
-  const provider: Offered = PROVIDERS[agent.provider];
   const inputRef = useRef<TextInputInstance>(null);
   // What the person has typed, which stays with the agent's chat when they leave it and come back.
   const [value, keepValue] = useState(() => drafts.get(agent.id) ?? "");
@@ -105,7 +101,7 @@ export function Composer({
     const timer = setTimeout(() => setHasTray(false), reduceMotion ? 0 : TRAY_TILE_EXIT_MS);
     return () => clearTimeout(timer);
   }, [attachments.length, hasTray, reduceMotion]);
-  const open = typing || hasTray;
+  const open = typing || hasTray || value.length > 0;
   // An invisible copy of the text, laid out at the text's width, gives the field its height.
   const [contentHeight, setContentHeight] = useState(0);
   // The field's font as this phone draws it, which says where its capitals sit.
@@ -192,7 +188,7 @@ export function Composer({
             onFocus={() => setTyping(true)}
             onBlur={() => setTyping(false)}
             placeholder={placeholder}
-            placeholderTextColor={theme.faint}
+            placeholderTextColor={theme.ink2}
             multiline
             scrollEnabled={open && contentHeight > maxHeight}
             style={[styles.text, styles.input, { color: theme.ink }, open ? styles.openLines : restingLine(font, lineHeight)]}
@@ -237,15 +233,8 @@ export function Composer({
                 </View>
               </MessageMenuView>
             </Animated.View>
-            <Animated.View entering={turn(BUTTONS_ENTERING)} exiting={turn(BUTTONS_EXITING)} style={[styles.corner, styles.trailing]}>
-              <Pressable
-                onPress={onModel}
-                accessibilityRole="button"
-                accessibilityLabel={`Model: ${provider.models[agent.model]}, ${provider.efforts[agent.effort]} effort${runsFast(agent) ? ", fast" : ""}`}
-                hitSlop={4}
-                style={({ pressed }) => [styles.model, { backgroundColor: pressed ? theme.field : "transparent" }]}>
-                <BrandLogo logo={provider.logo} size={18} />
-              </Pressable>
+            <Animated.View entering={turn(BUTTONS_ENTERING)} exiting={turn(BUTTONS_EXITING)} style={[styles.corner, styles.trailing, open && styles.openTrailing]}>
+              <ModelButton agent={agent} display={open ? "short" : "icon"} />
               {canDictate ? <IconButton icon={Mic} label="Dictate" iconSize={19} color={theme.ink2} onPress={() => void dictation.start()} /> : null}
               <Animated.View style={sendStyle}>
                 <Pressable
@@ -308,7 +297,7 @@ const styles = StyleSheet.create({
   // The + takes a full 44pt tap around its 36pt button, reaching past it into the card's edge.
   attach: { width: 44, height: 44, margin: -4, alignItems: "center", justifyContent: "center" },
   trailing: { right: INSET, gap: 4 },
-  model: { width: BUTTON, height: BUTTON, borderRadius: 10, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
+  openTrailing: { left: INSET + BUTTON + 8, justifyContent: "flex-end" },
   dictation: { position: "absolute", left: INSET, right: INSET, bottom: INSET },
   round: { width: BUTTON, height: BUTTON, borderRadius: BUTTON / 2, alignItems: "center", justifyContent: "center" },
   glyph: { position: "absolute" },

@@ -76,7 +76,7 @@ function Plan({ account }: { account: Usage["accounts"][number] }) {
       title={`${name} plan`}
       note={
         account.limits.length
-          ? `As ${name} said, ${listTime(said)}. It counts what you use outside Sidebots too.`
+          ? `Updated ${listTime(said)}. Includes usage outside Sidebots.`
           : `${name} hasn't said how much of your plan is left.`
       }>
       {account.limits.map((limit, index) => (
@@ -128,7 +128,7 @@ function LastDays({ usage }: { usage: Usage }) {
                 <AvatarView avatarId={agent.avatar_id} state="resting" size={40} />
                 <View style={styles.agentText}>
                   <View style={styles.line}>
-                    <Text numberOfLines={1} style={[styles.name, { color: theme.ink }]}>
+                    <Text style={[styles.name, { color: theme.ink }]}>
                       {agent.name}
                     </Text>
                     <FadingText style={[styles.amount, { color: theme.ink2 }]}>{amount(measure, total)}</FadingText>
@@ -189,7 +189,7 @@ function DayBar({ day, measure, part, picked, faded, onPress }: { day: Day; meas
       <View style={styles.barSpace}>
         <Animated.View style={[styles.bar, { backgroundColor: part ? theme.tint : theme.line }, bar]} />
       </View>
-      <Text numberOfLines={1} style={[styles.dayName, { color: picked ? theme.ink : theme.ink2 }]}>
+      <Text numberOfLines={1} maxFontSizeMultiplier={1.3} adjustsFontSizeToFit style={[styles.dayName, { color: picked ? theme.ink : theme.ink2 }]}>
         {new Date(time).toLocaleDateString(undefined, { weekday: "short" })}
       </Text>
     </Pressable>
@@ -213,14 +213,14 @@ const styles = StyleSheet.create({
   row: { gap: 8, paddingHorizontal: 16, paddingVertical: 14 },
   agent: { flexDirection: "row", alignItems: "center", gap: 12 },
   agentText: { flex: 1, gap: 8 },
-  line: { flexDirection: "row", alignItems: "baseline", gap: 12 },
-  total: { flex: 1, fontSize: 28, fontWeight: "700", fontVariant: ["tabular-nums"] },
+  line: { flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: 12, rowGap: 2 },
+  total: { flexGrow: 1, flexShrink: 1, fontSize: 28, fontWeight: "700", fontVariant: ["tabular-nums"] },
   days: { flexDirection: "row", gap: 6, marginTop: 4 },
   day: { flex: 1, gap: 6 },
   barSpace: { height: BAR_HEIGHT, justifyContent: "flex-end" },
   bar: { borderRadius: 4, borderCurve: "continuous" },
   dayName: { fontSize: 12, textAlign: "center" },
-  name: { flex: 1, fontSize: 16, lineHeight: 21 },
-  amount: { fontSize: 15, lineHeight: 21, fontVariant: ["tabular-nums"] },
+  name: { flexGrow: 1, flexShrink: 1, fontSize: 16, lineHeight: 21 },
+  amount: { flexShrink: 1, fontSize: 15, fontWeight: "600", lineHeight: 21, fontVariant: ["tabular-nums"] },
   note: { fontSize: 14, lineHeight: 19 },
 });

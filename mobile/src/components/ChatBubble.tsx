@@ -13,7 +13,7 @@ export function ChatBubble({ mine, children }: { mine: boolean; children: ReactN
 }
 
 const styles = StyleSheet.create({
-  bubble: { maxWidth: "80%", paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20 },
+  bubble: { maxWidth: "80%", paddingHorizontal: 14, paddingVertical: 10, borderRadius: 20, borderCurve: "continuous" },
   mine: { borderBottomRightRadius: 6 },
-  theirs: { borderBottomLeftRadius: 6 },
+  theirs: { maxWidth: "92%", borderBottomLeftRadius: 6 },
 });

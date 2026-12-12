@@ -165,6 +165,18 @@ test("a turn starts a thread with the agent's tools, on the newest model of its 
   assert.deepEqual([first.effort, first.serviceTier], ["medium", "default"]);
 });
 
+test("an Astra chat starts and resumes on the newest Astra at the chosen effort", async () => {
+  const { driver, turn, requests } = setup();
+  const first = await driver.runTurn(turn("hello", { model: "astra", effort: "high" }));
+  await driver.runTurn(turn("again", { model: "astra", effort: "high", sessionId: first.sessionId }));
+  const sent = requests();
+  assert.deepEqual(sent.filter(({ method }) => method === "thread/start" || method === "thread/resume").map(({ params }) => [params.model, params.threadId]), [
+    ["gpt-6.3-astra", undefined],
+    ["gpt-6.3-astra", first.sessionId],
+  ]);
+  assert.deepEqual(sent.filter(({ method }) => method === "turn/start").map(({ params }) => params.effort), ["high", "high"]);
+});
+
 test("a thread Codex compacts as the turn runs is told to the runner", async () => {
   const { driver, turn, replies } = setup();
   let compacted = 0;
@@ -296,7 +308,7 @@ test("a failed turn says why in words for the phone", async () => {
 
   const { driver, turn } = setup();
   assert.equal(await words(driver.runTurn(turn("fail")), driver), "Your Codex usage limit is reached. It resets at 3:37 PM.");
-  assert.equal(await words(driver.runTurn(turn("hello", { model: "astra" })), driver), "Codex offers this account no GPT-6.2 Astra model.");
+  assert.equal(await words(driver.runTurn(turn("hello", { model: "terra" })), driver), "Codex offers this account no GPT-6.1 Terra model.");
   assert.equal(driver.failure("Incorrect API key provided: sk-12345."), "OpenAI refused your API key. Save a new one on your computer.");
   assert.equal(driver.failure("stream disconnected before completion"), "stream disconnected before completion");
 });

@@ -117,7 +117,7 @@ export default function Layout() {
                           {/* What a phone that has just paired shows first, which only its own buttons leave. */}
                           <Stack.Screen name="paired" options={{ animation: "fade", gestureEnabled: false }} />
                           <Stack.Screen name="chat/[id]" options={CHAT_IN_PLACE} />
-                          <Stack.Screen name="new-agent" options={{ presentation: "formSheet", sheetAllowedDetents: [0.62], sheetGrabberVisible: true }} />
+                          <Stack.Screen name="new-agent" options={{ presentation: "formSheet", sheetAllowedDetents: [0.62, 1], sheetGrabberVisible: true }} />
                           {/* The drawer where what an agent answers with is chosen, which comes up over its chat and pulls up to show all of a long list. */}
                           <Stack.Screen name="model/[id]" options={{ presentation: "formSheet", sheetAllowedDetents: [0.75, 1], sheetGrabberVisible: true }} />
                           {/* An agent's page, a note or a job opened from it, an exchange between two agents, settings, usage and connections, each a sheet over what is behind. */}

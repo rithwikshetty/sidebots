@@ -1,12 +1,13 @@
-import { Fragment, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Animated from "react-native-reanimated";
-import { useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { Check } from "lucide-react-native";
-import { PROVIDERS, effortMoved, runsFast, type AgentWithLatest, type Offered, type Provider } from "@server/contract";
+import { PROVIDERS, effortMoved, runsFast, selectionWords, type AgentWithLatest, type Offered, type Provider } from "@server/contract";
+import { BarButton } from "@/components/BarButton";
 import { BrandLogo } from "@/components/BrandLogo";
 import { Choices } from "@/components/Choices";
-import { Rule, Section } from "@/components/Section";
+import { Section } from "@/components/Section";
 import { problem } from "@/lib/alerts";
 import { changeAgent, loadUsage, useAgent, useUsage, type AgentChanges } from "@/lib/state";
 import { MOVE, SHOW } from "@/lib/motion";
@@ -20,21 +21,10 @@ export default function ModelDrawer() {
   return agent ? <Model agent={agent} /> : null;
 }
 
-/**
- * The drawer the model's button in the message field opens: a provider's
- * logo and name over its models, a row to each. A person who has set up more
- * than one provider picks between them above the models, which fade in once
- * the computer has said which it has set up, and a model of
- * another provider moves the agent there, with its effort when that provider
- * has it. Under the models of the agent's own provider are how hard it can
- * think before it answers, and its speed when its model has a fast mode,
- * which says while it is fast that fast uses more of the plan. A check marks
- * what is in effect. A tap on anything else takes effect from
- * the agent's next turn, and the drawer stays up for another choice until it
- * is swiped away.
- */
+/** Choices apply to the next turn. Switching providers keeps the effort when the new provider supports it. */
 function Model({ agent }: { agent: AgentWithLatest }) {
   const theme = useTheme();
+  const router = useRouter();
   // The providers the person has set up, which the computer lists with how each is signed in to.
   const providers = (useUsage()?.accounts ?? []).map((account) => account.provider);
   useEffect(() => {
@@ -49,24 +39,26 @@ function Model({ agent }: { agent: AgentWithLatest }) {
   return (
     <ScrollView style={{ backgroundColor: theme.bg }} contentContainerStyle={styles.page}>
       <View style={styles.provider}>
-        <BrandLogo logo={provider.logo} size={22} />
-        <Text accessibilityRole="header" style={[styles.name, { color: theme.ink }]}>
-          {provider.name}
-        </Text>
+        <BrandLogo logo={PROVIDERS[agent.provider].logo} size={24} />
+        <View style={styles.selection}>
+          <Text numberOfLines={1} accessibilityRole="header" style={[styles.name, { color: theme.ink }]}>{agent.name}</Text>
+          <Text style={[styles.current, { color: theme.ink2 }]}>{selectionWords(agent).join(" · ")}</Text>
+        </View>
+        <BarButton label="Done" strong onPress={() => router.back()} />
       </View>
       {providers.length > 1 ? (
         <Animated.View entering={SHOW} layout={MOVE} style={[styles.providers, { backgroundColor: theme.field }]}>
           <Choices options={Object.fromEntries(providers.map((each) => [each, PROVIDERS[each].name])) as Partial<Record<Provider, string>>} value={listed} onChange={setListed} plain />
         </Animated.View>
       ) : null}
-      <Section title="Model">
+      <Section title={provider.name + " model"} note={own ? undefined : `Choose a model to switch ${agent.name} to ${provider.name} on the next message.`}>
         <Options options={provider.models} value={own ? agent.model : undefined} onChange={pick} />
       </Section>
       {own ? (
         <Section
-          title="Effort"
-          note="How hard it thinks before it answers. A more capable model and more effort are slower, and use more of your plan or API credit. A model without the effort you pick runs at the highest it has.">
-          <Options options={provider.efforts} value={agent.effort} onChange={(effort) => change({ effort })} />
+          title="Reasoning effort"
+          note="Higher effort can take longer and use more credit. Each model stops at its highest supported level.">
+          <Options grid options={provider.efforts} value={agent.effort} onChange={(effort) => change({ effort })} />
         </Section>
       ) : null}
       {own && provider.fast.includes(agent.model) ? (
@@ -78,29 +70,50 @@ function Model({ agent }: { agent: AgentWithLatest }) {
   );
 }
 
-/** A card's rows of choices where one may be in effect, which wears the check. */
-function Options<Id extends string>({ options, value, onChange }: { options: Partial<Record<Id, string>>; value: Id | undefined; onChange: (value: Id) => void }) {
+function Options<Id extends string>({ options, value, onChange, grid = false }: {
+  options: Partial<Record<Id, string>>;
+  value: Id | undefined;
+  onChange: (value: Id) => void;
+  grid?: boolean;
+}) {
   const theme = useTheme();
-  return (Object.keys(options) as Id[]).map((id, index) => (
-    <Fragment key={id}>
-      {index ? <Rule /> : null}
-      <Pressable
-        onPress={() => id !== value && onChange(id)}
-        accessibilityRole="button"
-        accessibilityState={{ selected: id === value }}
-        style={({ pressed }) => [styles.row, pressed && { backgroundColor: theme.line }]}>
-        <Text style={[styles.rowTitle, { color: theme.ink }]}>{options[id]}</Text>
-        {id === value ? <Check size={18} strokeWidth={2.5} color={theme.tintInk} /> : null}
-      </Pressable>
-    </Fragment>
-  ));
+  return (
+    <View style={grid ? styles.grid : styles.list}>
+      {(Object.keys(options) as Id[]).map((id) => {
+        const selected = id === value;
+        return (
+          <Pressable
+            key={id}
+            onPress={() => !selected && onChange(id)}
+            accessibilityRole="button"
+            accessibilityState={{ selected }}
+            style={({ pressed }) => [
+              styles.row,
+              grid && styles.cell,
+              selected && { backgroundColor: grid ? theme.tint : theme.raised },
+              pressed && !selected && { backgroundColor: theme.line },
+            ]}>
+            <Text style={[grid ? styles.effort : styles.model, { color: grid && selected ? theme.onTint : theme.ink }, selected && styles.selected]}>{options[id]}</Text>
+            {selected && !grid ? <Check size={18} strokeWidth={2.5} color={theme.tintInk} /> : null}
+          </Pressable>
+        );
+      })}
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
-  page: { paddingHorizontal: 20, paddingTop: 28, paddingBottom: 32 },
-  provider: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10 },
+  page: { paddingHorizontal: 20, paddingTop: 28, paddingBottom: 36 },
+  provider: { flexDirection: "row", alignItems: "center", gap: 12 },
+  selection: { flex: 1, gap: 2 },
   name: { fontSize: 20, fontWeight: "700" },
-  providers: { marginTop: 20, borderRadius: 16, borderCurve: "continuous" },
-  row: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 12, minHeight: 50 },
-  rowTitle: { flex: 1, fontSize: 16, lineHeight: 21 },
+  current: { fontSize: 14, lineHeight: 19 },
+  providers: { marginTop: 16, borderRadius: 16, borderCurve: "continuous" },
+  list: { padding: 4 },
+  grid: { padding: 4, flexDirection: "row", flexWrap: "wrap", gap: 4 },
+  row: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 8, minHeight: 44, borderRadius: 12, borderCurve: "continuous" },
+  cell: { flexBasis: "30%", flexGrow: 1, paddingHorizontal: 4, justifyContent: "center" },
+  effort: { fontSize: 15, textAlign: "center", flexShrink: 1 },
+  model: { flex: 1, fontSize: 16, lineHeight: 21 },
+  selected: { fontWeight: "600" },
 });

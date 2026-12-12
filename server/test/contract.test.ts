@@ -89,5 +89,6 @@ test("a change of what an agent answers with reads as the parts that changed, an
   assert.deepEqual(words(opus, { ...opus, fast: true }), ["Standard", "Fast"]);
   // Sonnet has no fast mode, so it answers at its usual speed whatever the agent is set to.
   assert.deepEqual(words({ ...opus, fast: true }, { ...opus, model: "sonnet", fast: true }), ["Claude Opus 5.5 Fast", "Claude Sonnet 5.5 Standard"]);
+  assert.deepEqual(words(opus, { provider: "codex", model: "astra", effort: "high", fast: false }), ["Claude Opus 5.5 Medium", "GPT-6.3 Astra High"]);
   assert.deepEqual(words(opus, { provider: "codex", model: "sol", effort: "high", fast: true }), ["Claude Opus 5.5 Medium", "GPT-6.2 Sol High Fast"]);
 });

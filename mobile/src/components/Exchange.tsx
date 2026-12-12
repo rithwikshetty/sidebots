@@ -23,7 +23,7 @@ const NOD = { duration: 180, easing: Easing.out(Easing.cubic), reduceMotion: Red
 const NOD_AFTER_MS = CROSS_AFTER_MS + CROSS.duration - 60;
 
 /**
- * An exchange between two of the person's agents, as one line in both their
+ * An exchange between two of the person's agents, in both their
  * chats: the two avatars, who asked whom last, and where that stands. A tap
  * opens the exchange to read. While it waits for the answer, the specks of
  * the line between the avatars light in turn, from the asker to the other,
@@ -64,12 +64,14 @@ export function Exchange({ asked, state, arriving, onOpen }: { asked: Message; s
         <Animated.View style={nod}>
           <AvatarView avatarId={to.avatar_id} state="resting" size={AVATAR} />
         </Animated.View>
-        <Text numberOfLines={1} style={[styles.words, { color: theme.ink2 }]}>
-          <Text style={[styles.loud, { color: theme.ink }]}>{from.name}</Text> asked <Text style={[styles.loud, { color: theme.ink }]}>{to.name}</Text> ·
-        </Text>
-        <FadingText numberOfLines={1} style={[styles.words, state === "Needs your OK" ? [styles.loud, { color: theme.ink }] : { color: theme.ink2 }]}>
-          {state}
-        </FadingText>
+        <View style={styles.summary}>
+          <Text numberOfLines={2} style={[styles.words, { color: theme.ink2 }]}>
+            <Text style={[styles.loud, { color: theme.ink }]}>{from.name}</Text> asked <Text style={[styles.loud, { color: theme.ink }]}>{to.name}</Text>
+          </Text>
+          <FadingText style={[styles.words, state === "Needs your OK" ? [styles.loud, { color: theme.tintInk }] : { color: theme.ink2 }]}>
+            {state}
+          </FadingText>
+        </View>
         <ChevronRight size={14} strokeWidth={2.25} color={theme.faint} />
       </Pressable>
     </View>
@@ -98,6 +100,7 @@ const styles = StyleSheet.create({
   head: { flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 2, maxWidth: "100%" },
   link: { height: DOT, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   courier: { position: "absolute", left: 0, top: 0, width: DOT, height: DOT, borderRadius: DOT / 2 },
-  words: { fontSize: 13, lineHeight: 18, flexShrink: 1 },
+  summary: { flexShrink: 1, marginLeft: 4 },
+  words: { fontSize: 14, lineHeight: 19 },
   loud: { fontWeight: "600" },
 });

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
-import { PROVIDERS, type Provider } from "@server/contract";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { PROVIDERS, selectionWords, type Provider } from "@server/contract";
 import { AvatarPicker } from "@/components/AvatarPicker";
 import { Choices } from "@/components/Choices";
 import { FadingText } from "@/components/FadingText";
@@ -26,6 +27,7 @@ function hash(text: string): number {
 export default function NewAgent() {
   const theme = useTheme();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const avatars = useAvatars();
   const [name, setName] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
@@ -41,10 +43,13 @@ export default function NewAgent() {
 
   const trimmed = name.trim();
   // Until the person picks, the name suggests an avatar.
-  const avatarId = picked ?? avatars[hash(trimmed) % Math.max(avatars.length, 1)]?.id;
+  const avatar = picked ? avatars.find((item) => item.id === picked) : avatars[hash(trimmed) % Math.max(avatars.length, 1)];
+  const avatarId = avatar?.id;
+  const defaults = provider && PROVIDERS[provider];
+  const disabled = busy || !trimmed || !avatarId || !provider;
 
   async function onCreate() {
-    if (!trimmed || !avatarId || !provider) return;
+    if (disabled) return;
     setBusy(true);
     setError(null);
     try {
@@ -60,20 +65,22 @@ export default function NewAgent() {
   return (
     <ScrollView
       style={{ backgroundColor: theme.bg }}
-      contentContainerStyle={styles.page}
+      contentContainerStyle={[styles.page, { paddingBottom: insets.bottom + 24 }]}
+      keyboardDismissMode="on-drag"
       automaticallyAdjustKeyboardInsets
       keyboardShouldPersistTaps="handled">
-      <Text style={[styles.title, { color: theme.ink }]}>New agent</Text>
+      <Text accessibilityRole="header" style={[styles.title, { color: theme.ink }]}>New agent</Text>
       <TextInput
         value={name}
         onChangeText={setName}
-        placeholder="Name"
+        placeholder="Agent name"
+        accessibilityLabel="Agent name"
         placeholderTextColor={theme.ink2}
         autoFocus
         maxLength={24}
         returnKeyType="done"
         onSubmitEditing={onCreate}
-        style={[styles.name, { color: theme.ink, borderBottomColor: theme.line }]}
+        style={[styles.name, { color: theme.ink, backgroundColor: theme.field }]}
       />
       <AvatarPicker value={avatarId} onChange={setPicked} />
       {providers.length > 1 ? (
@@ -81,11 +88,17 @@ export default function NewAgent() {
           <Choices options={Object.fromEntries(providers.map((id) => [id, PROVIDERS[id].name]))} value={provider} onChange={setChosen} />
         </View>
       ) : null}
-      <FadingText style={[styles.hint, { color: error ? theme.danger : theme.ink2 }]}>{error ?? "Tell it what it's for in the chat."}</FadingText>
+      {error ? (
+        <FadingText style={[styles.hint, { color: theme.danger }]}>{error}</FadingText>
+      ) : defaults ? (
+        <FadingText style={[styles.hint, { color: theme.ink2 }]}>{selectionWords({ provider, ...defaults, fast: false }).join(" · ")}</FadingText>
+      ) : null}
       <Pressable
         onPress={onCreate}
-        disabled={busy || !trimmed || !avatarId || !provider}
-        style={({ pressed }) => [styles.button, { backgroundColor: theme.tint, opacity: pressed || busy || !trimmed || !provider ? 0.5 : 1 }]}>
+        accessibilityRole="button"
+        accessibilityState={{ disabled, busy }}
+        disabled={disabled}
+        style={({ pressed }) => [styles.button, { backgroundColor: avatar?.color ?? theme.tint, opacity: pressed || disabled ? 0.5 : 1 }]}>
         {busy ? <ActivityIndicator color={theme.onTint} /> : <Text style={[styles.buttonText, { color: theme.onTint }]}>Create agent</Text>}
       </Pressable>
     </ScrollView>
@@ -93,11 +106,11 @@ export default function NewAgent() {
 }
 
 const styles = StyleSheet.create({
-  page: { paddingHorizontal: 24, paddingTop: 28, paddingBottom: 24, gap: 16 },
-  title: { fontSize: 17, fontWeight: "600", textAlign: "center" },
-  name: { fontSize: 26, fontWeight: "700", textAlign: "center", paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
+  page: { paddingHorizontal: 24, paddingTop: 28, gap: 16 },
+  title: { fontSize: 20, fontWeight: "600", textAlign: "center" },
+  name: { fontSize: 22, fontWeight: "600", textAlign: "center", paddingVertical: 12, paddingHorizontal: 12, borderRadius: 14, borderCurve: "continuous" },
   providers: { borderRadius: 16, borderCurve: "continuous" },
   hint: { fontSize: 15, textAlign: "center" },
-  button: { minHeight: 50, borderRadius: 14, alignItems: "center", justifyContent: "center", paddingVertical: 12 },
-  buttonText: { fontSize: 17, fontWeight: "600" },
+  button: { minHeight: 50, paddingHorizontal: 16, borderRadius: 14, alignItems: "center", justifyContent: "center", paddingVertical: 12 },
+  buttonText: { textAlign: "center", fontSize: 17, fontWeight: "600" },
 });

@@ -6,7 +6,6 @@ import { useTheme } from "@/lib/theme";
 
 const PAD = 4;
 const GAP = 4;
-// A choice's word fits its fixed height and its share of the row up to this text size.
 const MAX_SCALE = 1.3;
 
 /**
@@ -48,8 +47,8 @@ export function Choices<Id extends string>({
 
 const styles = StyleSheet.create({
   choices: { flexDirection: "row", padding: PAD, gap: GAP },
-  mark: { position: "absolute", top: PAD, left: PAD, height: 38, borderRadius: 12, borderCurve: "continuous" },
+  mark: { position: "absolute", top: PAD, left: PAD, bottom: PAD, borderRadius: 12, borderCurve: "continuous" },
   raised: { shadowColor: "#000", shadowOpacity: 0.1, shadowRadius: 6, shadowOffset: { width: 0, height: 2 } },
-  choice: { flex: 1, height: 38, alignItems: "center", justifyContent: "center" },
-  choiceText: { fontSize: 15, fontWeight: "600" },
+  choice: { flex: 1, minHeight: 44, paddingHorizontal: 4, paddingVertical: 6, alignItems: "center", justifyContent: "center" },
+  choiceText: { textAlign: "center", fontSize: 15, fontWeight: "600" },
 });

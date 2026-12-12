@@ -5,7 +5,7 @@ import { openLink } from "@/lib/links";
 import { type Theme, useTheme } from "@/lib/theme";
 
 const FONT_SIZE = 17;
-const LINE_HEIGHT = 22;
+const LINE_HEIGHT = 24;
 const CODE_FONT = "Menlo";
 
 /**
