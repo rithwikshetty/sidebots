@@ -10,8 +10,8 @@ export const CARD =
   "row-start-2 flex max-h-full max-w-full flex-col rounded-xl bg-raised text-ink shadow-dialog outline-none transition-[opacity,scale] duration-200 ease-out data-ending-style:scale-[0.97] data-ending-style:opacity-0 data-starting-style:scale-[0.97] data-starting-style:opacity-0";
 /** A card sits in the middle of the window. In a window too small for it, it shrinks to fit, with a top bar's height clear above it, so it never sits under the system's own buttons, and a margin at the window's other edges. */
 export const VIEWPORT = "fixed inset-0 z-40 grid grid-cols-[minmax(0,1fr)] grid-rows-[minmax(52px,1fr)_minmax(0,auto)_minmax(24px,1fr)] justify-items-center px-6";
-/** How wide a card is, by what it holds: a question and its two buttons, a short form, or a list of sections with the open one beside it. */
-export const WIDTH = { question: "w-[320px]", form: "w-[400px]", sections: "w-[880px]" };
+/** How wide a card is, by what it holds: a question and its two buttons, a short form, or Settings. */
+export const WIDTH = { question: "w-[320px]", form: "w-[400px]", sections: "w-[720px]" };
 
 /**
  * A card over the window that holds the person's attention until they close
@@ -58,7 +58,7 @@ export function Dialog({
 export function DialogHeader({ title, className }: { title: string; className?: string }) {
   return (
     <header className={cn("flex h-13 shrink-0 items-center justify-between gap-3 pr-3 pl-5", className)}>
-      <Base.Title className="truncate text-base font-semibold">{title}</Base.Title>
+      <Base.Title className="truncate text-lg font-semibold">{title}</Base.Title>
       <Base.Close render={<IconButton icon={X} label="Close" />} />
     </header>
   );

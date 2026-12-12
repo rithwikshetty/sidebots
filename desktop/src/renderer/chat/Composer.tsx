@@ -15,13 +15,8 @@ import { ModelPicker } from "./ModelPicker.tsx";
 import { FlowDots } from "./WorkingLine.tsx";
 
 /**
- * The message field at the foot of the chat: a round card with + at its
- * start, which opens the system's file picker, and at its end what the agent
- * answers with, which opens the panel that changes it, and the round Send in
- * the chat's colour. Empty, the card is one line, the
- * text between the buttons, with a name too long for it cut short. With text
- * or files in it, it opens: the text across its top, which grows from one
- * line to about eight and then scrolls, and the buttons in a row beneath.
+ * The message field grows from one line to about eight and then scrolls.
+ * The row below holds the file picker, the model and Send.
  * Enter sends and Shift+Enter starts a new line; Enter while an input method
  * is still composing a character does neither. Picked files sit in a tray
  * above the text, each with a button that removes it, and a message can go
@@ -68,8 +63,6 @@ export function Composer({
 }) {
   const { name } = agent;
   const picker = useRef<HTMLInputElement>(null);
-  // With something in it, the card is open: the text across its top and the buttons in a row beneath.
-  const open = value.length > 0 || files.length > 0;
   const canSend = online && (value.trim().length > 0 || files.length > 0);
   // With nothing to send, the button stops the agent's work instead.
   const stops = !canSend && online && onStop !== undefined && value.trim().length === 0 && files.length === 0;
@@ -88,7 +81,7 @@ export function Composer({
   };
 
   return (
-    <div className="px-4 pb-4" data-testid="composer">
+    <div className="px-6 pt-3 pb-5.5" data-testid="composer">
       {online ? null : (
         <p role="status" className="mb-2 animate-fade-in text-center text-sm text-ink2" data-testid="offline-line">
           Can't reach Sidebots on this computer.
@@ -98,13 +91,13 @@ export function Composer({
         <button
           type="button"
           onClick={() => openPanel({ kind: "agent", agentId: agent.id, tab: "work" })}
-          className="mb-2 flex w-full animate-rise-in items-center gap-2.5 rounded-xl bg-field py-1.5 pr-1.5 pl-3 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--field),var(--ink)_4%)]"
+          className="mb-2 flex w-full animate-rise-in items-center gap-2.5 rounded-md py-1.5 pr-1.5 pl-3 text-left transition-colors hover:bg-hover"
           data-testid="work-strip"
         >
-          <FlowDots count={3} size={4} running={beside.running} className="shrink-0 gap-1 text-ink2" />
+          <FlowDots count={3} size={4} running={beside.running} className="shrink-0 gap-1 text-tint-ink" />
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-semibold">{beside.title}</p>
-            <p key={beside.state} className="truncate animate-fade-in text-sm text-ink2">
+            <p key={beside.state} className="truncate animate-fade-in text-xs text-ink2">
               {beside.state}
               {beside.more > 0 ? ` · ${beside.more} more` : ""}
             </p>
@@ -125,19 +118,13 @@ export function Composer({
         </div>
       ) : null}
       <div
-        className="relative rounded-composer bg-raised shadow-control transition-shadow duration-150 focus-within:shadow-[0_0_0_1px_var(--line-strong),0_1px_2px_var(--ring-color)]"
+        onClick={(event) => {
+          if (event.target instanceof HTMLDivElement && event.currentTarget.contains(event.target)) field.current?.focus();
+        }}
+        className="cursor-text rounded-composer bg-raised px-3.5 pt-3.5 pb-2.5 shadow-menu ring-1 ring-line transition-shadow focus-within:ring-line-strong"
         data-testid="composer-card"
       >
         {files.length ? <Tray files={files} onRemove={onRemove} /> : null}
-        <IconButton
-          icon={Plus}
-          label="Add files"
-          onClick={() => picker.current?.click()}
-          disabled={files.length >= MAX_FILES}
-          tooltipSide="top"
-          className="absolute bottom-1.5 left-1.5 size-8 rounded-full"
-          data-testid="add-files"
-        />
         <input
           ref={picker}
           type="file"
@@ -149,44 +136,45 @@ export function Composer({
           }}
           data-testid="file-input"
         />
-        {/* The text and the buttons at the card's end share one row. While the card is one line the text keeps to its own column, so it stops short of them; once it opens the text runs under both columns, with room beneath it for the buttons. */}
-        <div className="grid grid-cols-[minmax(0,1fr)_auto]">
-          <div
-            onClick={(event) => event.target === event.currentTarget && field.current?.focus()}
-            className={cn("col-start-1 row-start-1 flex cursor-text transition-[padding] duration-200 ease-out", open ? "col-span-2 px-2.5 pt-3 pb-10.5" : "py-2.75 pr-1 pl-10.5")}
-          >
-            <textarea
-              ref={field}
-              value={value}
-              onChange={(event) => onChange(event.target.value)}
-              onKeyDown={keyDown}
-              onPaste={paste}
-              rows={1}
-              placeholder={`Message ${name}`}
-              aria-label={`Message ${name}`}
-              className="field-sizing-content max-h-[8lh] min-w-0 flex-1 resize-none bg-transparent px-1 text-message text-ink outline-none placeholder:truncate placeholder:text-ink3"
-              data-testid="message-field"
-            />
-          </div>
-          <div className="col-start-2 row-start-1 mr-1.5 mb-1.5 flex items-center gap-1 self-end">
-            <ModelPicker agent={agent} onSet={onSet} returnTo={field} />
-            <Tooltip label={stops ? "Stop" : "Send"} shortcut={stops ? undefined : ["↩"]} side="top">
-              <button
-                type="button"
-                onClick={() => (stops ? onStop?.() : canSend && onSend())}
-                disabled={!canSend && !stops}
-                aria-label={stops ? "Stop" : "Send message"}
-                className="grid size-8 place-items-center rounded-full bg-chat text-on-tint transition-[opacity,filter,scale] duration-150 ease-out hover:brightness-110 active:scale-95 disabled:opacity-40"
-                data-testid={stops ? "stop" : "send"}
-              >
-                {stops ? (
-                  <Square key="stop" aria-hidden className="size-3 animate-fade-in fill-current" strokeWidth={2.5} />
-                ) : (
-                  <ArrowUp key="send" aria-hidden className="size-[18px] animate-fade-in" strokeWidth={2.5} />
-                )}
-              </button>
-            </Tooltip>
-          </div>
+        <textarea
+          ref={field}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          onKeyDown={keyDown}
+          onPaste={paste}
+          rows={1}
+          placeholder={`Message ${name}`}
+          aria-label={`Message ${name}`}
+          className="block field-sizing-content max-h-[8lh] w-full resize-none bg-transparent px-1 text-message text-ink outline-none placeholder:truncate placeholder:text-ink2"
+          data-testid="message-field"
+        />
+        <div className="mt-3.5 flex items-center gap-2.5">
+          <IconButton
+            icon={Plus}
+            label="Add files"
+            onClick={() => picker.current?.click()}
+            disabled={files.length >= MAX_FILES}
+            tooltipSide="top"
+            className="[&>svg]:size-4.5"
+            data-testid="add-files"
+          />
+          <ModelPicker agent={agent} onSet={onSet} returnTo={field} />
+          <Tooltip label={stops ? "Stop" : "Send"} shortcut={stops ? undefined : ["↩"]} side="top">
+            <button
+              type="button"
+              onClick={() => (stops ? onStop?.() : canSend && onSend())}
+              disabled={!canSend && !stops}
+              aria-label={stops ? "Stop" : "Send message"}
+              className="grid size-8 shrink-0 place-items-center rounded-full bg-chat text-on-tint transition-[opacity,filter,scale] duration-150 ease-out hover:brightness-110 active:scale-95 disabled:bg-field disabled:text-ink2 disabled:hover:brightness-100"
+              data-testid={stops ? "stop" : "send"}
+            >
+              {stops ? (
+                <Square key="stop" aria-hidden className="size-3 animate-fade-in fill-current" strokeWidth={2.5} />
+              ) : (
+                <ArrowUp key="send" aria-hidden className="size-[18px] animate-fade-in" strokeWidth={2.5} />
+              )}
+            </button>
+          </Tooltip>
         </div>
       </div>
     </div>
@@ -197,7 +185,7 @@ export function Composer({
 function Tray({ files, onRemove }: { files: File[]; onRemove: (file: File) => void }) {
   const previews = usePreviews(files);
   return (
-    <div className="flex gap-2 overflow-x-auto px-2.5 pt-2.5 pb-1" data-testid="tray">
+    <div className="-mx-2 -mt-2 mb-1 flex gap-2 overflow-x-auto p-2" data-testid="tray">
       {files.map((file, index) => (
         <div key={`${index}-${file.name}-${file.size}`} className="relative shrink-0 animate-fade-in" data-testid="tray-item">
           {isImage(file.name) ? (

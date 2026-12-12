@@ -25,7 +25,7 @@ export function WorkingLine({ children, running = true }: { children: string; ru
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 10, paddingLeft: 4 },
-  text: { fontSize: 15, fontStyle: "italic", flexShrink: 1 },
+  row: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 16 },
+  text: { fontSize: 15, lineHeight: 21, flexShrink: 1 },
   flow: { flexDirection: "row", gap: 4 },
 });

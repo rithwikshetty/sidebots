@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Message } from "../../server/src/contract.ts";
+import { missingJobId } from "../jobs.ts";
 import { preview } from "../messages.ts";
 
 const message = (body: string, attachments: string[] = []): Message => ({
@@ -27,4 +28,13 @@ test("a message reads as its text on one line, or as what was sent with it, or a
   assert.equal(preview(message("", ["attachments/1-a.png"])), "Attachment");
   assert.equal(preview(message("", ["attachments/1-a.png", "attachments/2-b.pdf"])), "2 attachments");
   assert.equal(preview(message("")), "Done");
+});
+
+test("job links fetch missing schedules and skip replies to work the person started", () => {
+  const brief = { ...message("Morning brief"), job_id: "brief" };
+  const work = { ...message("Booked"), job_id: "offer", reply_to: "offer" };
+  assert.equal(missingJobId("a-1", [brief, work], undefined), "brief");
+  assert.equal(missingJobId("a-1", [work], undefined), undefined);
+  assert.equal(missingJobId("a-2", [brief], undefined), undefined);
+  assert.equal(missingJobId("a-1", [brief], { jobs: [], memories: [], instructions: "", work: [{ ...message("Offer"), id: "brief" }] }), undefined);
 });

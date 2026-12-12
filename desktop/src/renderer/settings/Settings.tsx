@@ -24,7 +24,7 @@ const IDS = Object.keys(SECTIONS) as SettingsSection[];
 
 /** Opens the section before or after the open one with the arrow keys, and moves focus to it, as the list of a system's settings does. */
 function moveSection(event: KeyboardEvent<HTMLElement>, section: SettingsSection) {
-  const toward = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  const toward = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 1, ArrowUp: -1 }[event.key];
   if (!toward) return;
   event.preventDefault();
   const next = IDS[(IDS.indexOf(section) + toward + IDS.length) % IDS.length];
@@ -32,14 +32,14 @@ function moveSection(event: KeyboardEvent<HTMLElement>, section: SettingsSection
   event.currentTarget.querySelector<HTMLElement>(`[data-section="${next}"]`)?.focus();
 }
 
-/** Settings, in a dialog over the window: a list of its sections at the left, and the open one beside it. */
+/** Settings, in a dialog over the window: the sections above the open one. */
 export function Settings() {
   const settings = useSettings();
   const section = settings?.section ?? "usage";
   const { Body } = SECTIONS[section];
   return (
-    <Dialog open={settings !== null} onOpenChange={(open) => !open && closeSettings()} label="Settings" width="sections" className="h-[680px] flex-row overflow-hidden" testId="settings">
-      <nav aria-label="Settings" onKeyDown={(event) => moveSection(event, section)} className="flex w-44 shrink-0 flex-col min-[960px]:w-[200px] gap-0.5 border-r border-line bg-sidebar p-2 pt-4">
+    <Dialog open={settings !== null} onOpenChange={(open) => !open && closeSettings()} label="Settings" width="sections" className="h-[680px] overflow-hidden" testId="settings">
+      <nav aria-label="Settings" onKeyDown={(event) => moveSection(event, section)} className="flex shrink-0 items-center gap-7 px-8 pt-5">
         {IDS.map((id) => {
           const { name, icon: Icon } = SECTIONS[id];
           return (
@@ -51,8 +51,8 @@ export function Settings() {
               data-testid={`settings-${id}`}
               onClick={() => openSettings(id)}
               className={cn(
-                "flex h-8 items-center gap-2.5 rounded-md px-2.5 text-sm transition-colors duration-150",
-                id === section ? "bg-press font-medium text-ink" : "text-ink2 hover:bg-hover hover:text-ink",
+                "flex h-10 items-center gap-2 border-b-2 text-sm font-medium transition-colors",
+                id === section ? "border-tint-ink text-ink" : "border-transparent text-ink2 hover:text-ink",
               )}
             >
               <Icon className="size-4" strokeWidth={2} />
@@ -60,9 +60,9 @@ export function Settings() {
             </button>
           );
         })}
+        <DialogClose render={<IconButton icon={X} label="Close" className="ml-auto" />} />
       </nav>
-      <div className="relative flex min-w-0 flex-1 flex-col">
-        <DialogClose render={<IconButton icon={X} label="Close" className="absolute top-3 right-3 z-10" />} />
+      <div className="flex min-h-0 flex-1 flex-col">
         {/* Each section starts at its top. */}
         <div key={section} className="min-h-0 flex-1 overflow-y-auto px-8 pb-8" data-testid={`settings-body-${section}`}>
           <Body />
@@ -78,12 +78,12 @@ function About() {
   return (
     <>
       <SectionTitle>About</SectionTitle>
-      <dl className="divide-y divide-line rounded-lg bg-canvas text-sm shadow-control">
+      <dl className="text-sm">
         <Fact label="App">Sidebots</Fact>
         <Fact label="Version">{window.desktop.version}</Fact>
         <Fact label="Computer">{connection.phase === "ready" ? connection.machine : "Your computer"}</Fact>
       </dl>
-      <div className="mt-4 flex flex-col divide-y divide-line rounded-lg bg-canvas shadow-control">
+      <div className="mt-4 flex flex-col">
         <Link href={SITE}>sidebots.app</Link>
         <Link href={PRIVACY}>Privacy</Link>
       </div>
@@ -93,7 +93,7 @@ function About() {
 
 function Fact({ label, children }: { label: string; children: string }) {
   return (
-    <div className="flex h-10 items-center justify-between gap-4 px-3.5">
+    <div className="flex h-10 items-center justify-between gap-4 px-0.5">
       <dt className="text-ink2">{label}</dt>
       <dd data-selectable className="truncate font-medium">
         {children}
@@ -108,7 +108,7 @@ function Link({ href, children }: { href: string; children: string }) {
     <button
       type="button"
       onClick={() => void window.desktop.openExternal(href)}
-      className="flex h-10 items-center justify-between px-3.5 text-left text-sm text-tint-ink transition-colors first:rounded-t-lg last:rounded-b-lg hover:bg-hover active:bg-press"
+      className="flex h-10 items-center justify-between px-0.5 text-left text-sm text-tint-ink transition-colors hover:bg-hover active:bg-press"
     >
       {children}
       <ArrowUpRight aria-hidden className="size-4 text-ink3" strokeWidth={2} />

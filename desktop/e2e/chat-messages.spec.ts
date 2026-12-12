@@ -239,7 +239,7 @@ test.describe("scrolling", () => {
     await timeline(page).hover();
     await page.mouse.wheel(0, -1_500);
     await expect.poll(() => fromEnd(page)).toBeGreaterThan(1_000);
-    // The row under the middle of the chat, and where it sits, once the scroll has settled.
+    // The message nearest the middle of the chat once the scroll has settled.
     const settled = async () => {
       let last = -1;
       await expect.poll(async () => {
@@ -251,8 +251,9 @@ test.describe("scrolling", () => {
     };
     await settled();
     const anchor = await timeline(page).evaluate((element) => {
-      const { left, width, top, height } = element.getBoundingClientRect();
-      const row = document.elementFromPoint(left + width / 2, top + height / 2)?.closest<HTMLElement>("[data-message-id]");
+      const { top, height } = element.getBoundingClientRect();
+      const distance = (row: HTMLElement) => Math.abs(row.getBoundingClientRect().top - top - height / 2);
+      const row = [...element.querySelectorAll<HTMLElement>("[data-message-id]")].sort((a, b) => distance(a) - distance(b))[0];
       return row ? { id: row.dataset.messageId!, top: row.getBoundingClientRect().top } : null;
     });
     expect(anchor).not.toBeNull();
@@ -465,10 +466,11 @@ test.describe("appearance", () => {
               const room = row.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
               const bubble = row.querySelector('[data-testid="bubble"]');
               const width = bubble?.getBoundingClientRect().width ?? 0;
-              return width > room * 0.85 + 1 ? [`${row.textContent?.slice(0, 40)}: ${width} of ${room}`] : [];
+              const limit = row.getAttribute("data-testid") === "message-mine" ? 0.85 : 1;
+              return width > room * limit + 1 ? [`${row.textContent?.slice(0, 40)}: ${width} of ${room}`] : [];
             }),
           );
-          expect(wide, `${name}: bubbles wider than 85% of their column`).toEqual([]);
+          expect(wide, `${name}: messages wider than their allotted space`).toEqual([]);
           const composer = await box(page.getByTestId("composer"));
           const window = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
           expect(composer.top).toBeGreaterThanOrEqual(0);

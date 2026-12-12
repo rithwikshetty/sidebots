@@ -25,12 +25,10 @@ async function offered(page: Page, server: TestServer): Promise<Message[]> {
 
 test("three suggestions show as a stack: Start runs the first beside the chat, the next comes up, and Not now puts one away", async ({ page, server }) => {
   const [first, second, third] = await offered(page, server);
-  // Only the first shows, with its place and the edges of the two under it.
   await expect(page.getByTestId("ask-card")).toHaveCount(1);
   await expect(row(page, first).getByTestId("ask-card")).toContainText(SUGGESTIONS[0].title);
   await expect(row(page, first).getByTestId("ask-place")).toHaveText("1 of 3");
-  await expect(row(page, first).getByTestId("stack-edge")).toHaveCount(2);
-  await expect(row(page, first).getByTestId("ask-answers").getByRole("button")).toHaveText(["Not now", "Start"]);
+  await expect(row(page, first).getByTestId("ask-answers").getByRole("button")).toHaveText(["Start", "Not now"]);
   await expect(page.getByTestId("work-strip")).toHaveCount(0);
 
   // Started, it stays as its card and says it is working, and the next one shows in its place.
@@ -38,7 +36,6 @@ test("three suggestions show as a stack: Start runs the first beside the chat, t
   await expect(row(page, first).getByTestId("ask-outcome")).toHaveText("Working");
   await expect(row(page, first).getByTestId("ask-place")).toHaveCount(0);
   await expect(row(page, second).getByTestId("ask-place")).toHaveText("2 of 3");
-  await expect(row(page, second).getByTestId("stack-edge")).toHaveCount(1);
   const strip = page.getByTestId("work-strip");
   await expect(strip).toContainText(SUGGESTIONS[0].title);
   await expect(strip).toContainText("Working");
@@ -47,16 +44,14 @@ test("three suggestions show as a stack: Start runs the first beside the chat, t
   await row(page, second).getByRole("button", { name: "Not now" }).click();
   await expect(row(page, second)).toHaveCount(0);
   await expect(row(page, third).getByTestId("ask-place")).toHaveText("3 of 3");
-  await expect(row(page, third).getByTestId("stack-edge")).toHaveCount(0);
   await expect(page.getByTestId("ask-card")).toHaveCount(2);
 });
 
 test("the strip opens the agent's page, where the work it started can be stopped", async ({ page, server }) => {
   const [first] = await offered(page, server);
   await row(page, first).getByRole("button", { name: "Start" }).click();
-  // The page opens on Jobs & memory, where the work is.
   await page.getByTestId("work-strip").click();
-  await expect(page.getByRole("radio", { name: "Jobs & memory" })).toBeChecked();
+  await expect(page.getByRole("radio", { name: "Work" })).toBeChecked();
   const work = page.getByTestId("agent-work").getByTestId("work");
   await expect(work).toHaveCount(1);
   await expect(work).toContainText(SUGGESTIONS[0].title);

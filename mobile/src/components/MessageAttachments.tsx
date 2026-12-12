@@ -79,7 +79,7 @@ async function share(item: Shown): Promise<void> {
 }
 
 /**
- * The photos a message carries, above its bubble, as Assist shows them: one
+ * The photos a message carries, above its text: one
  * in its own shape, or a row of square tiles. A tap opens them full screen.
  */
 export function MessagePhotos({ photos, end }: { photos: Shown[]; end: boolean }) {
@@ -231,8 +231,8 @@ export function FileCard({ file }: { file: Shown }) {
       accessibilityLabel={`${file.name}, ${meta}`}
       accessibilityHint="Opens the file"
       accessibilityState={{ busy }}
-      style={({ pressed }) => [styles.card, { backgroundColor: pressed ? theme.field : theme.card, borderColor: theme.line }]}>
-      <View style={[styles.icon, { backgroundColor: theme.field }]}>
+      style={({ pressed }) => [styles.card, { backgroundColor: pressed ? theme.line : theme.field }]}>
+      <View style={styles.icon}>
         {busy ? <ActivityIndicator size="small" color={theme.ink2} /> : <Icon size={18} color={theme.tintInk} />}
       </View>
       <View style={styles.cardText}>
@@ -449,13 +449,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     borderRadius: 14,
     borderCurve: "continuous",
-    borderWidth: StyleSheet.hairlineWidth,
   },
-  icon: { width: 36, height: 36, borderRadius: 10, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
+  icon: { width: 30, height: 36, alignItems: "center", justifyContent: "center" },
   cardText: { flex: 1, minWidth: 0, gap: 1 },
   name: { fontSize: 15, lineHeight: 20, fontWeight: "500" },
   meta: { fontSize: 13, lineHeight: 18 },
-  // A page ends where its content does, so it keeps its own distance from the bubble under it.
+  // A page ends where its content does, so it keeps its own distance from the text under it.
   pageCard: { alignSelf: "stretch", marginBottom: 10 },
   pageHead: { flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 2 },
   pageName: { flex: 1, fontSize: 13, lineHeight: 18 },

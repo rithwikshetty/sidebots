@@ -27,8 +27,8 @@ function AvatarTile({ avatar, chosen, onPress }: { avatar: Avatar; chosen: boole
       accessibilityRole="button"
       accessibilityLabel={avatar.displayName}
       accessibilityState={{ selected: chosen }}
-      style={[styles.avatar, { backgroundColor: theme.field }]}>
-      <AvatarView avatarId={avatar.id} state="resting" size={48} />
+      style={[styles.avatar, chosen && { backgroundColor: theme.field }]}>
+      <AvatarView avatarId={avatar.id} state={chosen ? "replied" : "resting"} size={48} />
       <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.outline, { borderColor: theme.tintInk }, outline]} />
     </Pressable>
   );
@@ -36,6 +36,6 @@ function AvatarTile({ avatar, chosen, onPress }: { avatar: Avatar; chosen: boole
 
 const styles = StyleSheet.create({
   avatars: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 10 },
-  avatar: { width: 72, height: 76, borderRadius: 16, alignItems: "center", justifyContent: "center" },
-  outline: { borderRadius: 16, borderWidth: 2 },
+  avatar: { width: 60, height: 60, borderRadius: 30, alignItems: "center", justifyContent: "center" },
+  outline: { borderRadius: 30, borderWidth: 2 },
 });

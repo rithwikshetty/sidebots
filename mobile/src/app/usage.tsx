@@ -119,7 +119,7 @@ function LastDays({ usage }: { usage: Usage }) {
     <Section title={`Last ${USAGE_DAYS} days`} note={usage.used.length ? (measure === "cost" ? COST_NOTE : TOKENS_NOTE) : "No agent has run a turn."}>
       {usage.used.length ? (
         <>
-          <Choices options={MEASURES} value={measure} onChange={setMeasure} plain />
+          <Choices options={MEASURES} value={measure} onChange={setMeasure} />
           <Days days={usage.days} measure={measure} />
           {rows.map(({ agent, used, total }) => (
             <Animated.View key={agent.id} entering={SHOW} exiting={HIDE} layout={MOVE}>
@@ -203,14 +203,14 @@ const BAR_LEAST = 2;
 const FADED = 0.35;
 
 const styles = StyleSheet.create({
-  sheet: { flex: 1 },
+  sheet: { flex: 1, width: "100%", maxWidth: 680, alignSelf: "center" },
   page: { paddingHorizontal: 20 },
   // Done stays at the sheet's top while the page scrolls under it.
   done: { alignSelf: "flex-end", paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8 },
   doneText: { fontSize: 17, fontWeight: "600" },
   title: { fontSize: 28, fontWeight: "700", letterSpacing: 0.2 },
   failure: { fontSize: 15, lineHeight: 20, marginTop: 24, paddingHorizontal: 4 },
-  row: { gap: 8, paddingHorizontal: 16, paddingVertical: 14 },
+  row: { gap: 8, paddingHorizontal: 4, paddingVertical: 14 },
   agent: { flexDirection: "row", alignItems: "center", gap: 12 },
   agentText: { flex: 1, gap: 8 },
   line: { flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: 12, rowGap: 2 },

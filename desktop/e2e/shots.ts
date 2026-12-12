@@ -45,6 +45,15 @@ export type Scene = { name: string; sizes?: [width: number, height: number][]; r
 
 export const SCENES: Scene[] = [
   {
+    name: "agenda",
+    sizes: [[1100, 780], [980, 600], [760, 520]],
+    run: async (page) => {
+      await page.getByTestId("agent-list").getByText("Planner", { exact: true }).click();
+      await page.getByTestId("chat-jobs").click();
+      await page.getByTestId("job-title").first().click();
+    },
+  },
+  {
     name: "opens",
     run: async () => undefined,
   },

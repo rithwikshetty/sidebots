@@ -11,20 +11,19 @@ import { confirming, onConfirm } from "../ui/Confirm.tsx";
 import { onFocusChange, onResize, onVisibility } from "./window.ts";
 
 /** The tabs of an agent's page: its settings, and what it works on and from. */
-export type AgentTab = "settings" | "work";
+export type AgentTab = "jobs" | "work" | "memory" | "settings";
 
 /**
  * What the panel at the right shows, always about one agent: a page it sent,
  * its pictures from one message starting at `index`, what it and another
  * agent said to each other, its page, or its instructions or one of its
- * memories. Its page opens on the tab it was last on, or on its work when
- * the view says so.
+ * memories. Its page opens on the requested job or tab, or the last tab used.
  */
 export type PanelView =
   | { kind: "page"; agentId: string; path: string; title: string }
   | { kind: "images"; agentId: string; paths: string[]; index: number }
   | { kind: "exchange"; agentId: string; messageId: string }
-  | { kind: "agent"; agentId: string; tab?: AgentTab }
+  | { kind: "agent"; agentId: string; tab?: AgentTab; jobId?: string }
   | { kind: "note"; agentId: string; note: { kind: "instructions" } | { kind: "memory"; name: string } };
 
 export type SettingsSection = "usage" | "connections" | "phones" | "about";
@@ -33,9 +32,9 @@ export type SettingsSection = "usage" | "connections" | "phones" | "about";
 export type OpenChat = { agentId: string; messageId?: string };
 
 /** The sidebar's width in pixels: what it starts at, and the least and most it can be dragged to. */
-export const SIDEBAR = { initial: 280, least: 220, most: 420 };
+export const SIDEBAR = { initial: 236, least: 220, most: 420 };
 /** The panel's width in pixels, and the most it takes of the window, as a fraction. */
-export const PANEL = { initial: 480, least: 360, share: 0.6 };
+export const PANEL = { initial: 360, least: 360, share: 0.6 };
 /** The least the chat is ever given, in pixels. */
 export const CHAT_LEAST = 380;
 // Below this window width, the panel lies over the chat as a sheet.
@@ -54,7 +53,7 @@ type View = {
 };
 
 const KEPT_KEY = "view-1";
-type Kept = { sidebarCollapsed: boolean; sidebarWidth: number; panelWidth: number; chat: string | null };
+type Kept = { sidebarCollapsed: boolean; widths: { sidebar?: number; panel?: number }; chat: string | null };
 
 function kept(): Partial<Kept> {
   try {
@@ -71,8 +70,8 @@ let view: View = {
   settings: null,
   newAgent: false,
   searching: false,
-  sidebar: { collapsed: saved.sidebarCollapsed ?? false, width: saved.sidebarWidth ?? SIDEBAR.initial },
-  panelWidth: saved.panelWidth ?? PANEL.initial,
+  sidebar: { collapsed: saved.sidebarCollapsed ?? false, width: saved.widths?.sidebar ?? SIDEBAR.initial },
+  panelWidth: saved.widths?.panel ?? PANEL.initial,
   writes: 0,
 };
 const listeners = new Set<() => void>();
@@ -93,7 +92,9 @@ function useView<T>(pick: (view: View) => T): T {
 
 /** Keeps the sizes, the sidebar's state and the open chat for the next time the window opens. */
 function keep(): void {
-  const kept: Kept = { sidebarCollapsed: view.sidebar.collapsed, sidebarWidth: view.sidebar.width, panelWidth: view.panelWidth, chat: view.chat?.agentId ?? null };
+  const kept: Kept = { widths: {}, sidebarCollapsed: view.sidebar.collapsed, chat: view.chat?.agentId ?? null };
+  if (view.sidebar.width !== SIDEBAR.initial) kept.widths.sidebar = view.sidebar.width;
+  if (view.panelWidth !== PANEL.initial) kept.widths.panel = view.panelWidth;
   localStorage.setItem(KEPT_KEY, JSON.stringify(kept));
 }
 
@@ -124,7 +125,14 @@ export function useOpenChat(): OpenChat | null {
   return useView((view) => view.chat);
 }
 
+const tabs = new Map<string, AgentTab>();
+
 export function openPanel(panel: PanelView): void {
+  if (panel.kind === "agent") {
+    const tab = panel.jobId ? "jobs" : panel.tab ?? tabs.get(panel.agentId) ?? "settings";
+    tabs.set(panel.agentId, tab);
+    panel = { ...panel, tab };
+  }
   set({ panel });
 }
 

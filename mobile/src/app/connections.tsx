@@ -93,14 +93,14 @@ function ConnectionRow({ connected }: { connected: Connected }) {
 const LOGO = 28;
 
 const styles = StyleSheet.create({
-  sheet: { flex: 1 },
+  sheet: { flex: 1, width: "100%", maxWidth: 680, alignSelf: "center" },
   page: { paddingHorizontal: 20 },
   // Done stays at the sheet's top while the page scrolls under it.
   done: { alignSelf: "flex-end", paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8 },
   doneText: { fontSize: 17, fontWeight: "600" },
   title: { fontSize: 28, fontWeight: "700", letterSpacing: 0.2 },
   failure: { fontSize: 15, lineHeight: 20, marginTop: 24, paddingHorizontal: 4 },
-  row: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 14 },
+  row: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 4, paddingVertical: 14 },
   about: { flex: 1, gap: 3 },
   name: { fontSize: 16, lineHeight: 21 },
   note: { fontSize: 14, lineHeight: 19 },

@@ -4,11 +4,11 @@ import { Spinner } from "../ui/Spinner.tsx";
 
 /** A section's heading, at the top of its side, which stays there as what is under it scrolls. */
 export function SectionTitle({ children }: { children: string }) {
-  return <h2 className="sticky top-0 z-[5] -mx-8 mb-2 bg-raised px-8 pt-6 pb-3 text-lg font-semibold">{children}</h2>;
+  return <h2 className="sticky top-0 z-[5] -mx-8 mb-2 bg-raised px-8 pt-6 pb-3 text-xl font-semibold">{children}</h2>;
 }
 
 /**
- * A group of rows on a card under its name, with a few words below it, as a
+ * A group of rows under its name, with a few words below it, as a
  * section of Settings sets out what it shows. `action` sits at the right of
  * the name. A group with no rows shows only its name and its words.
  */
@@ -21,7 +21,7 @@ export function Group({ title, note, action, children, testId }: { title?: strin
           {action}
         </header>
       ) : null}
-      {children ? <div className="divide-y divide-line rounded-lg bg-canvas shadow-control">{children}</div> : null}
+      {children ? <div className="flex flex-col gap-1">{children}</div> : null}
       {note ? <p className={cn("px-0.5 text-xs text-pretty text-ink2", children && "mt-2")}>{note}</p> : null}
     </section>
   );

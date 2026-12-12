@@ -71,7 +71,7 @@ function Plan({ account }: { account: Used["accounts"][number] }) {
 function LimitRow({ limit }: { limit: Limit }) {
   const left = limit.used === null ? null : Math.round(Math.max(1 - limit.used, 0) * 100);
   return (
-    <div className="flex flex-col gap-2 px-3.5 py-3" data-testid="limit">
+    <div className="flex flex-col gap-2 px-0.5 py-3" data-testid="limit">
       <div className="flex items-baseline gap-3">
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{limit.name}</span>
         {left === null ? null : <span className={cn("shrink-0 text-sm tabular-nums", left ? "text-ink2" : "font-medium text-danger")}>{left ? `${left}% left` : "None left"}</span>}
@@ -96,14 +96,14 @@ function LastDays({ usage }: { usage: Used }) {
     <Group
       title={`Last ${USAGE_DAYS} days`}
       testId="usage-days"
-      action={ran ? <Segmented label="Measure" options={MEASURES} value={measure} onChange={setMeasure} plain className="h-7 w-36" /> : undefined}
+      action={ran ? <Segmented label="Measure" options={MEASURES} value={measure} onChange={setMeasure} className="h-7 w-36" /> : undefined}
       note={ran ? (measure === "cost" ? COST_NOTE : TOKENS_NOTE) : "No agent has run a turn."}
     >
       {ran ? (
         <>
           <Days days={usage.days} measure={measure} />
           {rows.map(({ agent, used, total }) => (
-            <div key={agent.id} className="flex items-center gap-3 px-3.5 py-3" data-testid={`usage-agent-${agent.id}`}>
+            <div key={agent.id} className="flex items-center gap-3 px-0.5 py-3" data-testid={`usage-agent-${agent.id}`}>
               <Avatar avatarId={agent.avatar_id} state="resting" size={32} />
               <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                 <div className="flex items-baseline gap-3">
@@ -140,7 +140,7 @@ function Days({ days, measure }: { days: Day[]; measure: Measure }) {
   const most = Math.max(...days.map((day) => day[measure]));
   const shown = days.find((day) => day.day === (pointed ?? picked));
   return (
-    <div className="px-3.5 pt-3 pb-3.5" data-testid="usage-total">
+    <div className="px-0.5 pt-3 pb-3.5" data-testid="usage-total">
       <div className="flex items-baseline gap-3">
         <span className="min-w-0 flex-1 truncate text-figure font-semibold tracking-tight tabular-nums" data-testid="usage-amount">
           {amount(measure, shown ?? sum(days))}

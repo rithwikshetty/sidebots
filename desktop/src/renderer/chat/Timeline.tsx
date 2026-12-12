@@ -3,11 +3,12 @@ import { LegendList, type LegendListRef, type LegendListRenderItemProps } from "
 import { ArrowDown } from "lucide-react";
 import { asksPerson, betweenAgents, exchanges, type AgentWithLatest, type Message } from "@server/contract.ts";
 import { standingOf, type Standing } from "@client/exchanges.ts";
+import { missingJobId } from "@client/jobs.ts";
 import { stacksIn, type Stacked } from "@client/suggestions.ts";
 import { dayLabel, sameDay } from "@client/time.ts";
 import { cn } from "../lib/cn.ts";
-import { backToNewest, loadMessages, loadOlder, newestPage, useHole, useMessages, useOnline } from "../lib/store.ts";
-import { useOpenChat } from "../lib/view.ts";
+import { backToNewest, loadAbout, loadMessages, loadOlder, newestPage, useAbout, useHole, useMessages, useOnline } from "../lib/store.ts";
+import { useOpenChat, usePanel } from "../lib/view.ts";
 import { useToday } from "../lib/window.ts";
 import { Spinner } from "../ui/Spinner.tsx";
 import { ExchangeRow } from "./Exchange.tsx";
@@ -86,14 +87,14 @@ function drawRow({ item: row, extraData }: LegendListRenderItemProps<Row>) {
   if (isHole(row)) return <HoleRow agentId={agentId} after={row.after} fills={fills} />;
   if (isDay(row)) {
     return (
-      <p className="mt-4 px-4 text-center text-sm font-medium text-ink2" data-testid="day" data-day={row.id}>
+      <p className="mt-4 px-7 text-center text-xs text-ink2" data-testid="day" data-day={row.id}>
         {dayLabel(row.day, today)}
       </p>
     );
   }
   if (isGoing(row)) {
     return (
-      <div className="px-4">
+      <div className="px-7">
         <OutgoingRow outgoing={row.outgoing} />
       </div>
     );
@@ -103,7 +104,7 @@ function drawRow({ item: row, extraData }: LegendListRenderItemProps<Row>) {
   // A suggestion that came up from under another rises in as a message that comes in does.
   const arrival: Arrival = arrived.has(message.id) || (message.created_at < openedAt && !surfaced.has(message.id)) ? "none" : message.sender === "person" ? "settle" : "rise";
   return (
-    <div className="px-4">
+    <div className="px-7">
       {standing ? (
         <ExchangeRow agentId={agentId} asked={message} state={standing} flashing={flashing === message.id} />
       ) : (
@@ -265,6 +266,13 @@ export const Timeline = memo(function Timeline({
     setListed(rows);
   }, [rows, listed]);
   const byId = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages]);
+  const about = useAbout(agent.id);
+  const panel = usePanel();
+  const showingAgent = panel?.kind === "agent" && panel.agentId === agent.id;
+  const missingJob = useMemo(() => missingJobId(agent.id, messages, about), [agent.id, messages, about]);
+  useEffect(() => {
+    if (online && missingJob && !showingAgent) void loadAbout(agent.id).catch(() => {});
+  }, [agent.id, missingJob, online, showingAgent]);
   // While the agent waits on the person's answer to an ask of its own, the ask is the last thing in the chat.
   const working = agent.working && online && !asksPerson(agent.id, chat) && hole === undefined;
   const around = useMemo<Around>(
@@ -428,7 +436,7 @@ export const Timeline = memo(function Timeline({
         ListHeaderComponent={UNDER_BAR}
         ListEmptyComponent={<div className="grid flex-1 place-items-center text-ink3">{loading ? <Spinner label="Loading messages" /> : null}</div>}
         ListFooterComponent={
-          <div className="px-4 pb-3">
+          <div className="px-7 pb-3">
             {/* A new agent's chat says what to do first. Its instructions have it ask what it's for. */}
             {empty ? (
               <p className="mb-2 animate-fade-in px-6 text-center text-message text-ink2" data-testid="new-agent-hint">

@@ -48,8 +48,8 @@ export function Phones() {
           <Group testId="phones">
             {phones.length ? (
               phones.map((phone) => (
-                <div key={phone.id} className="flex items-center gap-3 px-3.5 py-3" data-testid={`phone-${phone.id}`}>
-                  <span className="grid size-7 shrink-0 place-items-center rounded-md bg-field text-ink2">
+                <div key={phone.id} className="flex items-center gap-3 px-0.5 py-3" data-testid={`phone-${phone.id}`}>
+                  <span className="grid size-7 shrink-0 place-items-center text-ink2">
                     <Smartphone aria-hidden className="size-4" strokeWidth={2} />
                   </span>
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -64,7 +64,7 @@ export function Phones() {
                 </div>
               ))
             ) : (
-              <p className="px-3.5 py-3 text-sm text-ink2">No phones yet</p>
+              <p className="px-0.5 py-3 text-sm text-ink2">No phones yet</p>
             )}
           </Group>
           {pairing ? (
@@ -138,7 +138,7 @@ export function Pairing({ onPhones, onDone, leave = "Cancel" }: { onPhones?: (ph
 
   if (paired) {
     return (
-      <div role="status" className="flex animate-fade-in flex-col items-center gap-1.5 rounded-lg bg-canvas px-6 py-7 text-center shadow-control" data-testid="paired">
+      <div role="status" className="flex animate-fade-in flex-col items-center gap-1.5 px-6 py-7 text-center" data-testid="paired">
         <CircleCheck aria-hidden className="mb-2 size-10 text-ok" strokeWidth={1.75} />
         <h3 className="text-base font-semibold">{`Paired with ${paired.name}`}</h3>
         <p className="text-sm text-ink2">Your agents are on your phone now.</p>
@@ -153,7 +153,7 @@ export function Pairing({ onPhones, onDone, leave = "Cancel" }: { onPhones?: (ph
   }
 
   return (
-    <div className="flex gap-5 rounded-lg bg-canvas p-4 shadow-control" data-testid="pairing">
+    <div className="flex gap-5 py-4" data-testid="pairing">
       <div className={cn("grid size-[184px] shrink-0 place-items-center rounded-lg p-3 transition-colors duration-200", code ? "bg-code-paper shadow-control" : "bg-field")}>
         {code ? (
           <QR link={code.link} />

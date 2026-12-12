@@ -1,13 +1,13 @@
-import { useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import Animated, { LayoutAnimationConfig, useAnimatedStyle, withTiming } from "react-native-reanimated";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { BellOff, ChevronRight, CircleAlert, MessageCircleQuestion, Plus, Search, X } from "lucide-react-native";
+import { BellOff, ChevronRight, CircleAlert, MessageCircleQuestion, Plus, Search, Settings, X } from "lucide-react-native";
 import { asksPerson, avatarStateOf, type AgentWithLatest, type Found } from "@server/contract";
 import { foundLine, preview } from "@client/messages";
 import { listTime } from "@client/time";
-import { Glass } from "@/components/Glass";
+import { IconButton } from "@/components/IconButton";
 import { AvatarView } from "@/components/AvatarView";
 import { Choices } from "@/components/Choices";
 import { Computer } from "@/components/Computer";
@@ -17,15 +17,14 @@ import { confirmDelete, problem } from "@/lib/alerts";
 import { UPDATE, type Behind } from "@/lib/api";
 import { useWorkingLine } from "@/lib/lines";
 import { EASE, HIDE, MOVE, POP_IN, POP_OUT, SHOW } from "@/lib/motion";
-import { changeAgent, findMessages, useAgent, useAgents, useAvatars, useBehind, useChatColor, useOnline } from "@/lib/state";
+import { changeAgent, findMessages, useAgent, useAgents, useAvatars, useBehind, useOnline } from "@/lib/state";
 import { useSplit, useToday, useWindowControls } from "@/lib/layout";
 import { openChat, useChatOnScreen } from "@/lib/push";
 import { useTheme } from "@/lib/theme";
 import { MessageMenuView, type MessageMenuAction } from "../../modules/message-menu/src";
 import { ScrollWaitsForMenuSwipe } from "../../modules/side-menu-swipe/src";
 
-// The height of the bar that floats at the top, which is the size of each round button in it.
-const BAR = 44;
+const BAR = 50;
 // The search field and an unread count keep their size, and their text fits it up to this text size.
 const FIXED_MAX_SCALE = 1.3;
 // How long the person rests from typing before the server is asked.
@@ -44,8 +43,8 @@ type Row = { agent: AgentWithLatest; found?: Found };
 /**
  * The person's agents: the side menu a window of one column keeps them in,
  * which is also its home screen while no chat is open, or in a split window
- * the column beside the chat. The agent whose chat is open is marked. At the top are the app's name and glass buttons for search
- * and a new agent. Search puts a glass field in their place, with the
+ * the column beside the chat. The agent whose chat is open is marked. At the top are the app's name and buttons for search
+ * and a new agent. Search puts a search field in their place, with the
  * keyboard up and a button to close it. A long press on an agent opens what
  * can be done to it: mute, hide and delete. Hidden agents wait under a line
  * at the list's end, which a tap opens. A person with no agents yet is
@@ -68,10 +67,7 @@ export function AgentList() {
   const loaded = useAvatars().length > 0;
   const empty = loaded && agents.length === 0;
   const controls = useWindowControls();
-  // The side menu is the colour of what the screens slide off, and the open chat's row is raised from it. Beside the chat, the agents are on the page colour.
   const split = useSplit();
-  const surface = split ? theme.bg : theme.field;
-  const marked = split ? theme.field : theme.raised;
   const [searching, setSearching] = useState(false);
   const [typed, setTyped] = useState("");
   const search = typed.trim();
@@ -101,13 +97,13 @@ export function AgentList() {
   const agentRow = (agent: AgentWithLatest) => (
     <Animated.View key={agent.id} entering={SHOW} exiting={HIDE}>
       <AgentActions agent={agent}>
-        <AgentRow agent={agent} search={search} online={online} marked={agent.id === open ? marked : undefined} onPress={() => openChat(agent.id)} />
+        <AgentRow agent={agent} search={search} online={online} marked={agent.id === open ? theme.field : undefined} onPress={() => openChat(agent.id)} />
       </AgentActions>
     </Animated.View>
   );
 
   return (
-    <View style={[styles.screen, { backgroundColor: surface }]}>
+    <View style={[styles.screen, { backgroundColor: theme.bg }]}>
       {/* The rows the list opens with show as they are; ones that come later fade in. */}
       <LayoutAnimationConfig skipEntering>
         <Animated.FlatList
@@ -115,7 +111,7 @@ export function AgentList() {
           keyExtractor={(row) => row.found?.id ?? row.agent.id}
           itemLayoutAnimation={MOVE}
           contentInsetAdjustmentBehavior="never"
-          contentContainerStyle={{ flexGrow: 1, paddingTop: insets.top + BAR + 12, paddingBottom: 16 }}
+          contentContainerStyle={{ flexGrow: 1, paddingTop: insets.top + BAR + 4, paddingBottom: 16 }}
           // A drag lowers the keyboard, and a tap on a row opens it with the keyboard still up.
           keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
@@ -124,8 +120,8 @@ export function AgentList() {
             <>
               {split ? null : <ScrollWaitsForMenuSwipe />}
               {filtering ? (
-                <View style={[styles.filters, { backgroundColor: split ? theme.field : theme.line }]}>
-                  <Choices options={FILTERS} value={filter} onChange={setFilter} plain />
+                <View style={styles.filters}>
+                  <Choices options={FILTERS} value={filter} onChange={setFilter} />
                 </View>
               ) : null}
             </>
@@ -174,10 +170,10 @@ export function AgentList() {
           }
         />
       </LayoutAnimationConfig>
-      <EdgeFade edge="top" height={insets.top + BAR + 16} solid={insets.top} color={surface} />
+      <EdgeFade edge="top" height={insets.top + BAR + 16} solid={insets.top + BAR} />
       {searching ? (
         <Animated.View key="search" entering={SHOW} exiting={HIDE} style={[styles.bar, { top: insets.top, marginLeft: controls }]}>
-          <Glass style={styles.searchGlass}>
+          <View style={[styles.search, { backgroundColor: theme.field }]}>
             <Search size={18} strokeWidth={2.25} color={theme.ink2} />
             <TextInput
               autoFocus
@@ -192,8 +188,9 @@ export function AgentList() {
               maxFontSizeMultiplier={FIXED_MAX_SCALE}
               style={[styles.searchText, { color: theme.ink }]}
             />
-          </Glass>
-          <BarButton
+          </View>
+          <IconButton
+            size={44}
             icon={X}
             label="Close search"
             onPress={() => {
@@ -208,8 +205,8 @@ export function AgentList() {
             Sidebots
           </Text>
           <View style={styles.barEnd}>
-            {behind || empty ? null : <BarButton icon={Search} label="Search" onPress={() => setSearching(true)} />}
-            {behind ? null : <BarButton icon={Plus} label="New agent" onPress={() => router.push("/new-agent")} />}
+            {behind || empty ? null : <IconButton size={44} iconSize={22} icon={Search} label="Search" onPress={() => setSearching(true)} />}
+            {behind ? null : <IconButton size={44} iconSize={22} icon={Plus} label="New agent" onPress={() => router.push("/new-agent")} />}
           </View>
         </Animated.View>
       )}
@@ -217,23 +214,11 @@ export function AgentList() {
         onPress={() => router.push("/settings")}
         accessibilityRole="button"
         accessibilityHint="Opens Settings"
-        style={({ pressed }) => [styles.computer, { borderTopColor: theme.line, paddingBottom: Math.max(insets.bottom, 12), backgroundColor: pressed ? theme.line : "transparent" }]}>
+        style={({ pressed }) => [styles.computer, { paddingBottom: Math.max(insets.bottom, 12), backgroundColor: pressed ? theme.line : "transparent" }]}>
         <Computer />
-        <ChevronRight size={18} strokeWidth={2} color={theme.ink2} />
+        <Settings size={21} strokeWidth={2} color={theme.ink} />
       </Pressable>
     </View>
-  );
-}
-
-/** A round glass button of the bar that floats at the top. */
-function BarButton({ icon: Icon, label, onPress }: { icon: ComponentType<{ size?: number; color?: string; strokeWidth?: number }>; label: string; onPress: () => void }) {
-  const theme = useTheme();
-  return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label}>
-      <Glass interactive style={styles.barButton}>
-        <Icon size={24} strokeWidth={2.25} color={theme.tintInk} />
-      </Glass>
-    </Pressable>
   );
 }
 
@@ -302,7 +287,6 @@ function Turning({ open }: { open: boolean }) {
 export function AgentRow({ agent, found, search, online, marked, onPress }: { agent: AgentWithLatest; found?: Found; search: string; online: boolean; marked?: string; onPress: () => void }) {
   const theme = useTheme();
   const avatarState = found ? "resting" : avatarStateOf(agent);
-  const color = useChatColor(agent) ?? theme.tint;
   const latest = agent.latest;
   const needsAnswer = !found && latest && asksPerson(agent.id, [latest]);
   const AlertIcon = needsAnswer ? MessageCircleQuestion : avatarState === "failed" ? CircleAlert : null;
@@ -323,15 +307,15 @@ export function AgentRow({ agent, found, search, online, marked, onPress }: { ag
       accessibilityRole="button"
       accessibilityState={{ selected: marked !== undefined }}
       style={({ pressed }) => [styles.row, { backgroundColor: marked ?? (pressed ? theme.line : "transparent") }]}>
-      <View style={[styles.portrait, { backgroundColor: online ? color + (theme.dark ? "38" : "16") : theme.line }]}>
-        <AvatarView avatarId={agent.avatar_id} state={online ? avatarState : "resting"} size={44} dimmed={!online} />
+      <View style={styles.portrait}>
+        <AvatarView avatarId={agent.avatar_id} state={online ? avatarState : "resting"} size={48} dimmed={!online} />
         {AlertIcon ? (
           <View style={[styles.alert, { backgroundColor: theme.bg }]}>
             <AlertIcon size={18} strokeWidth={2.4} color={needsAnswer ? theme.tintInk : theme.danger} accessibilityLabel={needsAnswer ? "Needs your answer" : "Failed"} />
           </View>
         ) : null}
       </View>
-      <View style={[styles.body, { borderBottomColor: theme.line }]}>
+      <View style={styles.body}>
         <View style={styles.top}>
           <View style={styles.title}>
             <Text style={[styles.name, { color: theme.ink }, unread && styles.unread]} numberOfLines={1}>
@@ -343,11 +327,11 @@ export function AgentRow({ agent, found, search, online, marked, onPress }: { ag
               </Animated.View>
             ) : null}
           </View>
-          <Text maxFontSizeMultiplier={FIXED_MAX_SCALE} style={[styles.time, { color: unread && !agent.muted ? theme.tintInk : theme.ink2 }]}>{listTime((found ?? agent.latest)?.created_at ?? agent.created_at, today)}</Text>
+          <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_MAX_SCALE} style={[styles.time, { color: unread && !agent.muted ? theme.tintInk : theme.ink2 }]}>{listTime((found ?? agent.latest)?.created_at ?? agent.created_at, today)}</Text>
         </View>
         <View style={styles.bottom}>
           {/* The line crossfades as a new message comes or the working line changes. */}
-          <FadingText style={[styles.preview, { color: unread ? theme.ink : theme.ink2 }, working && styles.working]} numberOfLines={2}>
+          <FadingText style={[styles.preview, { color: working ? theme.tintInk : unread ? theme.ink : theme.ink2 }]} numberOfLines={found || needsAnswer ? 2 : 1}>
             {summary}
           </FadingText>
           {unread ? (
@@ -367,34 +351,32 @@ export function AgentRow({ agent, found, search, online, marked, onPress }: { ag
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  bar: { position: "absolute", left: 16, right: 16, zIndex: 2, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  wordmark: { flexShrink: 1, fontSize: 22, lineHeight: 28, fontWeight: "600", paddingLeft: 8 },
-  barEnd: { flexDirection: "row", gap: 8 },
-  barButton: { width: BAR, height: BAR, borderRadius: BAR / 2, alignItems: "center", justifyContent: "center", overflow: "hidden" },
-  searchGlass: { flex: 1, height: BAR, borderRadius: BAR / 2, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 14, paddingRight: 8, overflow: "hidden" },
-  searchText: { flex: 1, height: BAR, fontSize: 17, padding: 0 },
+  bar: { position: "absolute", left: 20, right: 10, height: BAR, zIndex: 2, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  wordmark: { flexShrink: 1, fontSize: 28, fontWeight: "600", letterSpacing: -0.8 },
+  barEnd: { flexDirection: "row" },
+  search: { flex: 1, height: 44, borderRadius: 14, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 14, paddingRight: 8 },
+  searchText: { flex: 1, height: 44, fontSize: 17, padding: 0 },
   empty: { textAlign: "center", fontSize: 15, marginTop: 32 },
   notice: { flex: 1, justifyContent: "center", gap: 6, paddingHorizontal: 32, paddingBottom: BAR },
   noticeTitle: { fontSize: 20, fontWeight: "600", textAlign: "center" },
   noticeNote: { fontSize: 15, lineHeight: 20, textAlign: "center" },
   create: { alignSelf: "center", flexDirection: "row", alignItems: "center", gap: 6, minHeight: 46, paddingHorizontal: 20, borderRadius: 23, marginTop: 12 },
   createText: { fontSize: 16, fontWeight: "600" },
-  filters: { marginHorizontal: 16, marginVertical: 8, borderRadius: 16, borderCurve: "continuous" },
-  row: { flexDirection: "row", alignItems: "center", gap: 12, paddingLeft: 16 },
-  portrait: { width: 56, height: 56, borderRadius: 28, alignItems: "center", justifyContent: "center" },
+  filters: { marginHorizontal: 16, marginVertical: 8 },
+  row: { flexDirection: "row", alignItems: "center", gap: 16, paddingHorizontal: 20 },
+  portrait: { width: 48, alignItems: "center", justifyContent: "center" },
   alert: { position: "absolute", bottom: -1, right: -2, padding: 2, borderRadius: 11 },
   unread: { fontWeight: "700" },
-  body: { flex: 1, minHeight: 82, justifyContent: "center", paddingRight: 16, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  body: { flex: 1, minHeight: 80, justifyContent: "center", paddingVertical: 10 },
   top: { flexDirection: "row", justifyContent: "space-between", alignItems: "baseline", gap: 8 },
   title: { flex: 1, flexDirection: "row", alignItems: "center", gap: 6 },
   name: { flexShrink: 1, fontSize: 17, fontWeight: "600" },
-  computer: { flexDirection: "row", alignItems: "center", gap: 14, paddingLeft: 24, paddingRight: 20, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth },
-  hidden: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 16, paddingVertical: 14 },
+  computer: { flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: 20, paddingTop: 12 },
+  hidden: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 20, paddingVertical: 14 },
   hiddenText: { fontSize: 15 },
-  time: { fontSize: 13, fontVariant: ["tabular-nums"] },
-  bottom: { flexDirection: "row", alignItems: "flex-start", gap: 10, marginTop: 4 },
+  time: { maxWidth: "52%", fontSize: 13, fontVariant: ["tabular-nums"] },
+  bottom: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 5 },
   preview: { flex: 1, fontSize: 15, lineHeight: 20 },
-  working: { fontStyle: "italic" },
-  count: { minWidth: 22, height: 22, borderRadius: 11, paddingHorizontal: 7, alignItems: "center", justifyContent: "center" },
+  count: { minWidth: 22, minHeight: 22, borderRadius: 12, paddingHorizontal: 7, alignItems: "center", justifyContent: "center" },
   countText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
 });

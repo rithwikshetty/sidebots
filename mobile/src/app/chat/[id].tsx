@@ -5,15 +5,16 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KeyboardChatScrollView, KeyboardController, KeyboardEvents, KeyboardStickyView } from "react-native-keyboard-controller";
 import Animated, { FadeOut, useSharedValue } from "react-native-reanimated";
 import { ChevronRight, Reply, X } from "lucide-react-native";
-import { asksPerson, avatarStateOf, betweenAgents, exchanges, isSuggestion, type AgentWithLatest, type Ask, type Message, type Question } from "@server/contract";
+import { asksPerson, avatarStateOf, betweenAgents, exchanges, isSuggestion, type AgentWithLatest, type Ask, type Job, type Message, type Question } from "@server/contract";
 import { standingOf } from "@client/exchanges";
 import { fileName, fitsInMessage, isImage, isPage, MAX_FILES, SIZE_LIMIT_NOTICE } from "@client/files";
+import { missingJobId } from "@client/jobs";
 import { preview } from "@client/messages";
 import { WORK, stacksIn, workBeside, type Stacked } from "@client/suggestions";
 import { dayLabel, listTime, sameDay } from "@client/time";
 import { AskCard } from "@/components/AskCard";
-import { ChatBubble } from "@/components/ChatBubble";
-import { BAR_HEIGHT, ChatHeader, HEADER_CLEARANCE, HEADER_OVERHANG } from "@/components/ChatHeader";
+import { Byline, ChatBubble } from "@/components/ChatBubble";
+import { CHAT_HEADER_HEIGHT, ChatHeader, HEADER_CLEARANCE } from "@/components/ChatHeader";
 import { Composer } from "@/components/Composer";
 import { Exchange } from "@/components/Exchange";
 import { FadingText } from "@/components/FadingText";
@@ -34,7 +35,7 @@ import { useAppActive, useReadingMargin, useSideMenu, useSplit, useToday } from 
 import { useWorkingLine } from "@/lib/lines";
 import { HIDE, MOVE, SHOW, arrive } from "@/lib/motion";
 import { askForPush, showChatOnScreen, unreadOf, useOpenChat } from "@/lib/push";
-import { answerAsk, backToNewest, connect, freshStart, loadMessages, loadOlder, markRead, newestPage, resend, send, stop, useAgent, useAgents, useChatColor, useHole, useMessages, useOnline } from "@/lib/state";
+import { answerAsk, backToNewest, connect, freshStart, loadAbout, loadMessages, loadOlder, markRead, newestPage, resend, send, stop, useAbout, useAgent, useAgents, useChatColor, useHole, useMessages, useOnline } from "@/lib/state";
 import { ChatColor, type Theme, useTheme } from "@/lib/theme";
 import { ScrollWaitsForMenuSwipe } from "../../../modules/side-menu-swipe/src";
 
@@ -48,7 +49,6 @@ export default function Chat() {
   useEffect(() => {
     if (!agent && seen.current) router.dismissTo("/");
   }, [agent, router]);
-  // The chat takes the agent's colour, for the person's messages and the send button.
   const color = useChatColor(agent);
   return agent ? (
     <ChatColor value={color}>
@@ -71,6 +71,12 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
   const avatarState = avatarStateOf(agent);
   const today = useToday();
   const chat = useMessages(agent.id);
+  const about = useAbout(agent.id);
+  const jobs = about?.jobs;
+  const missingJob = useMemo(() => missingJobId(agent.id, chat, about), [agent.id, chat, about]);
+  useEffect(() => {
+    if (online && missingJob) loadAbout(agent.id).catch(() => {});
+  }, [agent.id, missingJob, online]);
   const hole = useHole(agent.id);
   // With a hole in the chat, the list draws the stretch before it, which fills across the hole as the person scrolls down to it, and the chat's newest messages wait beyond it.
   const messages = useMemo(() => (hole === undefined ? chat : chat.slice(0, chat.findIndex((message) => message.id === hole) + 1)), [chat, hole]);
@@ -135,7 +141,7 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
   const covered = useSharedValue(false);
   // The message the chat was opened at flashes, and the rows draw again when it does, as they do when the receipt moves to a newer message.
   const [flashing, setFlashing] = useState<string | null>(null);
-  const drawnWith = useMemo(() => ({ newestMine, flashing }), [newestMine, flashing]);
+  const drawnWith = useMemo(() => ({ newestMine, flashing, jobs }), [newestMine, flashing, jobs]);
   // Whether the chat is on its way to a message it was opened at.
   const [landing, setLanding] = useState(false);
   // The rows the list has measured on screen, as it last said, and the newest row it draws, when that is among them.
@@ -296,9 +302,9 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
         // At the end the list follows new messages; scrolled up, the person stays where they are reading.
         // So do they at the end of a stretch from further back, while the run after it fills the hole below them.
         maintainVisibleContentPosition={atEnd && hole === undefined ? undefined : { minIndexForVisible: 1 }}
-        // As in Messages: dragging the list pulls the keyboard down with the finger, and a tap anywhere in it lowers the keyboard.
+        // Dragging the list pulls the keyboard down with the finger. A tap outside an action lowers it.
         keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="never"
+        keyboardShouldPersistTaps="handled"
         onEndReached={onOldestReached}
         onEndReachedThreshold={1.5}
         onViewableItemsChanged={onRowsShown}
@@ -306,7 +312,7 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
           list.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
         }}
         // Upside down, the list's header is its foot, and its bottom padding is the room at the top of the screen for the floating header.
-        contentContainerStyle={{ paddingBottom: insets.top + BAR_HEIGHT + HEADER_OVERHANG + HEADER_CLEARANCE, paddingHorizontal: margin }}
+        contentContainerStyle={{ paddingBottom: insets.top + CHAT_HEADER_HEIGHT + HEADER_CLEARANCE, paddingHorizontal: margin }}
         ListHeaderComponent={
           <View>
             <View style={styles.foot}>
@@ -356,10 +362,10 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
               ) : (
                 <Bubble
                   message={item}
+                  agent={agent}
+                  job={item.job_id ? jobs?.find((job) => job.id === item.job_id) : undefined}
                   quoted={item.reply_to ? messages.find((message) => message.id === item.reply_to) : undefined}
                   theme={theme}
-                  // An ask another agent raised while working for this one says whose it is.
-                  from={item.agent_id === agent.id ? undefined : item.agent_id}
                   place={stacks.top.get(item.id)}
                   receipt={item.id === newestMine}
                   onReply={() => setReplyTo(item)}
@@ -378,6 +384,7 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
         unread={elsewhere}
         onMenu={split ? undefined : menu.open}
         onAbout={() => router.push(`/agent/${agent.id}`)}
+        onJobs={() => router.push({ pathname: "/agent/[id]", params: { id: agent.id, tab: "jobs" } })}
         onFreshStart={() => void freshStart(agent.id).catch((failure) => problem("Couldn't start fresh", failure))}
       />
       <KeyboardStickyView offset={{ closed: 0, opened: keyboardOffset }} style={styles.sticky}>
@@ -482,19 +489,20 @@ function Row({ message, openedAt, flashing, surfaced, children }: { message: Mes
  */
 function Bubble({
   message,
+  agent,
+  job,
   quoted,
   theme,
-  from,
   place,
   receipt,
   onReply,
   onResend,
 }: {
   message: Message;
+  agent: AgentWithLatest;
+  job?: Job;
   quoted: Message | undefined;
   theme: Theme;
-  /** The agent that sent it, when that isn't the chat's own. */
-  from?: string;
   /** Its place in a stack of suggestions, when it is the one that shows. */
   place?: Stacked;
   /** Whether the message carries the chat's receipt, as the person's newest does. */
@@ -505,12 +513,14 @@ function Bubble({
   if (message.switched) return <SwitchNotice message={message} switched={message.switched} />;
   if (message.sender === "sidebots") return <Text style={[styles.note, { color: theme.ink2 }]}>{message.body}</Text>;
   const mine = message.sender === "person";
+  const from = message.agent_id === agent.id ? undefined : message.agent_id;
   const shown = message.attachments.map((path) => ({ ...attachment(message.agent_id, path), name: fileName(path) }));
   // A page is the agent's to send. An HTML file from the person is a file, as it is to the agent.
   const drawn = (item: Shown) => !mine && isPage(item.name);
   return (
     <SwipeToReply onReply={onReply}>
-      <View style={[mine ? styles.mine : styles.theirs, place?.under ? (place.under > 1 ? styles.overTwo : styles.overOne) : null]}>
+      <View style={mine ? styles.mine : styles.theirs}>
+        {mine || from || isSuggestion(message) ? null : <Byline agent={agent} job={job} time={message.created_at} />}
         <Sent
           body={message.body}
           quote={message.reply_to ? (quoted ? preview(quoted) : "An earlier message") : undefined}
@@ -550,7 +560,7 @@ function Receipt({ message, theme }: { message: Message; theme: Theme }) {
 }
 
 /**
- * At the foot of an ask's bubble: Allow and Don't allow while the agent waits
+ * Under an ask: Allow and Don't allow while the agent waits
  * for the person's answer, and how the ask ended once it has. The agent goes
  * on, or leaves the thing undone, as soon as one is tapped. An ask for a
  * connection has Connect, which takes the person through the app's sign-in,
@@ -569,31 +579,43 @@ function AskAnswer({ message, ask, theme }: { message: Message; ask: Ask; theme:
       .catch((failure) => problem(connection && allow ? "Couldn't connect" : "Couldn't answer", failure))
       .finally(() => setSending(false));
   };
+  const allow = (
+    <Pressable onPress={() => answer(true)} disabled={sending} accessibilityRole="button" style={({ pressed }) => [styles.answer, !suggestion && styles.permission, { backgroundColor: theme.tint, opacity: pressed || sending ? 0.6 : 1 }]}>
+      <Text style={[styles.answerText, { color: theme.onTint }]}>{connection ? "Connect" : suggestion ? "Start" : "Allow"}</Text>
+    </Pressable>
+  );
+  const refuse = (
+    <Pressable onPress={() => answer(false)} disabled={sending} accessibilityRole="button" style={({ pressed }) => [styles.answer, !suggestion && [styles.permission, { backgroundColor: theme.field }], { opacity: pressed || sending ? 0.6 : 1 }]}>
+      <Text style={[styles.answerText, { color: suggestion ? theme.ink2 : theme.ink }]}>{connection || suggestion ? "Not now" : "Don't allow"}</Text>
+    </Pressable>
+  );
   return (
     <Animated.View exiting={HIDE} style={styles.answers}>
-      {/* On the bubble's grey, the quieter button is the page colour, as code is. */}
-      <Pressable onPress={() => answer(false)} disabled={sending} accessibilityRole="button" style={({ pressed }) => [styles.answer, { backgroundColor: theme.bg, opacity: pressed || sending ? 0.6 : 1 }]}>
-        <Text style={[styles.answerText, { color: theme.ink }]}>{connection || suggestion ? "Not now" : "Don't allow"}</Text>
-      </Pressable>
-      <Pressable onPress={() => answer(true)} disabled={sending} accessibilityRole="button" style={({ pressed }) => [styles.answer, { backgroundColor: theme.tint, opacity: pressed || sending ? 0.6 : 1 }]}>
-        <Text style={[styles.answerText, { color: theme.onTint }]}>{connection ? "Connect" : suggestion ? "Start" : "Allow"}</Text>
-      </Pressable>
+      {suggestion ? allow : refuse}
+      {suggestion ? refuse : allow}
     </Animated.View>
   );
 }
 
-/**
- * A message as the chat draws it: its photos and files above its bubble, as
- * Assist draws one, its pages between them, as T3 Code draws one, and the
- * message it answers quoted at the bubble's top. The agent's words are
- * markdown; the person's are as they typed them. An ask shows what is
- * `asked` as its card, in place of the words, with the agent it is `from`
- * when that isn't the chat's own. `foot` sits under either, inside the
- * bubble. A suggestion at the top of a stack says its `place` in it, and the
- * edge of one more peeks from under its bubble, or of two.
- */
 function Sent({ body, quote, photos, pages = [], files, mine, theme, asked, from, place, foot }: { body: string; quote?: string; photos: Shown[]; pages?: Shown[]; files: Shown[]; mine: boolean; theme: Theme; asked?: Question; from?: string; place?: Stacked; foot?: ReactNode }) {
-  const quiet = mine ? theme.onTint : theme.ink2;
+  const quiet = mine ? theme.ink : theme.ink2;
+  const content = (
+    <>
+      {quote ? (
+        <View style={[styles.quote, { borderLeftColor: quiet }]} accessibilityLabel={`In reply to: ${quote}`}>
+          <Text numberOfLines={3} style={[styles.quoteText, { color: quiet }]}>{quote}</Text>
+        </View>
+      ) : null}
+      {asked ? (
+        <AskCard question={asked} from={from} place={place} />
+      ) : body && mine ? (
+        <Text selectable style={[styles.text, { color: theme.ink }]}>{body}</Text>
+      ) : body ? (
+        <Markdown text={body} on="page" />
+      ) : null}
+      {foot}
+    </>
+  );
   return (
     <>
       {photos.length ? <MessagePhotos photos={photos} end={mine} /> : null}
@@ -603,28 +625,12 @@ function Sent({ body, quote, photos, pages = [], files, mine, theme, asked, from
       {files.map((file) => (
         <FileCard key={file.uri} file={file} />
       ))}
-      {body || quote ? (
-        <ChatBubble mine={mine}>
-          {quote ? (
-            <View style={[styles.quote, { borderLeftColor: quiet }]} accessibilityLabel={`In reply to: ${quote}`}>
-              <Text numberOfLines={3} style={[styles.quoteText, { color: quiet }]}>
-                {quote}
-              </Text>
-            </View>
-          ) : null}
-          {asked ? (
-            <AskCard question={asked} from={from} place={place} />
-          ) : body && mine ? (
-            <Text selectable style={[styles.text, { color: theme.onTint }]}>
-              {body}
-            </Text>
-          ) : body ? (
-            <Markdown text={body} />
-          ) : null}
-          {foot}
-          {place?.under ? <View pointerEvents="none" style={[styles.under, styles.underOne, { backgroundColor: theme.bubble }]} /> : null}
-          {place && place.under > 1 ? <View pointerEvents="none" style={[styles.under, styles.underTwo, { backgroundColor: theme.bubble }]} /> : null}
-        </ChatBubble>
+      {body || quote || asked ? (
+        mine ? (
+          <ChatBubble mine muted>{content}</ChatBubble>
+        ) : (
+          <View style={[styles.reply, asked?.kind === "work" && [styles.suggestion, { borderLeftColor: theme.tintInk }]]}>{content}</View>
+        )
       ) : null}
     </>
   );
@@ -643,7 +649,7 @@ const PENDING_OPACITY = 0.7;
 // A new message rises into the chat. The person's own settles from its faded copy, which already sits there.
 const RISE = arrive(0, 12);
 const SETTLE = arrive(PENDING_OPACITY, 0);
-// How an ask ended, as its bubble says it.
+// How an ask ended.
 const ASKED: Record<Exclude<Ask, "waiting">, string> = { allowed: "Allowed", refused: "Not allowed", unanswered: "Not answered" };
 // How an ask for a connection ended.
 const CONNECTED: typeof ASKED = { allowed: "Connected", refused: "Not connected", unanswered: "Not connected" };
@@ -662,16 +668,18 @@ const COMPOSER_ESTIMATE = 64;
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  row: { paddingHorizontal: 12 },
-  foot: { paddingHorizontal: 12, paddingBottom: 10 },
+  row: { paddingHorizontal: 20 },
+  foot: { paddingHorizontal: 20, paddingBottom: 10 },
   hole: { paddingVertical: 20 },
   wash: { position: "absolute", top: 0, right: 6, bottom: -3, left: 6 },
   washColour: { borderRadius: 12, borderCurve: "continuous" },
-  day: { alignSelf: "center", fontSize: 13, fontWeight: "600", marginTop: 20, marginBottom: 10 },
-  mine: { alignItems: "flex-end", marginTop: 6, gap: 4 },
-  theirs: { alignItems: "flex-start", marginTop: 6, gap: 4 },
+  day: { alignSelf: "center", fontSize: 13, marginTop: 20, marginBottom: 2 },
+  mine: { alignItems: "flex-end", marginTop: 20, gap: 4 },
+  theirs: { alignItems: "flex-start", marginTop: 20, gap: 8 },
+  reply: { alignSelf: "stretch" },
+  suggestion: { borderLeftWidth: 2, paddingLeft: 14 },
   pending: { opacity: PENDING_OPACITY },
-  text: { fontSize: 17, lineHeight: 22 },
+  text: { fontSize: 16, lineHeight: 23 },
   quote: { borderLeftWidth: 2, paddingLeft: 8, marginTop: 2, marginBottom: 6, opacity: 0.8 },
   quoteText: { fontSize: 14, lineHeight: 18 },
   // What sits over the message field: the message a reply answers, and the work the agent does beside the chat.
@@ -691,23 +699,18 @@ const styles = StyleSheet.create({
   bannerNote: { fontSize: 13, lineHeight: 18 },
   flow: { flexDirection: "row", gap: 4 },
   opens: { width: 28, height: 28, alignItems: "center", justifyContent: "center" },
-  // The edges of the suggestions under the one that shows, and the room they take below its bubble.
-  under: { position: "absolute", height: 6, borderBottomLeftRadius: 12, borderBottomRightRadius: 12 },
-  underOne: { left: 12, right: 12, bottom: -6, opacity: 0.6 },
-  underTwo: { left: 26, right: 26, bottom: -11, opacity: 0.35 },
-  overOne: { marginBottom: 6 },
-  overTwo: { marginBottom: 11 },
   note: { alignSelf: "center", textAlign: "center", fontSize: 13, lineHeight: 18, marginTop: 10, paddingHorizontal: 24 },
   start: { alignItems: "center", paddingHorizontal: 20, paddingVertical: 24, gap: 8 },
   greeting: { textAlign: "center", fontSize: 22, fontWeight: "700" },
   hint: { textAlign: "center", fontSize: 15, lineHeight: 21, maxWidth: 300, marginBottom: 8 },
   receipt: { fontSize: 12, lineHeight: 16, marginTop: 2, marginRight: 4 },
-  answers: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 2, marginBottom: 6 },
-  answer: { flex: 1, minWidth: 108, minHeight: 44, paddingHorizontal: 14, borderRadius: 14, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
-  answerText: { textAlign: "center", fontSize: 16, fontWeight: "600" },
-  asked: { fontSize: 13, lineHeight: 18, fontWeight: "600", marginBottom: 2 },
+  answers: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 8 },
+  answer: { minHeight: 44, maxWidth: "100%", justifyContent: "center", paddingHorizontal: 14, paddingVertical: 7, borderRadius: 12, borderCurve: "continuous" },
+  permission: { flexGrow: 1, minWidth: 108 },
+  answerText: { textAlign: "center", fontSize: 15, fontWeight: "600" },
+  asked: { fontSize: 13, lineHeight: 18, fontWeight: "600", marginTop: 6 },
   resend: { fontSize: 13, fontWeight: "600", marginTop: 4, marginRight: 4 },
   sticky: { position: "absolute", left: 0, right: 0, bottom: 0 },
-  above: { paddingHorizontal: 12, paddingTop: 8 },
-  bar: { paddingHorizontal: 12, paddingTop: 8 },
+  above: { paddingHorizontal: 16, paddingTop: 8 },
+  bar: { paddingHorizontal: 16, paddingVertical: 8 },
 });

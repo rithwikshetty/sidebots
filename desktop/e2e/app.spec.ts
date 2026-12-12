@@ -34,11 +34,11 @@ test.describe("against the seeded world", () => {
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + 30, y, { steps: 4 });
-    await expect(edge).toHaveAttribute("aria-valuenow", "310");
+    await expect(edge).toHaveAttribute("aria-valuenow", "266");
     await pointer.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 40, y: 300, button: "none", buttons: 0 });
     await page.mouse.move(x + 60, y, { steps: 4 });
     await page.mouse.up();
-    await expect(edge).toHaveAttribute("aria-valuenow", "340");
+    await expect(edge).toHaveAttribute("aria-valuenow", "296");
   });
 
   test("a sign-in the app starts is recorded, not opened, and finishSignIn brings it back", async ({ page, server, mainCalls, finishSignIn }) => {

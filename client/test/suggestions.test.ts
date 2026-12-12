@@ -35,27 +35,27 @@ test("the suggestions an agent offered together are a stack that shows the first
   // Three offered together: the first shows, with two under it.
   assert.deepEqual(drawn([brief, offered("plumber", "waiting"), offered("insurance", "waiting"), offered("dentist", "waiting")]), [
     ["brief", null],
-    ["plumber", { at: 1, of: 3, under: 2 }],
+    ["plumber", { at: 1, of: 3 }],
   ]);
   // Started, the first stays as its card, and the next one shows in its place.
   assert.deepEqual(drawn([brief, offered("plumber", "allowed", "running"), offered("insurance", "waiting"), offered("dentist", "waiting")]), [
     ["brief", null],
     ["plumber", null],
-    ["insurance", { at: 2, of: 3, under: 1 }],
+    ["insurance", { at: 2, of: 3 }],
   ]);
   // One the person said not now to is gone, as is one the agent's next suggestions took the place of.
   assert.deepEqual(drawn([brief, offered("plumber", "allowed"), offered("insurance", "refused"), offered("dentist", "unanswered"), said("later"), offered("plants", "waiting")]), [
     ["brief", null],
     ["plumber", null],
     ["later", null],
-    ["plants", { at: 1, of: 1, under: 0 }],
+    ["plants", { at: 1, of: 1 }],
   ]);
   // An ask of another kind is no suggestion, and ends a stack.
   const command = said("command", { ask: "waiting", question: { kind: "command", title: "Run a command", what: "List", facts: [], detail: "ls" } });
   assert.deepEqual(drawn([offered("plumber", "waiting"), command, offered("dentist", "waiting")]), [
-    ["plumber", { at: 1, of: 1, under: 0 }],
+    ["plumber", { at: 1, of: 1 }],
     ["command", null],
-    ["dentist", { at: 1, of: 1, under: 0 }],
+    ["dentist", { at: 1, of: 1 }],
   ]);
 });
 

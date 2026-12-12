@@ -1,29 +1,44 @@
-import type { PanelView } from "../lib/view.ts";
-import { AgentPage, AgentTitle } from "./AgentPage.tsx";
+import { X } from "lucide-react";
+import { closePanel, type PanelView } from "../lib/view.ts";
+import { TopBar } from "../shell/TopBar.tsx";
+import { IconButton } from "../ui/Button.tsx";
+import { AgentPage } from "./AgentPage.tsx";
 import { ExchangeTitle, ExchangeView } from "./ExchangeView.tsx";
 import { Images, ImagesActions, ImagesTitle } from "./Images.tsx";
 import { Note, NoteTitle } from "./Note.tsx";
 import { Page, PageActions } from "./Page.tsx";
 
+export function Panel({ view }: { view: PanelView }) {
+  if (view.kind === "agent") return <AgentPage agentId={view.agentId} tab={view.tab} jobId={view.jobId} />;
+  return (
+    <>
+      <TopBar>
+        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" data-testid="panel-title">
+          <PanelTitle view={view} />
+        </h2>
+        {view.kind === "page" ? <PageActions view={view} /> : null}
+        {view.kind === "images" ? <ImagesActions view={view} /> : null}
+        <IconButton icon={X} label="Close" shortcut={["Esc"]} onClick={closePanel} data-testid="close-panel" />
+      </TopBar>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <PanelContent view={view} />
+      </div>
+    </>
+  );
+}
+
+type Content = Exclude<PanelView, { kind: "agent" }>;
+
 /** The title the panel's top bar shows for what it shows. */
-export function PanelTitle({ view }: { view: PanelView }) {
+function PanelTitle({ view }: { view: Content }) {
   if (view.kind === "page") return view.title;
   if (view.kind === "note") return <NoteTitle agentId={view.agentId} />;
   if (view.kind === "exchange") return <ExchangeTitle view={view} />;
-  if (view.kind === "images") return <ImagesTitle view={view} />;
-  return <AgentTitle agentId={view.agentId} />;
-}
-
-/** The buttons the panel's top bar shows before Close, for what can be done with what it shows. */
-export function PanelActions({ view }: { view: PanelView }) {
-  if (view.kind === "page") return <PageActions view={view} />;
-  if (view.kind === "images") return <ImagesActions view={view} />;
-  return null;
+  return <ImagesTitle view={view} />;
 }
 
 /** What the panel at the right shows, under its top bar. */
-export function Panel({ view }: { view: PanelView }) {
-  if (view.kind === "agent") return <AgentPage agentId={view.agentId} tab={view.tab} />;
+function PanelContent({ view }: { view: Content }) {
   if (view.kind === "note") return <Note key={view.note.kind === "memory" ? view.note.name : view.note.kind} view={view} />;
   if (view.kind === "exchange") return <ExchangeView key={view.messageId} view={view} />;
   if (view.kind === "images") return <Images view={view} />;

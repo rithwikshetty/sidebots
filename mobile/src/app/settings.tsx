@@ -87,12 +87,12 @@ function Row({
 }
 
 const styles = StyleSheet.create({
-  sheet: { flex: 1 },
+  sheet: { flex: 1, width: "100%", maxWidth: 680, alignSelf: "center" },
   page: { paddingHorizontal: 20 },
   // Done stays at the sheet's top while the page scrolls under it.
   done: { alignSelf: "flex-end", paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8 },
   doneText: { fontSize: 17, fontWeight: "600" },
   title: { fontSize: 28, fontWeight: "700", letterSpacing: 0.2 },
-  row: { flexDirection: "row", alignItems: "center", gap: 14, minHeight: 52, paddingHorizontal: 16, paddingVertical: 10 },
+  row: { flexDirection: "row", alignItems: "center", gap: 14, minHeight: 52, paddingHorizontal: 4, paddingVertical: 10 },
   label: { flex: 1, fontSize: 17, lineHeight: 22 },
 });

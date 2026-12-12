@@ -77,11 +77,12 @@ test.describe("each row as its agent stands", () => {
     expect(Math.max(...blue) - Math.min(...blue)).toBeGreaterThan(60);
   });
 
-  test("a working agent shows a playful line in italics that changes", async ({ page, server }) => {
+  test("a working agent shows a changing line in the accent colour", async ({ page, server }) => {
     const atlas = await agentNamed(server, "Atlas");
     await server.control("hold", { agent: "Atlas" });
-    const line = rowOf(page, atlas.id).locator("span.italic");
+    const line = rowOf(page, atlas.id).getByText(new RegExp(`^(${LINES.join("|")})$`));
     await expect(line).toBeVisible();
+    await expect(line).toHaveClass(/text-tint-ink/);
     const first = await line.innerText();
     expect(LINES).toContain(first);
     await expect.poll(() => line.innerText(), { timeout: 8_000 }).not.toBe(first);

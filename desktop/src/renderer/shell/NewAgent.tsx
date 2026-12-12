@@ -85,7 +85,7 @@ function NewAgentForm({ name }: { name: RefObject<HTMLInputElement | null> }) {
           maxLength={24}
           spellCheck={false}
           data-testid="agent-name"
-          className="h-11 rounded-lg bg-field px-3 text-center text-xl font-semibold text-ink outline-none transition-shadow duration-150 placeholder:font-medium placeholder:text-ink3 focus:shadow-[0_0_0_1px_var(--tint-ink),0_0_0_3.5px_color-mix(in_srgb,var(--tint-ink)_22%,transparent)]"
+          className="h-11 border-b border-line px-3 text-center text-xl font-semibold text-ink transition-colors outline-none placeholder:font-medium placeholder:text-ink3 focus:border-tint-ink"
         />
         <AvatarPicker value={avatarId} onChange={setPicked} />
         {providers.length > 1 ? (

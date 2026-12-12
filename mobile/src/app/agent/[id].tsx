@@ -1,31 +1,30 @@
-import { useEffect, useState } from "react";
-import { Keyboard, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useCallback, useEffect, useState } from "react";
+import { Keyboard, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from "react-native";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
-import { ChevronRight, Square } from "lucide-react-native";
-import { JOB_RUN, USAGE_DAYS, plainText, scheduleWords, type AgentWithLatest, type Job, type JobRun, type Message } from "@server/contract";
-import { nextWords } from "@client/jobs";
+import { AudioLines, ChevronLeft, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, Ellipsis, NotebookText, Pencil, Play, Plus, Square, Trash2 } from "lucide-react-native";
+import { JOB_RUN, USAGE_DAYS, scheduleWords, type About, type AgentWithLatest, type Job, type Message } from "@server/contract";
+import { agenda, nextWords } from "@client/jobs";
 import { WORK } from "@client/suggestions";
 import { listTime } from "@client/time";
 import { COST_NOTE, KINDS, dollars, usedBy } from "@client/usage";
 import { AvatarPicker } from "@/components/AvatarPicker";
 import { AvatarView } from "@/components/AvatarView";
 import { BarButton } from "@/components/BarButton";
-import { Choices } from "@/components/Choices";
 import { ColorPicker } from "@/components/ColorPicker";
 import { FadingText } from "@/components/FadingText";
 import { IconButton } from "@/components/IconButton";
 import { ModelButton } from "@/components/ModelButton";
-import { Rule, Section, SectionTitle } from "@/components/Section";
-import { confirmDelete, problem } from "@/lib/alerts";
+import { Section, SectionTabs, SectionTitle } from "@/components/Section";
+import { confirmDelete, confirmDeleteJob, problem } from "@/lib/alerts";
 import { useToday } from "@/lib/layout";
-import { HIDE, MOVE, POP_IN, SHOW } from "@/lib/motion";
+import { follow, HIDE, MOVE, POP_IN, SHOW } from "@/lib/motion";
 import { openChat } from "@/lib/push";
-import { answerAsk, changeAgent, loadAbout, loadUsage, saveJob, useAbout, useAgent, useChatColor, useUsage, type AgentChanges } from "@/lib/state";
+import { answerAsk, changeAgent, loadAbout, loadUsage, runJob, saveJob, useAbout, useAgent, useChatColor, useUsage, type AgentChanges } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
-const TABS = { settings: "Settings", work: "Jobs & memory" } as const;
+const TABS = { jobs: "Jobs", work: "Work", memory: "Memory", settings: "Settings" } as const;
 // How often an agent's page asks again while one of its jobs runs, so the run's end shows.
 const RUNNING_POLL_MS = 3_000;
 type Tab = keyof typeof TABS;
@@ -33,29 +32,16 @@ type Tab = keyof typeof TABS;
 export default function AgentPage() {
   const { id, tab } = useLocalSearchParams<{ id: string; tab?: string }>();
   const agent = useAgent(id);
-  return agent ? <AgentAbout agent={agent} opensOn={tab === "work" ? "work" : "settings"} /> : null;
+  const selected = tab === "jobs" || tab === "work" || tab === "memory" ? tab : "settings";
+  return agent ? <AgentAbout key={agent.id} agent={agent} tab={selected} /> : null;
 }
 
-/**
- * An agent's page, opened from its avatar at the top of its chat. It opens on
- * the agent's avatar, large, with its name and the model it answers with. Edit
- * turns the name into a field and brings up the avatars and the colours of its
- * chat to choose from, and Save keeps them. Below are two tabs. Settings
- * holds what the agent used in the last days, Mute and Hide, and Delete.
- * Jobs & memory holds what the agent works from: the work the person started
- * from its suggestions, each of which opens where it is in the chat and can
- * be stopped while it goes, its jobs, which can be made, edited, paused, run now and deleted here, the
- * instructions it follows and what it remembers. The agent writes the last
- * three itself, as it is told things in its chat. What loads after the page
- * opens fades in, and the sections below slide down to make room for it. The
- * page opens on the tab it is opened for, as the strip in a chat that says
- * what the agent is working on opens Jobs & memory.
- */
-function AgentAbout({ agent, opensOn }: { agent: AgentWithLatest; opensOn: Tab }) {
+function AgentAbout({ agent, tab }: { agent: AgentWithLatest; tab: Tab }) {
   const theme = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const [tab, setTab] = useState<Tab>(opensOn);
+  const select = (tab: Tab) => router.setParams({ tab });
+  const [failed, setFailed] = useState(false);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(agent.name);
   const [avatarId, setAvatarId] = useState(agent.avatar_id);
@@ -63,12 +49,16 @@ function AgentAbout({ agent, opensOn }: { agent: AgentWithLatest; opensOn: Tab }
   // The colour of the avatar being picked, which the chat takes when no colour of its own is picked.
   const shownAvatar = editing ? avatarId : agent.avatar_id;
   const avatarColor = useChatColor({ avatar_id: shownAvatar, color: null });
-  const tint = (editing ? color : agent.color) ?? avatarColor ?? theme.tint;
+  const tint = color ?? avatarColor ?? theme.tint;
 
-  useEffect(() => {
-    loadAbout(agent.id).catch(() => {});
-    loadUsage().catch(() => {});
+  const about = useAbout(agent.id);
+  const refresh = useCallback(() => {
+    loadAbout(agent.id).catch(() => setFailed(true));
   }, [agent.id]);
+  useEffect(() => {
+    refresh();
+    loadUsage().catch(() => {});
+  }, [agent.id, refresh]);
 
   const change = (changes: AgentChanges) => void changeAgent(agent.id, changes).catch((failure) => problem("Couldn't change that", failure));
   const edit = () => {
@@ -93,65 +83,77 @@ function AgentAbout({ agent, opensOn }: { agent: AgentWithLatest; opensOn: Tab }
   };
 
   return (
-    <View style={[styles.sheet, { backgroundColor: theme.bg }]}>
+    <View style={[styles.sheet, { backgroundColor: theme.bg, paddingTop: 10, paddingLeft: insets.left + 22, paddingRight: insets.right + 22 }]}>
       <View style={styles.bar}>
-        <BarButton label={editing ? "Cancel" : "Edit"} onPress={editing ? cancel : edit} />
-        <BarButton label={editing ? "Save" : "Done"} strong disabled={editing && !name.trim()} onPress={editing ? save : () => router.back()} />
+        {editing ? (
+          <>
+            <BarButton label="Cancel" onPress={cancel} />
+            <BarButton label="Save" strong disabled={!name.trim()} onPress={save} />
+          </>
+        ) : (
+          <>
+            <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel={`Back to ${agent.name}'s chat`} style={({ pressed }) => [styles.back, pressed && styles.pressed]}>
+              <ChevronLeft size={20} color={theme.ink} />
+              <AvatarView avatarId={agent.avatar_id} state="resting" size={32} />
+              <Text numberOfLines={1} style={[styles.barName, { color: theme.ink }]}>{agent.name}</Text>
+            </Pressable>
+            <IconButton icon={Ellipsis} label="Agent settings" size={44} onPress={() => select("settings")} />
+          </>
+        )}
       </View>
-      {/* What the page opens with shows as it is; what loads or changes after fades in. */}
+      {editing ? null : <SectionTabs options={TABS} value={tab} onChange={select} />}
       <LayoutAnimationConfig skipEntering>
-        <ScrollView contentContainerStyle={[styles.page, { paddingBottom: insets.bottom + 32 }]} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-          <View style={styles.hero}>
-            <View style={[styles.halo, { backgroundColor: tint + (theme.dark ? "38" : "16") }]}>
-              {/* A newly picked avatar pops in where the last one was. */}
-              <Animated.View key={shownAvatar} entering={POP_IN}>
-                <AvatarView avatarId={shownAvatar} state="resting" size={88} />
-              </Animated.View>
-            </View>
-            {editing ? (
-              <Animated.View key="name-field" entering={SHOW} exiting={HIDE} style={styles.identity}>
-                <TextInput
-                  value={name}
-                  onChangeText={setName}
-                  maxLength={24}
-                  returnKeyType="done"
-                  selectionColor={theme.tintInk}
-                  placeholder="Name"
-                  placeholderTextColor={theme.ink2}
-                  accessibilityLabel="Name"
-                  style={[styles.nameField, { color: theme.ink, backgroundColor: theme.field }]}
-                />
-              </Animated.View>
-            ) : (
-              <Animated.View key="name" entering={SHOW} exiting={HIDE} style={styles.identity}>
-                <Text numberOfLines={1} style={[styles.name, { color: theme.ink }]}>
-                  {agent.name}
-                </Text>
-                <ModelButton agent={agent} />
-                {agent.muted || agent.hidden ? (
-                  <FadingText style={[styles.caption, { color: theme.ink2 }]}>{[agent.muted && "Muted", agent.hidden && "Hidden"].filter(Boolean).join(" · ")}</FadingText>
-                ) : null}
-              </Animated.View>
-            )}
-          </View>
-
-          {editing ? (
-            <Animated.View key="editing" entering={SHOW} exiting={HIDE} style={styles.section}>
-              <SectionTitle>Avatar</SectionTitle>
-              <AvatarPicker value={avatarId} onChange={setAvatarId} />
-              <SectionTitle style={styles.later}>Chat colour</SectionTitle>
-              <ColorPicker value={color} avatarColor={avatarColor} onChange={setColor} />
-            </Animated.View>
-          ) : (
-            <Animated.View key="tabs" entering={SHOW} exiting={HIDE}>
-              <View style={[styles.tabs, { backgroundColor: theme.field }]}>
-                <Choices options={TABS} value={tab} onChange={setTab} plain />
+        <ScrollView key={editing ? "edit" : tab} contentContainerStyle={{ paddingBottom: insets.bottom + 32 }} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+          {tab === "settings" || editing ? (
+            <>
+              <View style={styles.hero}>
+                <Animated.View key={shownAvatar} entering={POP_IN} style={[editing && styles.halo, editing && { backgroundColor: tint + (theme.dark ? "38" : "16") }]}>
+                  <AvatarView avatarId={shownAvatar} state="resting" size={editing ? 88 : 64} />
+                </Animated.View>
+                {editing ? (
+                  <TextInput
+                    value={name}
+                    onChangeText={setName}
+                    maxLength={24}
+                    returnKeyType="done"
+                    selectionColor={theme.tintInk}
+                    placeholder="Name"
+                    placeholderTextColor={theme.ink2}
+                    accessibilityLabel="Name"
+                    style={[styles.nameField, { color: theme.ink, backgroundColor: theme.field }]}
+                  />
+                ) : (
+                  <>
+                    <Text style={[styles.name, { color: theme.ink }]}>{agent.name}</Text>
+                    <ModelButton agent={agent} />
+                    {agent.muted || agent.hidden ? (
+                      <FadingText style={[styles.caption, { color: theme.ink2 }]}>{[agent.muted && "Muted", agent.hidden && "Hidden"].filter(Boolean).join(" · ")}</FadingText>
+                    ) : null}
+                    <BarButton label="Edit" onPress={edit} />
+                  </>
+                )}
               </View>
-              {/* The tabs crossfade as one is picked. */}
-              <Animated.View key={tab} entering={SHOW} exiting={HIDE}>
-                {tab === "settings" ? <SettingsTab agent={agent} change={change} /> : <WorkTab agent={agent} />}
-              </Animated.View>
-            </Animated.View>
+              {editing ? (
+                <>
+                  <Section title="Avatar">
+                    <AvatarPicker value={avatarId} onChange={setAvatarId} />
+                  </Section>
+                  <Section title="Chat colour">
+                    <ColorPicker value={color} avatarColor={avatarColor} onChange={setColor} />
+                  </Section>
+                </>
+              ) : <SettingsTab agent={agent} change={change} />}
+            </>
+          ) : !about ? (
+            <Section note={failed ? "Couldn’t load this agent." : "Loading…"}>
+              {failed ? <BarButton label="Try again" onPress={() => { setFailed(false); refresh(); }} /> : null}
+            </Section>
+          ) : tab === "jobs" ? (
+            <JobsTab agentId={agent.id} jobs={about.jobs} />
+          ) : tab === "work" ? (
+            <WorkTab work={about.work} />
+          ) : (
+            <MemoryTab agentId={agent.id} about={about} />
           )}
         </ScrollView>
       </LayoutAnimationConfig>
@@ -167,7 +169,6 @@ function SettingsTab({ agent, change }: { agent: AgentWithLatest; change: (chang
 
       <Section>
         <Toggle title="Mute" note="Silence notifications from this agent" value={agent.muted} onChange={(muted) => change({ muted })} />
-        <Rule />
         <Toggle title="Hide" note={agent.muted ? "Keep off the list while muted" : "Remove from the list until the next reply"} value={agent.hidden} onChange={(hidden) => change({ hidden })} />
       </Section>
 
@@ -189,9 +190,8 @@ function UsedSection({ agentId }: { agentId: string }) {
   return (
     <Animated.View entering={SHOW} layout={MOVE}>
       <Section title={`Usage, last ${USAGE_DAYS} days`} note={used.length ? COST_NOTE : "It hasn't run a turn."}>
-        {used.map((each, index) => (
+        {used.map((each) => (
           <Animated.View key={each.kind} entering={SHOW} exiting={HIDE} layout={MOVE}>
-            {index > 0 ? <Rule /> : null}
             <View style={styles.row}>
               <View style={styles.rowText}>
                 <Text style={[styles.rowTitle, { color: theme.ink }]}>{KINDS[each.kind]}</Text>
@@ -206,78 +206,54 @@ function UsedSection({ agentId }: { agentId: string }) {
   );
 }
 
-function WorkTab({ agent }: { agent: AgentWithLatest }) {
+function WorkTab({ work }: { work: Message[] }) {
+  const theme = useTheme();
+  const today = useToday();
+  const stopWork = (message: Message) => void answerAsk(message, false).catch((failure) => problem("Couldn't stop it", failure));
+  return (
+    <Section title="Work" note={work.length ? undefined : "Tasks you start from suggestions appear here."}>
+      {work.map((message) => {
+        const active = message.status === "queued" || message.status === "running";
+        const Icon = active ? AudioLines : message.status === "failed" ? CircleAlert : CircleCheck;
+        return (
+          <Animated.View key={message.id} entering={SHOW} exiting={HIDE} layout={MOVE} style={styles.controls}>
+            <Pressable onPress={() => openChat(message.agent_id, message.id)} accessibilityRole="button" accessibilityHint="Opens it in the chat" style={({ pressed }) => [styles.row, styles.details, pressed && styles.pressed]}>
+              <Icon size={20} color={active ? theme.tintInk : message.status === "failed" ? theme.danger : theme.ok} />
+              <View style={styles.rowText}>
+                <Text numberOfLines={2} style={[styles.rowTitle, { color: theme.ink }]}>{message.question?.what}</Text>
+                <FadingText style={[styles.rowNote, { color: theme.ink2 }]}>{`${WORK[message.status]} · ${listTime(message.created_at, today)}`}</FadingText>
+              </View>
+              {active ? null : <ChevronRight size={18} color={theme.ink2} />}
+            </Pressable>
+            {active ? (
+              <IconButton icon={Square} label={`Stop ${message.question?.what ?? "work"}`} size={44} iconSize={16} color={theme.danger} onPress={() => stopWork(message)} />
+            ) : null}
+          </Animated.View>
+        );
+      })}
+    </Section>
+  );
+}
+
+function MemoryTab({ agentId, about }: { agentId: string; about: About }) {
   const theme = useTheme();
   const router = useRouter();
-  const about = useAbout(agent.id);
-  const today = useToday();
-  const stopWork = (work: Message) => void answerAsk(work, false).catch((failure) => problem("Couldn't stop it", failure));
-  const openJob = (job?: Job) => router.push({ pathname: "/job", params: job ? { agent: agent.id, job: job.id } : { agent: agent.id } });
-  // While a job runs, the page asks again every few seconds, so the run's end shows.
-  const running = about?.jobs.some((job) => job.last_run_status === "running") ?? false;
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => void loadAbout(agent.id).catch(() => {}), RUNNING_POLL_MS);
-    return () => clearInterval(timer);
-  }, [agent.id, running]);
   return (
     <>
-      <Section title="Work" note={about?.work.length ? undefined : "Tasks you start from suggestions appear here."}>
-        {about?.work.map((work, index) => {
-          const active = work.status === "queued" || work.status === "running";
-          return (
-            <Animated.View key={work.id} entering={SHOW} exiting={HIDE} layout={MOVE}>
-              {index > 0 ? <Rule /> : null}
-              <View style={styles.controls}>
-                <Pressable onPress={() => openChat(agent.id, work.id)} accessibilityRole="button" accessibilityHint="Opens it in the chat" style={({ pressed }) => [styles.row, styles.details, pressed && { backgroundColor: theme.line }]}>
-                  <View style={styles.rowText}>
-                    <Text numberOfLines={2} style={[styles.rowTitle, { color: theme.ink }]}>
-                      {work.question?.what}
-                    </Text>
-                    <FadingText style={[styles.rowNote, { color: theme.ink2 }]}>{`${WORK[work.status]} · ${listTime(work.created_at, today)}`}</FadingText>
-                  </View>
-                  {active ? null : <ChevronRight size={18} color={theme.ink2} />}
-                </Pressable>
-                {active ? (
-                  <IconButton icon={Square} label={`Stop ${work.question?.what ?? "work"}`} size={44} iconSize={16} color={theme.danger} onPress={() => stopWork(work)} />
-                ) : null}
-              </View>
-            </Animated.View>
-          );
-        })}
-      </Section>
-
-      <Section
-        title="Jobs"
-        action={
-          <Pressable onPress={() => openJob()} accessibilityRole="button" hitSlop={10} style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}>
-            <Text style={[styles.action, { color: theme.tintInk }]}>New job</Text>
-          </Pressable>
-        }
-        note={about?.jobs.length ? undefined : "Schedule a reminder or a regular check."}
-      >
-        {about?.jobs.map((job, index) => (
-          <Animated.View key={job.id} entering={SHOW} exiting={HIDE} layout={MOVE}>
-            {index > 0 ? <Rule /> : null}
-            <JobRow job={job} onPress={() => openJob(job)} />
-          </Animated.View>
-        ))}
-      </Section>
-
       <Section title="Instructions">
-        <Pressable onPress={() => router.push({ pathname: "/note", params: { agent: agent.id } })} style={styles.row}>
-          <FadingText numberOfLines={4} style={[styles.rowText, styles.rowNote, { color: theme.ink2 }]}>
-            {about?.instructions.trim() || "Nothing yet."}
+        <Pressable onPress={() => router.push({ pathname: "/note", params: { agent: agentId } })} accessibilityRole="button" style={styles.row}>
+          <FadingText numberOfLines={4} style={[styles.rowText, styles.rowTitle, { color: theme.ink }]}>
+            {about.instructions.trim() || "Nothing yet."}
           </FadingText>
           <ChevronRight size={18} color={theme.ink2} />
         </Pressable>
       </Section>
 
-      <Section title="Memory" note={about?.memories.length ? undefined : "What this agent learns as you chat appears here."}>
-        {about?.memories.map((memory, index) => (
+      <Section title="Memory" note={about.memories.length ? undefined : "What this agent learns as you chat appears here."}>
+        {about.memories.map((memory) => (
           <Animated.View key={memory.name} entering={SHOW} exiting={HIDE} layout={MOVE}>
-            {index > 0 ? <Rule /> : null}
-            <Pressable onPress={() => router.push({ pathname: "/note", params: { agent: agent.id, memory: memory.name } })} style={styles.row}>
+            <Pressable onPress={() => router.push({ pathname: "/note", params: { agent: agentId, memory: memory.name } })} accessibilityRole="button" style={styles.row}>
+              <NotebookText size={18} color={theme.ink2} />
               <Text numberOfLines={2} style={[styles.rowText, styles.rowTitle, { color: theme.ink }]}>
                 {memory.description || memory.name}
               </Text>
@@ -287,43 +263,6 @@ function WorkTab({ agent }: { agent: AgentWithLatest }) {
         ))}
       </Section>
     </>
-  );
-}
-
-// The colour each way a job's last run went is labelled in.
-const RUN_TONE: Record<Exclude<JobRun, "never">, "tintInk" | "ok" | "danger"> = { running: "tintInk", succeeded: "ok", failed: "danger" };
-
-/**
- * One of the agent's jobs: its title, the start of what it does, its
- * schedule, when it next runs and how its last run went. Its switch pauses it
- * and runs it again, and a tap opens it to edit, run now or delete.
- */
-function JobRow({ job, onPress }: { job: Job; onPress: () => void }) {
-  const theme = useTheme();
-  const { enabled } = job;
-  const toggle = (next: boolean) => void saveJob(job.agent_id, { enabled: next }, job.id).catch((failure) => problem(next ? "Couldn't turn it on" : "Couldn't pause it", failure));
-  const status = job.last_run_status;
-  return (
-    <View style={[styles.controls, styles.jobRow]}>
-      <Pressable onPress={onPress} accessibilityRole="button" accessibilityHint="Opens it to edit, run now or delete" style={({ pressed }) => [styles.details, styles.jobDetails, !enabled && styles.paused, pressed && { backgroundColor: theme.line }]}>
-        <Text numberOfLines={1} style={[styles.rowTitle, styles.jobTitle, { color: theme.ink }]}>
-          {job.title}
-        </Text>
-        <Text numberOfLines={2} style={[styles.rowNote, { color: theme.ink2 }]}>
-          {plainText(job.what)}
-        </Text>
-        <View style={styles.jobWhen}>
-          <Text style={[styles.jobWhenText, { color: theme.ink2 }]}>{`${scheduleWords(job.schedule)} · ${nextWords(job)}`}</Text>
-          {status !== "never" ? <Text style={[styles.badge, { color: theme[RUN_TONE[status]], backgroundColor: `${theme[RUN_TONE[status]]}22` }]}>{JOB_RUN[status]}</Text> : null}
-        </View>
-        {status === "failed" && job.last_run_error ? (
-          <Text numberOfLines={2} style={[styles.jobWhenText, { color: theme.danger }]}>
-            {job.last_run_error}
-          </Text>
-        ) : null}
-      </Pressable>
-      <Switch style={styles.jobSwitch} value={enabled} onValueChange={toggle} trackColor={{ true: theme.tint }} accessibilityLabel={`Enable ${job.title}`} />
-    </View>
   );
 }
 
@@ -340,37 +279,172 @@ function Toggle({ title, note, value, onChange }: { title: string; note: string;
   );
 }
 
-const HALO = 116;
+function JobsTab({ agentId, jobs }: { agentId: string; jobs: Job[] }) {
+  const theme = useTheme();
+  const router = useRouter();
+  const today = useToday();
+  const [open, setOpen] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const running = jobs.some((job) => job.last_run_status === "running");
+  useFocusEffect(useCallback(() => {
+    if (running) return follow(RUNNING_POLL_MS, () => void loadAbout(agentId).catch(() => {}));
+  }, [agentId, running]));
+
+  const act = async (job: Job, action: "run" | "toggle") => {
+    setBusy(true);
+    try {
+      if (action === "run") await runJob(agentId, job.id);
+      else await saveJob(agentId, { enabled: !job.enabled }, job.id);
+    } catch (failure) {
+      problem(action === "run" ? "Couldn't run it" : job.enabled ? "Couldn't pause it" : "Couldn't resume it", failure);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <View style={styles.heading}>
+        <SectionTitle style={styles.schedule}>Schedule</SectionTitle>
+        <Pressable onPress={() => router.push({ pathname: "/job", params: { agent: agentId } })} accessibilityRole="button" style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
+          <Plus size={18} color={theme.tintInk} />
+          <Text style={[styles.link, { color: theme.tintInk }]}>New job</Text>
+        </Pressable>
+      </View>
+      {!jobs.length ? <Text style={[styles.empty, { color: theme.ink2 }]}>Schedule a reminder or a regular check.</Text> : null}
+      {agenda(jobs, today).map((group) => (
+        <Animated.View key={group.title} layout={MOVE} entering={SHOW} exiting={HIDE}>
+          <SectionTitle style={[styles.group, { color: theme.ink2 }]}>{group.title}</SectionTitle>
+          {group.jobs.map((job, index) => (
+            <Animated.View key={job.id} layout={MOVE}>
+              <JobRow
+                job={job}
+                timed={group.timed}
+                first={index === 0}
+                last={index === group.jobs.length - 1}
+                expanded={open === job.id}
+                onPress={() => setOpen(open === job.id ? null : job.id)}
+                disabled={busy}
+                onRun={() => void act(job, "run")}
+                onToggle={() => void act(job, "toggle")}
+                onDelete={() => confirmDeleteJob(job, () => setOpen(null))}
+              />
+            </Animated.View>
+          ))}
+        </Animated.View>
+      ))}
+    </>
+  );
+}
+
+function JobRow({ job, timed, first, last, expanded, onPress, disabled, onRun, onToggle, onDelete }: {
+  job: Job;
+  timed: boolean;
+  first: boolean;
+  last: boolean;
+  expanded: boolean;
+  onPress: () => void;
+  disabled: boolean;
+  onRun: () => void;
+  onToggle: () => void;
+  onDelete: () => void;
+}) {
+  const theme = useTheme();
+  const router = useRouter();
+  const { fontScale, width } = useWindowDimensions();
+  const status = job.last_run_status;
+  const running = status === "running";
+  const failed = status === "failed";
+  const schedule = scheduleWords(job.schedule);
+  const cadence = job.schedule.type === "once" ? "Once" : schedule.split(" at ")[0];
+  const note = failed && job.enabled ? job.last_run_error || JOB_RUN.failed : timed ? cadence : schedule;
+  const time = timed && job.next_at !== null ? new Date(job.next_at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : null;
+  const stacked = fontScale > 1.35 || width / fontScale < 365;
+  const timeWidth = stacked ? 0 : Math.ceil(46 * fontScale);
+  const Icon = running ? AudioLines : !job.enabled ? CirclePause : failed ? CircleAlert : status === "succeeded" ? CircleCheck : CircleDashed;
+  const Chevron = expanded ? ChevronUp : ChevronRight;
+  const tone = running ? theme.tintInk : failed ? theme.danger : status === "succeeded" ? theme.ok : theme.ink2;
+  return (
+    <>
+      <Pressable onPress={onPress} accessibilityRole="button" accessibilityState={{ expanded }} style={({ pressed }) => [styles.job, pressed && styles.pressed]}>
+        {time ? (
+          <>
+            {stacked ? null : <Text style={[styles.time, { width: timeWidth, color: theme.ink2 }]}>{time}</Text>}
+            <View style={styles.track}>
+              <View style={[styles.line, !first && { backgroundColor: theme.line }]} />
+              <View style={[styles.ring, running && { backgroundColor: theme.tint + "22" }]}>
+                <View style={[styles.dot, { backgroundColor: running ? theme.tintInk : theme.faint }]} />
+              </View>
+              <View style={[styles.line, !last && { backgroundColor: theme.line }]} />
+            </View>
+          </>
+        ) : <Icon size={20} color={job.enabled || running ? tone : theme.ink2} />}
+        <View style={[styles.rowText, styles.jobText]}>
+          {time && stacked ? <Text style={[styles.time, { color: theme.ink2 }]}>{time}</Text> : null}
+          <Text numberOfLines={expanded ? undefined : 2} style={[styles.rowTitle, styles.jobTitle, { color: theme.ink }]}>{job.title}</Text>
+          <Text numberOfLines={expanded ? undefined : 2} style={[styles.rowNote, { color: failed && job.enabled ? theme.danger : theme.ink2 }]}>{note}</Text>
+          {running && stacked ? <Text style={[styles.rowNote, { color: theme.tintInk }]}>{JOB_RUN.running}</Text> : null}
+        </View>
+        {running && !stacked ? <Text style={[styles.rowNote, { color: theme.tintInk }]}>{JOB_RUN.running}</Text> : <Chevron size={16} color={theme.ink2} />}
+      </Pressable>
+      {expanded ? (
+        <Animated.View entering={SHOW} style={[styles.jobInfo, time && { marginLeft: timeWidth + (stacked ? 0 : 12) + 8, borderLeftWidth: 1, borderLeftColor: last ? "transparent" : theme.line }]}>
+          <Text style={[styles.instructions, { color: theme.ink }]}>{job.what}</Text>
+          <Text style={[styles.rowNote, { color: theme.ink2 }]}>{schedule} · {nextWords(job)}</Text>
+          {!running ? (
+            <Text style={[styles.rowNote, { color: tone }]}>{JOB_RUN[status]}{failed && !job.enabled && job.last_run_error ? ` · ${job.last_run_error}` : ""}</Text>
+          ) : null}
+          <View style={styles.actions}>
+            <Pressable disabled={disabled} accessibilityRole="button" onPress={() => router.push({ pathname: "/job", params: { agent: job.agent_id, job: job.id } })} style={({ pressed }) => [styles.action, (pressed || disabled) && styles.pressed]}>
+              <Pencil size={14} color={theme.tintInk} />
+              <Text style={[styles.link, { color: theme.tintInk }]}>Edit</Text>
+            </Pressable>
+            <Pressable disabled={disabled || running} accessibilityRole="button" onPress={onRun} style={({ pressed }) => [styles.action, (pressed || disabled || running) && styles.pressed]}>
+              <Play size={14} color={theme.ink} />
+              <Text style={[styles.link, { color: theme.ink }]}>Run now</Text>
+            </Pressable>
+            <Pressable disabled={disabled} accessibilityRole="button" onPress={onToggle} style={({ pressed }) => [styles.action, (pressed || disabled) && styles.pressed]}>
+              <Text style={[styles.link, { color: theme.ink }]}>{job.enabled ? "Pause" : "Resume"}</Text>
+            </Pressable>
+            <IconButton icon={Trash2} size={44} hitSlop={0} iconSize={16} color={theme.danger} label={`Delete ${job.title}`} disabled={disabled} onPress={onDelete} />
+          </View>
+        </Animated.View>
+      ) : null}
+    </>
+  );
+}
 
 const styles = StyleSheet.create({
-  sheet: { flex: 1 },
-  // Edit and Done stay at the sheet's top while the page scrolls under them.
-  bar: { flexDirection: "row", justifyContent: "space-between", paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8 },
-  page: { paddingHorizontal: 20 },
-  hero: { alignItems: "center", gap: 14, marginTop: 4 },
-  halo: { width: HALO, height: HALO, borderRadius: HALO / 2, alignItems: "center", justifyContent: "center" },
-  identity: { alignItems: "center", gap: 8, alignSelf: "stretch", minHeight: 58 },
-  name: { fontSize: 28, fontWeight: "700", letterSpacing: 0.2 },
+  sheet: { flex: 1, width: "100%", alignSelf: "center", maxWidth: 680 },
+  bar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 54, paddingTop: 4 },
+  back: { flexDirection: "row", gap: 8, alignItems: "center", minHeight: 44, flexShrink: 1 },
+  barName: { flexShrink: 1, fontSize: 17, fontWeight: "600", letterSpacing: -0.35 },
+  hero: { alignItems: "center", gap: 12, marginTop: 20, paddingBottom: 6 },
+  halo: { width: 116, height: 116, borderRadius: 58, alignItems: "center", justifyContent: "center" },
+  name: { fontSize: 22, fontWeight: "600", letterSpacing: -0.45, textAlign: "center" },
   caption: { fontSize: 15 },
   nameField: { alignSelf: "stretch", minHeight: 50, paddingVertical: 10, borderRadius: 14, borderCurve: "continuous", paddingHorizontal: 16, fontSize: 22, fontWeight: "600", textAlign: "center" },
-  tabs: { marginTop: 24, borderRadius: 16, borderCurve: "continuous" },
-  // The avatars and colours to choose from, set out as a section is.
-  section: { marginTop: 24, gap: 8 },
-  // A second title in one section, set apart from what is above it.
-  later: { marginTop: 16 },
-  row: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 12, minHeight: 50 },
-  rowText: { flex: 1, gap: 2 },
+  row: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 14, minHeight: 50 },
+  rowText: { flex: 1, gap: 3 },
   rowTitle: { fontSize: 16, lineHeight: 21 },
   rowNote: { fontSize: 14, lineHeight: 19 },
-  action: { fontSize: 15, fontWeight: "600" },
-  controls: { flexDirection: "row", alignItems: "center", paddingRight: 12 },
+  controls: { flexDirection: "row", alignItems: "center" },
   details: { flex: 1 },
-  jobRow: { alignItems: "flex-start" },
-  jobDetails: { gap: 4, paddingHorizontal: 16, paddingVertical: 14 },
-  jobSwitch: { marginTop: 12 },
-  jobTitle: { fontWeight: "600" },
-  paused: { opacity: 0.6 },
-  jobWhen: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 4 },
-  jobWhenText: { fontSize: 13, lineHeight: 18 },
-  badge: { fontSize: 12, fontWeight: "600", lineHeight: 18, paddingHorizontal: 7, borderRadius: 9, overflow: "hidden" },
+  heading: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", columnGap: 8, marginTop: 10, marginBottom: 4 },
+  schedule: { fontSize: 28, fontWeight: "700", letterSpacing: -0.8, paddingHorizontal: 0 },
+  empty: { fontSize: 16, marginTop: 12 },
+  group: { fontSize: 15, fontWeight: "600", paddingHorizontal: 0, marginTop: 11, marginBottom: 2 },
+  job: { flexDirection: "row", alignItems: "center", minHeight: 60, gap: 12 },
+  jobText: { paddingVertical: 8 },
+  jobTitle: { fontWeight: "600", letterSpacing: -0.15 },
+  time: { fontSize: 15, fontWeight: "500", fontVariant: ["tabular-nums"] },
+  track: { alignSelf: "stretch", alignItems: "center", width: 16 },
+  line: { width: 1, flex: 1 },
+  ring: { width: 16, height: 16, borderRadius: 8, alignItems: "center", justifyContent: "center" },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  jobInfo: { gap: 6, paddingTop: 6, paddingLeft: 18, paddingBottom: 12 },
+  instructions: { fontSize: 15, lineHeight: 21 },
+  actions: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: 8 },
+  action: { flexDirection: "row", alignItems: "center", justifyContent: "center", minHeight: 44, minWidth: 44, maxWidth: "100%", gap: 5 },
+  link: { fontSize: 15, fontWeight: "500", flexShrink: 1 },
+  pressed: { opacity: 0.55 },
 });

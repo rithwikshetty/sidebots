@@ -1,31 +1,24 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
-import { Ellipsis, Pencil, Play, Plus, Trash2 } from "lucide-react";
-import { JOB_RUN, WEEK, WEEKDAYS, plainText, scheduleWords, type Job, type JobRun, type Schedule } from "@server/contract.ts";
-import { jobChanges, jobDraft, nextWords, toggleDay, type JobDraft } from "@client/jobs.ts";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { AudioLines, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, Clock3, Pencil, Play, Plus, Repeat2, Trash2 } from "lucide-react";
+import { JOB_RUN, WEEK, WEEKDAYS, plainText, scheduleWords, type Job, type Schedule } from "@server/contract.ts";
+import { agenda, jobChanges, jobDraft, nextWords, toggleDay, type JobDraft } from "@client/jobs.ts";
 import { confirmDeleteJob, problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
 import { loadAbout, runJob, saveJob } from "../lib/store.ts";
+import { useToday } from "../lib/window.ts";
 import { Button, IconButton } from "../ui/Button.tsx";
-import { Dialog, DialogClose, DialogFooter, DialogHeader } from "../ui/Dialog.tsx";
-import { Input, Textarea } from "../ui/Input.tsx";
-import { Menu } from "../ui/Menu.tsx";
-import { Segmented } from "../ui/Segmented.tsx";
+import { Input } from "../ui/Input.tsx";
 import { Switch } from "../ui/Switch.tsx";
-import { Row, Section } from "./Section.tsx";
+import { Choices, EditorBar, Section, SectionTitle } from "./Section.tsx";
 
 // How often an agent's page asks again while one of its jobs runs, so the run's end shows.
 const RUNNING_POLL_MS = 3_000;
 
-/**
- * An agent's jobs, each with its title, the start of what it does, its
- * schedule, when it next runs and how its last run went. Its switch pauses
- * it and runs it again, and its menu edits it, runs it now or deletes it.
- * New job makes one. While a job runs, the page asks again every few
- * seconds, so the run's end shows.
- */
-export function JobsSection({ agentId, jobs, note, children }: { agentId: string; jobs: Job[] | undefined; note?: string; children?: ReactNode }) {
-  const [editing, setEditing] = useState<Job | "new" | null>(null);
-  const name = useRef<HTMLInputElement>(null);
+type JobsProps = { agentId: string; jobs: Job[] | undefined; note?: string; children?: ReactNode; onEdit: (job: Job | "new") => void };
+
+export function JobsSection({ agentId, jobs, note, children, onEdit }: JobsProps) {
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const today = useToday();
   const running = jobs?.some((job) => job.last_run_status === "running") ?? false;
   useEffect(() => {
     if (!running) return;
@@ -33,85 +26,131 @@ export function JobsSection({ agentId, jobs, note, children }: { agentId: string
     return () => clearInterval(timer);
   }, [agentId, running]);
   return (
-    <>
-      <Section
-        title="Jobs"
-        action={
-          <Button size="sm" variant="ghost" onClick={() => setEditing("new")} data-testid="new-job">
-            <Plus aria-hidden className="size-3.5" strokeWidth={2.25} />
-            New job
-          </Button>
-        }
-        note={note ?? (jobs && !jobs.length ? "None. Make one here, or ask the agent to remind you of something or keep an eye on something." : undefined)}
-        testId="agent-jobs"
-      >
-        {children}
-        {jobs?.map((job) => <JobRow key={job.id} job={job} onEdit={() => setEditing(job)} />)}
-      </Section>
-      <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)} initialFocus={name} testId="job-editor">
-        {editing !== null ? <JobEditor key={editing === "new" ? "new" : editing.id} agentId={agentId} job={editing === "new" ? null : editing} name={name} onDone={() => setEditing(null)} /> : null}
-      </Dialog>
-    </>
+    <Section
+      title="Schedule"
+      action={
+        <Button size="sm" variant="ghost" className="-mr-2 gap-1 px-2 text-tint-ink" onClick={() => onEdit("new")} data-testid="new-job">
+          <Plus aria-hidden className="size-4" />
+          New job
+        </Button>
+      }
+      note={note ?? (jobs && !jobs.length ? "None. Make one here, or ask the agent to remind you of something or keep an eye on something." : undefined)}
+      testId="agent-jobs"
+    >
+      {children}
+      {agenda(jobs ?? [], today).map((group) => (
+        <section key={group.title} aria-label={group.title} className="pt-3.5">
+          <SectionTitle>{group.title}</SectionTitle>
+          {group.jobs.map((job, index) => (
+            <JobRow
+              key={job.id}
+              job={job}
+              timed={group.timed}
+              before={index > 0 && group.jobs[index - 1].id !== expanded}
+              after={index < group.jobs.length - 1 && job.id !== expanded}
+              expanded={job.id === expanded}
+              onToggle={() => setExpanded(job.id === expanded ? null : job.id)}
+              onEdit={() => onEdit(job)}
+            />
+          ))}
+        </section>
+      ))}
+    </Section>
   );
 }
 
-const RUN_TONE: Record<Exclude<JobRun, "never">, string> = {
-  running: "bg-tint/12 text-tint-ink",
-  succeeded: "bg-ok/14 text-ok",
-  failed: "bg-danger/12 text-danger",
-};
+type RowProps = { job: Job; timed: boolean; before: boolean; after: boolean; expanded: boolean; onToggle: () => void; onEdit: () => void };
 
-/** How a job's last run went, as a small coloured label. */
-function RunBadge({ status }: { status: Exclude<JobRun, "never"> }) {
-  return <span className={cn("rounded-full px-1.5 text-2xs leading-[18px] font-medium", RUN_TONE[status])}>{JOB_RUN[status]}</span>;
-}
-
-function JobRow({ job, onEdit }: { job: Job; onEdit: () => void }) {
+function JobRow({ job, timed, before, after, expanded, onToggle, onEdit }: RowProps) {
+  const row = useRef<HTMLDivElement>(null);
+  const summary = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
+  const status = job.last_run_status;
+  const running = status === "running";
+  const failed = status === "failed";
+  const Icon = !job.enabled ? CirclePause : { failed: CircleAlert, running: AudioLines, succeeded: CircleCheck, never: CircleDashed }[status];
+  const Chevron = expanded ? ChevronUp : ChevronRight;
+  const schedule = scheduleWords(job.schedule);
+  const cadence = job.schedule.type === "once" ? "Once" : schedule.split(" at ")[0];
+  const error = failed ? job.last_run_error || JOB_RUN.failed : null;
+  useLayoutEffect(() => {
+    if (!expanded) return;
+    if (document.activeElement === document.body) summary.current?.focus({ preventScroll: true });
+    row.current?.scrollIntoView({ block: "nearest" });
+  }, [expanded]);
+
   const act = async (action: () => Promise<unknown>, failed: string) => {
     setBusy(true);
     await action().catch((failure) => problem(failed, failure));
     setBusy(false);
   };
   return (
-    <Row className="items-start" data-testid="job">
-      <div className={cn("flex min-w-0 flex-1 flex-col gap-0.5 transition-opacity duration-150", !job.enabled && "opacity-60")}>
-        <span className="truncate text-sm font-medium text-ink" data-testid="job-title">
-          {job.title}
-        </span>
-        <span className="line-clamp-2 text-xs text-ink2">{plainText(job.what)}</span>
-        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink2" data-testid="job-when">
-          <span>
-            {scheduleWords(job.schedule)} · {nextWords(job)}
+    <div ref={row} data-testid="job">
+      <button ref={summary} type="button" aria-expanded={expanded} onClick={onToggle} className="group flex w-full items-center gap-3 text-left">
+        {timed && job.next_at !== null ? (
+          <>
+            <time className="w-10 shrink-0 font-medium text-ink2 tabular-nums" dateTime={new Date(job.next_at).toISOString()}>
+              {clock(new Date(job.next_at))}
+            </time>
+            <span aria-hidden className="relative grid w-3 shrink-0 place-items-center self-stretch">
+              {before ? <span className="absolute top-0 bottom-[calc(50%+8px)] w-px bg-line-strong" /> : null}
+              <span className={cn("size-[7px] rounded-full", running ? "bg-tint-ink ring-4 ring-tint/15" : "bg-ink3")} />
+              {after ? <span className="absolute top-[calc(50%+8px)] bottom-0 w-px bg-line-strong" /> : null}
+            </span>
+          </>
+        ) : (
+          <Icon aria-hidden className={cn("size-[17px] shrink-0 text-ink2", job.enabled && failed && "text-danger", running && "text-tint-ink", job.enabled && status === "succeeded" && "text-ok")} />
+        )}
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5 py-3 wrap-anywhere">
+          <span className={cn("text-base font-medium tracking-[-0.15px] group-hover:text-tint-ink", !expanded && "line-clamp-2")} data-testid="job-title">
+            {job.title}
           </span>
-          {job.last_run_status !== "never" ? <RunBadge status={job.last_run_status} /> : null}
+          <span className={cn("text-xs text-ink2", error && job.enabled && "text-danger", !expanded && "line-clamp-2")}>
+            {error && job.enabled ? error : timed ? cadence : schedule}
+          </span>
         </span>
-        {job.last_run_status === "failed" && job.last_run_error ? <span className="line-clamp-2 text-xs text-danger">{job.last_run_error}</span> : null}
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5 pt-px">
-        <Switch checked={job.enabled} label={`Run ${job.title}`} onChange={(enabled) => void saveJob(job.agent_id, { enabled }, job.id).catch((failure) => problem(enabled ? "Couldn't turn it on" : "Couldn't pause it", failure))} />
-        <Menu
-          align="end"
-          trigger={<IconButton icon={Ellipsis} size="sm" label={`Actions for ${job.title}`} disabled={busy} className="-mr-1" />}
-          entries={[
-            { label: "Edit", icon: Pencil, onSelect: onEdit },
-            { label: "Run now", icon: Play, onSelect: () => void act(() => runJob(job.agent_id, job.id), "Couldn't run it") },
-            "separator",
-            { label: "Delete", icon: Trash2, danger: true, onSelect: () => void confirmDeleteJob(job) },
-          ]}
-        />
-      </div>
-    </Row>
+        {running ? <span className="text-xs font-medium text-tint-ink">{JOB_RUN.running}</span> : <Chevron aria-hidden className="size-4 shrink-0 text-ink2" />}
+      </button>
+      {expanded ? (
+        <div className="flex flex-col gap-1 pt-1.5 pb-4 leading-5 wrap-anywhere text-ink2">
+          <p data-selectable className="text-ink">{plainText(job.what)}</p>
+          <p data-testid="job-when" className="text-xs">
+            {schedule} · {nextWords(job)}
+          </p>
+          {running ? null : <p className={cn("text-xs", failed && "text-danger", status === "succeeded" && "text-ok")}>{JOB_RUN[status]}</p>}
+          {error && !job.enabled ? <p className="text-xs text-danger">{error}</p> : null}
+          <div className="-ml-1 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1">
+            <Button size="sm" variant="ghost" className="px-1 text-tint-ink" onClick={onEdit} disabled={busy}>
+              <Pencil aria-hidden className="size-3.5" /> Edit
+            </Button>
+            <Button size="sm" variant="ghost" className="px-1" disabled={running || busy} onClick={() => void act(() => runJob(job.agent_id, job.id), "Couldn't run it")}>
+              <Play aria-hidden className="size-3.5" /> Run now
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="px-1"
+              disabled={busy}
+              onClick={() => void act(() => saveJob(job.agent_id, { enabled: !job.enabled }, job.id), job.enabled ? "Couldn't pause it" : "Couldn't turn it on")}
+            >
+              {job.enabled ? "Pause" : "Resume"}
+            </Button>
+            <IconButton icon={Trash2} size="sm" className="text-danger hover:text-danger" label="Delete" disabled={busy} onClick={() => void confirmDeleteJob(job)} />
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
 const KINDS: Record<Schedule["type"], string> = { daily: "At a time", once: "Once", every: "Every interval" };
 
 const two = (value: number) => String(value).padStart(2, "0");
+const clock = (at: Date) => `${two(at.getHours())}:${two(at.getMinutes())}`;
 /** A time as a date and time field holds it, by this computer's clock. */
 const localValue = (time: number) => {
   const at = new Date(time);
-  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}`;
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${clock(at)}`;
 };
 
 /**
@@ -119,7 +158,7 @@ const localValue = (time: number) => {
  * whether it runs. Saving a job sends what changed of it, and a schedule it
  * still had the same is left as it was, so its next run stays.
  */
-function JobEditor({ agentId, job, name, onDone }: { agentId: string; job: Job | null; name: RefObject<HTMLInputElement | null>; onDone: () => void }) {
+export function JobEditor({ agentId, job, onDone }: { agentId: string; job: Job | null; onDone: () => void }) {
   const [draft, setDraft] = useState(() => jobDraft(job));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -127,6 +166,7 @@ function JobEditor({ agentId, job, name, onDone }: { agentId: string; job: Job |
 
   async function save(event: FormEvent) {
     event.preventDefault();
+    if (saving) return;
     setSaving(true);
     try {
       await saveJob(agentId, jobChanges(draft, job), job?.id);
@@ -137,80 +177,108 @@ function JobEditor({ agentId, job, name, onDone }: { agentId: string; job: Job |
     }
   }
 
+  const field = "w-full border-b border-line bg-transparent pt-1.5 pb-3 outline-none placeholder:text-ink3 focus:border-tint-ink";
   const label = "text-xs font-semibold text-ink2";
   return (
-    <form onSubmit={save} className="flex min-h-0 flex-col">
-      <DialogHeader title={job ? "Edit job" : "New job"} />
-      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 pt-1 pb-3">
-        <p className="text-xs text-pretty text-ink2">The agent runs it by itself, in a session of its own, and what it finds comes to its chat.</p>
-        <label className="flex flex-col gap-1.5">
-          <span className={label}>Name</span>
-          <Input ref={name} value={draft.title} onChange={(event) => change({ title: event.target.value })} placeholder="e.g. Morning brief" data-testid="job-title-field" />
-        </label>
-        <label className="flex flex-col gap-1.5">
-          <span className={label}>Instructions</span>
-          <Textarea value={draft.what} onChange={(event) => change({ what: event.target.value })} placeholder="What should the agent do each time this runs?" rows={5} data-testid="job-what-field" />
-        </label>
-        <div className="flex flex-col gap-2">
-          <span className={label}>Schedule</span>
-          <Segmented label="Schedule" options={KINDS} value={draft.kind} onChange={(kind) => change({ kind })} />
-          {draft.kind === "daily" ? (
-            <div className="flex flex-wrap items-center gap-2 text-sm text-ink2">
-              <span>Run at</span>
-              <Input type="time" value={draft.time} onChange={(event) => change({ time: event.target.value })} aria-label="Time of day" className="w-28" data-testid="job-time-field" />
-              <span>on</span>
-              <div role="group" aria-label="Days to run" className="flex gap-1">
-                {WEEK.map((day) => {
-                  const on = draft.weekdays.includes(day);
-                  return (
-                    <button
-                      key={day}
-                      type="button"
-                      aria-pressed={on}
-                      onClick={() => change({ weekdays: toggleDay(draft, day) })}
-                      className={cn(
-                        "h-7 w-9 rounded-sm text-xs font-medium transition-colors duration-150",
-                        on ? "bg-tint text-on-tint" : "bg-field text-ink2 hover:text-ink",
-                      )}
-                    >
-                      {WEEKDAYS[day]}
-                    </button>
-                  );
-                })}
+    <form
+      onSubmit={save}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.preventDefault();
+        if (!saving) onDone();
+      }}
+      className="flex min-h-0 flex-1 flex-col"
+      data-testid="job-editor"
+    >
+      <EditorBar title={job ? "Edit job" : "New job"} onClose={onDone} disabled={saving} />
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex w-full max-w-[560px] flex-col gap-5 px-[22px] pt-4 pb-3">
+          <label className="flex flex-col gap-1.5">
+            <span className={label}>Name</span>
+            <input
+              autoFocus
+              className={cn(field, "text-xl font-semibold")}
+              value={draft.title}
+              onChange={(event) => change({ title: event.target.value })}
+              placeholder="e.g. Morning brief"
+              data-testid="job-title-field"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className={label}>Instructions</span>
+            <textarea
+              className={cn(field, "min-h-20 resize-y text-message")}
+              value={draft.what}
+              onChange={(event) => change({ what: event.target.value })}
+              placeholder="What should the agent do each time this runs?"
+              rows={3}
+              data-testid="job-what-field"
+            />
+          </label>
+          <div className="flex flex-col gap-1.5">
+            <SectionTitle>Schedule</SectionTitle>
+            <Choices label="Schedule" options={KINDS} value={draft.kind} onChange={(kind) => change({ kind })} />
+            <div className="flex flex-wrap items-center gap-2 py-2 text-base">
+              {draft.kind === "every" ? (
+                <>
+                  <Repeat2 aria-hidden className="size-4 text-ink2" />
+                  <span className="mr-auto">Run every</span>
+                  <Input type="number" min={1} step={1} value={draft.minutes} onChange={(event) => change({ minutes: event.target.value })} aria-label="Minutes" className="w-20" data-testid="job-minutes-field" />
+                  <span>{draft.minutes === "1" ? "minute" : "minutes"}</span>
+                </>
+              ) : (
+                <>
+                  <Clock3 aria-hidden className="size-4 text-ink2" />
+                  <span className="mr-auto">{draft.kind === "daily" ? "Run at" : "Run on"}</span>
+                  {draft.kind === "daily" ? (
+                    <Input type="time" value={draft.time} onChange={(event) => change({ time: event.target.value })} aria-label="Time of day" className="w-32" data-testid="job-time-field" />
+                  ) : (
+                    <Input type="datetime-local" value={localValue(draft.at)} onChange={(event) => event.target.value && change({ at: new Date(event.target.value).getTime() })} aria-label="Date and time" className="w-56 max-w-full" data-testid="job-at-field" />
+                  )}
+                </>
+              )}
+            </div>
+            {draft.kind === "daily" ? (
+              <div role="group" aria-label="Days to run" className="flex justify-between gap-1">
+                {WEEK.map((day) => (
+                  <button
+                    key={day}
+                    type="button"
+                    aria-pressed={draft.weekdays.includes(day)}
+                    onClick={() => change({ weekdays: toggleDay(draft, day) })}
+                    className="size-9 rounded-full text-xs font-semibold text-ink2 transition-colors hover:bg-hover aria-pressed:bg-tint/12 aria-pressed:text-tint-ink"
+                  >
+                    {WEEKDAYS[day]}
+                  </button>
+                ))}
               </div>
-            </div>
-          ) : draft.kind === "once" ? (
-            <div className="flex items-center gap-2 text-sm text-ink2">
-              <span>Run on</span>
-              <Input type="datetime-local" value={localValue(draft.at)} onChange={(event) => event.target.value && change({ at: new Date(event.target.value).getTime() })} aria-label="Date and time" className="w-56" data-testid="job-at-field" />
-            </div>
-          ) : (
-            <div className="flex items-center gap-2 text-sm text-ink2">
-              <span>Run every</span>
-              <Input type="number" min={1} step={1} value={draft.minutes} onChange={(event) => change({ minutes: event.target.value })} aria-label="Minutes" className="w-24" data-testid="job-minutes-field" />
-              <span>{draft.minutes === "1" ? "minute" : "minutes"}</span>
-            </div>
-          )}
+            ) : null}
+          </div>
+          <label className="flex items-center justify-between gap-4 py-2">
+            <span className="flex flex-col gap-1">
+              <span className="text-base font-medium">Enabled</span>
+              <span className="text-xs text-ink2">A paused job stays saved but doesn't run.</span>
+            </span>
+            <Switch checked={draft.enabled} onChange={(enabled) => change({ enabled })} label="Enabled" />
+          </label>
+          <p className="text-xs text-pretty text-ink2">Each run starts a separate session and posts the result in your chat.</p>
         </div>
-        <label className="flex items-center justify-between gap-4">
-          <span className="flex flex-col gap-0.5">
-            <span className="text-sm text-ink">Enabled</span>
-            <span className="text-xs text-ink2">A paused job stays saved but doesn't run.</span>
-          </span>
-          <Switch checked={draft.enabled} onChange={(enabled) => change({ enabled })} label="Enabled" />
-        </label>
+      </div>
+      <footer className="mx-auto flex w-full max-w-[560px] shrink-0 flex-col gap-2 px-[22px] py-4">
         {error ? (
-          <p role="alert" className="text-xs text-danger" data-testid="job-error">
+          <p role="alert" className="text-xs wrap-anywhere text-danger" data-testid="job-error">
             {error}
           </p>
         ) : null}
-      </div>
-      <DialogFooter>
-        <DialogClose render={<Button disabled={saving} />}>Cancel</DialogClose>
-        <Button type="submit" variant="primary" busy={saving} data-testid="save-job">
-          {job ? "Save job" : "Create job"}
-        </Button>
-      </DialogFooter>
+        <div className="flex gap-2">
+          <Button type="submit" variant="primary" busy={saving} data-testid="save-job">
+            {job ? "Save job" : "Create job"}
+          </Button>
+          <Button variant="ghost" disabled={saving} onClick={onDone}>
+            Cancel
+          </Button>
+        </div>
+      </footer>
     </form>
   );
 }
