@@ -45,6 +45,16 @@ export type Scene = { name: string; sizes?: [width: number, height: number][]; r
 
 export const SCENES: Scene[] = [
   {
+    name: "job-instructions",
+    sizes: [[1600, 960], [1400, 900], [1100, 780], [760, 520]],
+    run: async (page) => {
+      await page.getByTestId("agent-list").getByText("Planner", { exact: true }).click();
+      await page.getByTestId("job-link").filter({ hasText: "Morning brief" }).last().click();
+      await page.getByTestId("job-what-field").fill("Brief me on my day. Read today's calendar, the email that arrived since the last brief and needs an answer, and what's due in Notion.\n\nFlag any meetings that overlap. Leave out newsletters and recurring reminders. Finish with the three things I should do first.");
+      await page.getByTestId("job-title-field").focus();
+    },
+  },
+  {
     name: "agenda",
     sizes: [[1100, 780], [980, 600], [760, 520]],
     run: async (page) => {

@@ -150,7 +150,7 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
   };
 
   return (
-    <section aria-label={agent.name} data-testid="chat" className="relative flex h-full flex-col [--container-chat:45rem]" onKeyDown={cancelReply} {...drag}>
+    <section aria-label={agent.name} data-testid="chat" className="relative flex h-full flex-col" onKeyDown={cancelReply} {...drag}>
       <ChatBar agent={agent} scrolled={scrolled} />
       <Timeline agent={agent} outgoing={outgoing} onReply={reply} handle={timeline} onScrolled={setScrolled} />
       <div className="mx-auto w-full max-w-chat shrink-0">

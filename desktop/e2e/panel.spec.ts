@@ -323,6 +323,31 @@ test.describe("an agent's jobs and memory", () => {
     await until(() => about(server, planner.id), (now) => now.jobs.length === 2 && !now.jobs.some((job) => job.id === first.id));
   });
 
+  test("long instructions grow with the draft and reflow when the window and panel resize", async ({ page, server, setWindowSize }) => {
+    await setWindowSize(1400, 900);
+    await openChat(page, (await agentNamed(server, "Planner")).id);
+    await expect.poll(() => page.getByTestId("composer").evaluate((element) => element.clientWidth)).toBe(864);
+    await page.getByTestId("job-link").filter({ hasText: "Morning brief" }).last().click();
+    const field = page.getByTestId("job-what-field");
+    await expect(field).toBeVisible();
+    const text = "Check the calendar, unread emails, and everything due today. List the meetings that overlap, then give me the three most important tasks.";
+    await field.fill([text, text, text].join("\n\n"));
+    for (const [width, panel] of [[1400, 420], [1100, 360], [760, 360], [1400, 420]]) {
+      await setWindowSize(width, 700);
+      await expect.poll(() => panelWidth(page)).toBe(panel);
+      await expect.poll(() => field.evaluate((input) => input.scrollHeight - input.clientHeight)).toBeLessThanOrEqual(1);
+      await expect(page.getByTestId("save-job")).toBeInViewport();
+    }
+    await setPanelTo(page, 540);
+    await page.getByRole("separator", { name: "Panel width" }).dblclick();
+    await expect.poll(() => panelWidth(page)).toBe(420);
+    await field.fill(text.repeat(25));
+    await expect.poll(() => field.evaluate((input) => input.scrollHeight - input.clientHeight)).toBeLessThanOrEqual(1);
+    await page.getByTestId("job-time-field").scrollIntoViewIfNeeded();
+    await expect(page.getByTestId("job-time-field")).toBeInViewport();
+    await expect(page.getByTestId("save-job")).toBeInViewport();
+  });
+
   test("New job makes a job, Edit changes it, Pause suspends it, and Run now runs it", async ({ page, server }) => {
     const planner = await agentNamed(server, "Planner");
     await openAgentPage(page, planner.id);
@@ -728,10 +753,9 @@ test.describe("the panel's frame", () => {
   test("the panel is dragged wider and narrower within its limits", async ({ page, server, setWindowSize }) => {
     await setWindowSize(1400, 900);
     await openAgentPage(page, (await agentNamed(server, "Atlas")).id);
-    // It opens at 360, its first width.
-    await expect.poll(() => panelWidth(page)).toBe(360);
+    await expect.poll(() => panelWidth(page)).toBe(420);
     await dragPanelEdge(page, -100);
-    await expect.poll(() => panelWidth(page)).toBe(460);
+    await expect.poll(() => panelWidth(page)).toBe(520);
     // At most it leaves the sidebar its 236 and the chat its 380.
     await dragPanelEdge(page, -600);
     await expect.poll(() => panelWidth(page)).toBe(1400 - 236 - 380);
