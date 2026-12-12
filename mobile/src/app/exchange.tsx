@@ -1,6 +1,6 @@
 import { useMemo } from "react";
-import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { FlatList, StyleSheet, View } from "react-native";
+import { useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { exchanges, type AgentWithLatest, type Message } from "@server/contract";
 import { standingOf } from "@client/exchanges";
@@ -10,6 +10,7 @@ import { BAR_HEIGHT, HEADER_CLEARANCE, HEADER_OVERHANG, Named } from "@/componen
 import { EdgeFade } from "@/components/EdgeFade";
 import { Specks } from "@/components/Exchange";
 import { Markdown } from "@/components/Markdown";
+import { SheetDone } from "@/components/SheetBar";
 import { WorkingLine } from "@/components/WorkingLine";
 import { useAgent, useChatColor, useMessages } from "@/lib/state";
 import { ChatColor, useTheme } from "@/lib/theme";
@@ -20,10 +21,11 @@ import { ChatColor, useTheme } from "@/lib/theme";
  * person's to say. `agent` is the agent whose chat it was opened from, and
  * `message` is a message of the exchange. The agent that asked first has the
  * right of the chat and its chat's colour, as the person has in their own.
+ * The system's bar is clear and holds only Done, over the header the sheet
+ * draws for the two agents, and leaves the fade under that header to the sheet.
  */
 export default function ExchangeSheet() {
   const theme = useTheme();
-  const router = useRouter();
   const { agent, message } = useLocalSearchParams<{ agent: string; message: string }>();
   const messages = useMessages(agent);
   const exchange = useMemo(() => exchanges(messages).find((each) => each.some((said) => said.id === message)), [messages, message]);
@@ -32,14 +34,12 @@ export default function ExchangeSheet() {
   const color = useChatColor(first);
   return (
     <View style={[styles.sheet, { backgroundColor: theme.bg }]}>
+      <SheetDone />
       {exchange && first && other ? (
         <ChatColor value={color}>
           <Said exchange={exchange} messages={messages} first={first} other={other} />
         </ChatColor>
       ) : null}
-      <Pressable onPress={() => router.back()} accessibilityRole="button" hitSlop={10} style={styles.done}>
-        <Text style={[styles.doneText, { color: theme.tintInk }]}>Done</Text>
-      </Pressable>
     </View>
   );
 }
@@ -113,9 +113,6 @@ const FOOT = 10;
 
 const styles = StyleSheet.create({
   sheet: { flex: 1 },
-  // Done stays at the sheet's top while the messages scroll under it.
-  done: { position: "absolute", top: 0, right: 0, zIndex: 3, paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8 },
-  doneText: { fontSize: 17, fontWeight: "600" },
   header: { position: "absolute", top: TOP, left: 0, right: 0, alignItems: "center", zIndex: 2 },
   said: { paddingBottom: HEADER + HEADER_CLEARANCE, paddingHorizontal: 12 },
   row: { flexDirection: "row", alignItems: "flex-end", gap: 6, marginTop: 6 },

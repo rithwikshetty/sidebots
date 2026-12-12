@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from "react-native";
-import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
-import { AudioLines, ChevronLeft, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, Ellipsis, NotebookText, Pencil, Play, Plus, Square, Trash2 } from "lucide-react-native";
+import { AudioLines, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, NotebookText, Pencil, Play, Plus, Square, Trash2 } from "lucide-react-native";
 import { JOB_RUN, USAGE_DAYS, scheduleWords, type About, type AgentWithLatest, type Job, type Message } from "@server/contract";
 import { agenda, nextWords } from "@client/jobs";
 import { WORK } from "@client/suggestions";
@@ -11,12 +10,14 @@ import { listTime } from "@client/time";
 import { COST_NOTE, KINDS, dollars, usedBy } from "@client/usage";
 import { AvatarPicker } from "@/components/AvatarPicker";
 import { AvatarView } from "@/components/AvatarView";
-import { BarButton } from "@/components/BarButton";
+import { Choices } from "@/components/Choices";
 import { ColorPicker } from "@/components/ColorPicker";
 import { FadingText } from "@/components/FadingText";
 import { IconButton } from "@/components/IconButton";
 import { ModelButton } from "@/components/ModelButton";
-import { Section, SectionTabs, SectionTitle } from "@/components/Section";
+import { Section, SectionTitle } from "@/components/Section";
+import { SheetDone, SheetEdits, TYPING_SCROLL } from "@/components/SheetBar";
+import { TextButton } from "@/components/TextButton";
 import { confirmDelete, confirmDeleteJob, problem } from "@/lib/alerts";
 import { useToday } from "@/lib/layout";
 import { follow, HIDE, MOVE, POP_IN, SHOW } from "@/lib/motion";
@@ -39,7 +40,6 @@ export default function AgentPage() {
 function AgentAbout({ agent, tab }: { agent: AgentWithLatest; tab: Tab }) {
   const theme = useTheme();
   const router = useRouter();
-  const insets = useSafeAreaInsets();
   const select = (tab: Tab) => router.setParams({ tab });
   const [failed, setFailed] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -83,27 +83,17 @@ function AgentAbout({ agent, tab }: { agent: AgentWithLatest; tab: Tab }) {
   };
 
   return (
-    <View style={[styles.sheet, { backgroundColor: theme.bg, paddingTop: 10, paddingLeft: insets.left + 22, paddingRight: insets.right + 22 }]}>
-      <View style={styles.bar}>
-        {editing ? (
-          <>
-            <BarButton label="Cancel" onPress={cancel} />
-            <BarButton label="Save" strong disabled={!name.trim()} onPress={save} />
-          </>
-        ) : (
-          <>
-            <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel={`Back to ${agent.name}'s chat`} style={({ pressed }) => [styles.back, pressed && styles.pressed]}>
-              <ChevronLeft size={20} color={theme.ink} />
-              <AvatarView avatarId={agent.avatar_id} state="resting" size={32} />
-              <Text numberOfLines={1} style={[styles.barName, { color: theme.ink }]}>{agent.name}</Text>
-            </Pressable>
-            <IconButton icon={Ellipsis} label="Agent settings" size={44} onPress={() => select("settings")} />
-          </>
-        )}
-      </View>
-      {editing ? null : <SectionTabs options={TABS} value={tab} onChange={select} />}
+    <>
+      <Stack.Title asChild>
+        <View accessible accessibilityRole="header" style={styles.titled}>
+          <AvatarView avatarId={agent.avatar_id} state="resting" size={28} />
+          <Text numberOfLines={1} maxFontSizeMultiplier={1.3} style={[styles.titleName, { color: theme.ink }]}>{agent.name}</Text>
+        </View>
+      </Stack.Title>
+      {editing ? <SheetEdits canSave={Boolean(name.trim())} onCancel={cancel} onSave={save} /> : <SheetDone />}
       <LayoutAnimationConfig skipEntering>
-        <ScrollView key={editing ? "edit" : tab} contentContainerStyle={{ paddingBottom: insets.bottom + 32 }} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+        <ScrollView key={editing ? "edit" : "page"} contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.page} {...TYPING_SCROLL}>
+          {editing ? null : <Choices options={TABS} value={tab} onChange={select} />}
           {tab === "settings" || editing ? (
             <>
               <View style={styles.hero}>
@@ -129,7 +119,7 @@ function AgentAbout({ agent, tab }: { agent: AgentWithLatest; tab: Tab }) {
                     {agent.muted || agent.hidden ? (
                       <FadingText style={[styles.caption, { color: theme.ink2 }]}>{[agent.muted && "Muted", agent.hidden && "Hidden"].filter(Boolean).join(" · ")}</FadingText>
                     ) : null}
-                    <BarButton label="Edit" onPress={edit} />
+                    <TextButton label="Edit" onPress={edit} />
                   </>
                 )}
               </View>
@@ -146,7 +136,7 @@ function AgentAbout({ agent, tab }: { agent: AgentWithLatest; tab: Tab }) {
             </>
           ) : !about ? (
             <Section note={failed ? "Couldn’t load this agent." : "Loading…"}>
-              {failed ? <BarButton label="Try again" onPress={() => { setFailed(false); refresh(); }} /> : null}
+              {failed ? <TextButton label="Try again" onPress={() => { setFailed(false); refresh(); }} /> : null}
             </Section>
           ) : tab === "jobs" ? (
             <JobsTab agentId={agent.id} jobs={about.jobs} />
@@ -157,7 +147,7 @@ function AgentAbout({ agent, tab }: { agent: AgentWithLatest; tab: Tab }) {
           )}
         </ScrollView>
       </LayoutAnimationConfig>
-    </View>
+    </>
   );
 }
 
@@ -241,7 +231,7 @@ function MemoryTab({ agentId, about }: { agentId: string; about: About }) {
   return (
     <>
       <Section title="Instructions">
-        <Pressable onPress={() => router.push({ pathname: "/note", params: { agent: agentId } })} accessibilityRole="button" style={styles.row}>
+        <Pressable onPress={() => router.push({ pathname: "/agent/[id]/note", params: { id: agentId } })} accessibilityRole="button" style={styles.row}>
           <FadingText numberOfLines={4} style={[styles.rowText, styles.rowTitle, { color: theme.ink }]}>
             {about.instructions.trim() || "Nothing yet."}
           </FadingText>
@@ -252,7 +242,7 @@ function MemoryTab({ agentId, about }: { agentId: string; about: About }) {
       <Section title="Memory" note={about.memories.length ? undefined : "What this agent learns as you chat appears here."}>
         {about.memories.map((memory) => (
           <Animated.View key={memory.name} entering={SHOW} exiting={HIDE} layout={MOVE}>
-            <Pressable onPress={() => router.push({ pathname: "/note", params: { agent: agentId, memory: memory.name } })} accessibilityRole="button" style={styles.row}>
+            <Pressable onPress={() => router.push({ pathname: "/agent/[id]/note", params: { id: agentId, memory: memory.name } })} accessibilityRole="button" style={styles.row}>
               <NotebookText size={18} color={theme.ink2} />
               <Text numberOfLines={2} style={[styles.rowText, styles.rowTitle, { color: theme.ink }]}>
                 {memory.description || memory.name}
@@ -414,10 +404,9 @@ function JobRow({ job, timed, first, last, expanded, onPress, disabled, onRun, o
 }
 
 const styles = StyleSheet.create({
-  sheet: { flex: 1, width: "100%", alignSelf: "center", maxWidth: 680 },
-  bar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 54, paddingTop: 4 },
-  back: { flexDirection: "row", gap: 8, alignItems: "center", minHeight: 44, flexShrink: 1 },
-  barName: { flexShrink: 1, fontSize: 17, fontWeight: "600", letterSpacing: -0.35 },
+  page: { width: "100%", maxWidth: 680, alignSelf: "center", paddingHorizontal: 22, paddingTop: 8, paddingBottom: 32 },
+  titled: { flexDirection: "row", gap: 8, alignItems: "center" },
+  titleName: { flexShrink: 1, fontSize: 17, fontWeight: "600", letterSpacing: -0.35 },
   hero: { alignItems: "center", gap: 12, marginTop: 20, paddingBottom: 6 },
   halo: { width: 116, height: 116, borderRadius: 58, alignItems: "center", justifyContent: "center" },
   name: { fontSize: 22, fontWeight: "600", letterSpacing: -0.45, textAlign: "center" },

@@ -2,8 +2,8 @@
 // jobs, instructions and memory; what two agents said to each other; the
 // pictures a message carries; a page an agent sent; and the panel's own
 // frame, which closes, resizes, and lies over the chat in a small window.
-// The phone's versions are mobile/src/app/agent/[id].tsx, note.tsx and
-// exchange.tsx, whose words the panel uses.
+// The phone's versions are mobile/src/app/agent/[id]/index.tsx and note.tsx
+// there, and mobile/src/app/exchange.tsx, whose words the panel uses.
 
 import { rmSync } from "node:fs";
 import { join } from "node:path";

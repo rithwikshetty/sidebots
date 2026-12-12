@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View, type TextInputInstance } from "react-native";
-import { useLocalSearchParams, useRouter } from "expo-router";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
 import { Clock3, Repeat2 } from "lucide-react-native";
 import { WEEK, WEEKDAYS, type Job, type Schedule } from "@server/contract";
 import { jobChanges, jobDraft, toggleDay, type JobDraft } from "@client/jobs";
-import { BarButton } from "@/components/BarButton";
+import { Choices } from "@/components/Choices";
 import { FadingText } from "@/components/FadingText";
-import { SectionTabs, SectionTitle } from "@/components/Section";
+import { SectionTitle } from "@/components/Section";
+import { SheetEdits, TYPING_SCROLL } from "@/components/SheetBar";
+import { TextButton } from "@/components/TextButton";
 import { confirmDeleteJob, problem } from "@/lib/alerts";
 import { follow } from "@/lib/motion";
 import { loadAbout, runJob, saveJob, useAbout } from "@/lib/state";
@@ -33,19 +34,12 @@ const timeValue = (time: string) => {
  * or deleted.
  */
 export default function JobSheet() {
-  const theme = useTheme();
-  const insets = useSafeAreaInsets();
   const { agent, job } = useLocalSearchParams<{ agent: string; job?: string }>();
-  return (
-    <View style={[styles.sheet, { backgroundColor: theme.bg, paddingTop: 10, paddingLeft: insets.left, paddingRight: insets.right }]}>
-      {job === undefined && agent ? <JobForm key={agent} agentId={agent} job={null} /> : <ExistingJob key={`${agent}/${job}`} agentId={agent} jobId={job} />}
-    </View>
-  );
+  return job === undefined && agent ? <JobForm key={agent} agentId={agent} job={null} /> : <ExistingJob key={`${agent}/${job}`} agentId={agent} jobId={job} />;
 }
 
 function ExistingJob({ agentId, jobId }: { agentId: string; jobId?: string }) {
   const theme = useTheme();
-  const router = useRouter();
   const job = useAbout(agentId)?.jobs.find((each) => each.id === jobId && each.agent_id === agentId);
   const [state, setState] = useState<"loading" | "failed" | "loaded">(agentId && jobId ? "loading" : "loaded");
   const running = job?.last_run_status === "running";
@@ -59,15 +53,13 @@ function ExistingJob({ agentId, jobId }: { agentId: string; jobId?: string }) {
   if (state === "loaded" && job) return <JobForm agentId={agentId} job={job} />;
   return (
     <>
-      <View style={styles.bar}>
-        <BarButton label="Cancel" onPress={() => router.back()} />
-      </View>
-      <View style={styles.message}>
+      <SheetEdits />
+      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={[styles.page, styles.message]}>
         <Text style={[styles.label, { color: theme.ink }]}>
           {state === "loading" ? "Loading job…" : state === "failed" ? "Couldn’t load this job." : "This job is no longer available."}
         </Text>
-        {state === "failed" ? <BarButton label="Try again" onPress={() => setState("loading")} /> : null}
-      </View>
+        {state === "failed" ? <TextButton label="Try again" onPress={() => setState("loading")} /> : null}
+      </ScrollView>
     </>
   );
 }
@@ -75,7 +67,6 @@ function ExistingJob({ agentId, jobId }: { agentId: string; jobId?: string }) {
 function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
   const theme = useTheme();
   const router = useRouter();
-  const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const instructions = useRef<TextInputInstance>(null);
   const [draft, setDraft] = useState(() => jobDraft(job));
@@ -112,12 +103,9 @@ function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
   const title = [styles.title, { color: theme.ink2 }];
   return (
     <>
-      <View style={styles.bar}>
-        <BarButton label="Cancel" disabled={busy} onPress={() => router.back()} />
-        <Text numberOfLines={1} maxFontSizeMultiplier={1.3} style={[styles.barTitle, { color: theme.ink }]}>{job ? "Edit job" : "New job"}</Text>
-        <BarButton label="Save" strong disabled={busy} onPress={() => void save()} />
-      </View>
-      <ScrollView contentContainerStyle={[styles.page, { paddingBottom: insets.bottom + 32 }]} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+      <Stack.Title>{job ? "Edit job" : "New job"}</Stack.Title>
+      <SheetEdits busy={busy} onSave={() => void save()} />
+      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.page} {...TYPING_SCROLL}>
         <SectionTitle style={title}>Name</SectionTitle>
         <TextInput
           value={draft.title}
@@ -145,7 +133,7 @@ function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
           style={[field, styles.instructions]}
         />
         <SectionTitle style={title}>Schedule</SectionTitle>
-        <SectionTabs options={KINDS} value={draft.kind} onChange={(kind) => change({ kind })} />
+        <Choices options={KINDS} value={draft.kind} onChange={(kind) => change({ kind })} />
         {draft.kind === "daily" ? (
           <>
             <View style={styles.row}>
@@ -224,11 +212,8 @@ function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
 }
 
 const styles = StyleSheet.create({
-  sheet: { flex: 1, width: "100%", maxWidth: 680, alignSelf: "center" },
-  bar: { flexDirection: "row", gap: 12, alignItems: "center", justifyContent: "space-between", paddingHorizontal: 22, minHeight: 54, paddingTop: 4 },
-  barTitle: { flexShrink: 1, fontSize: 17, fontWeight: "600" },
-  message: { padding: 22, gap: 24, alignItems: "flex-start" },
-  page: { paddingHorizontal: 22 },
+  page: { width: "100%", maxWidth: 680, alignSelf: "center", paddingHorizontal: 22, paddingBottom: 32 },
+  message: { paddingTop: 22, gap: 24, alignItems: "flex-start" },
   title: { marginTop: 24, marginBottom: 6, paddingHorizontal: 0, fontSize: 15 },
   field: { fontSize: 16, lineHeight: 23, paddingHorizontal: 0, paddingTop: 6, paddingBottom: 12, minHeight: 44, borderBottomWidth: StyleSheet.hairlineWidth },
   name: { fontSize: 22, lineHeight: 28, fontWeight: "600" },
