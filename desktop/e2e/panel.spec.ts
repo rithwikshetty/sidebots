@@ -766,9 +766,9 @@ test.describe("the panel's frame", () => {
   test("the sheet at the smallest window is still usable", async ({ page, server, setWindowSize }) => {
     await setWindowSize(760, 520);
     await openAgentPage(page, (await agentNamed(server, "Atlas")).id);
-    const box = (await page.getByTestId("panel").boundingBox())!;
-    expect(box.width).toBeGreaterThanOrEqual(360);
-    expect(box.width).toBeLessThanOrEqual(760 * 0.6 + 1);
+    const width = await panelWidth(page);
+    expect(width).toBeGreaterThanOrEqual(360);
+    expect(width).toBeLessThanOrEqual(760 * 0.6);
     await expect(page.getByTestId("delete-agent")).toBeAttached();
     await page.getByTestId("delete-agent").scrollIntoViewIfNeeded();
     await expect(page.getByTestId("delete-agent")).toBeInViewport();
