@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { columnWidths, editedName, jpegInfo, looksLikeText, parseTable, photosPdf, scanName, textFormat, textType } from "../documents.ts";
 import { SIZE_LIMIT_NOTICE } from "../files.ts";
 
-// The smallest JPEG header with a frame: start of image, a JFIF segment, then a baseline frame of 640 by 480 in three channels.
 function jpeg(width: number, height: number, channels = 3): Uint8Array {
   return new Uint8Array([
     0xff, 0xd8,
@@ -14,7 +13,6 @@ function jpeg(width: number, height: number, channels = 3): Uint8Array {
   ]);
 }
 
-/** Writes a PDF of the photos as the phone does, reading each when its page is written, and says what happened in order. */
 async function pdfOf(photos: Uint8Array[], limit?: number) {
   const steps: string[] = [];
   const parts: Uint8Array[] = [];

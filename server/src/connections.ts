@@ -239,36 +239,25 @@ const eventLines = (event: Event, calendar: Calendar, notes = NOTES_CHARS) => {
     .join("\n");
 };
 
-/**
- * The events between two instants, as ISO times, on the one calendar named or
- * on every calendar the person has ticked, earliest first and each once, up to
- * EVENTS_MOST of them: with whether there are more, the calendars that
- * couldn't be looked at and why, and the names of those left unticked.
- */
 async function eventsBetween(call: Call, since: string, until: string, text?: string, calendar?: string) {
   const asked = new URLSearchParams({ timeMin: since, timeMax: until, timeZone: zone(), singleEvents: "true", orderBy: "startTime", maxResults: String(EVENTS_MOST), ...(text && { q: text }) });
   const named = calendar?.trim() ? await calendarNamed(call, calendar) : undefined;
   const calendars = named ? [named] : await calendarsOf(call);
   const looked = named ? calendars : calendars.filter((each) => each.selected);
-  // A calendar that can't be looked at, as one whose owner took it back, is left out and said, and the rest are still looked at.
   const answers = await Promise.allSettled(looked.map((on) => call<{ items?: Event[]; nextPageToken?: string }>(`${eventsOf(on)}?${asked}`)));
   const failed = answers.flatMap((answer, at) => (answer.status === "rejected" ? [{ on: looked[at], why: answer.reason as unknown }] : []));
-  // When none can be looked at, the look itself is what failed.
   if (failed.length && failed.length === looked.length) throw failed[0].why;
   const found = answers.flatMap((answer, at) => (answer.status === "fulfilled" ? [{ on: looked[at], ...answer.value }] : []));
   const told = new Set<string>();
   const events = found
     .sort((one, other) => Number(other.on.primary ?? false) - Number(one.on.primary ?? false))
     .flatMap(({ on, items = [] }) => items.map((event) => ({ event, on })))
-    // Google reads a whole day by the clock of the calendar it is on, so one from the day before the look or the day after it by this machine's clock can come too.
     .filter(({ event }) => !event.start?.date || (starts(event) < Date.parse(until) && Date.parse(`${event.end?.date}T00:00`) > Date.parse(since)))
-    // An event the person is a guest of is on their own calendar as well as its host's, so one that two calendars have is told once, as theirs.
     .filter(({ event }) => {
       const one = `${event.iCalUID ?? event.id} ${starts(event)}`;
       return !told.has(one) && told.add(one);
     })
     .sort((one, other) => starts(one.event) - starts(other.event));
-  // Google can answer part of what a calendar has, and even none of it, with more to come.
   const more = events.length > EVENTS_MOST || found.some((look) => look.nextPageToken);
   return { events: events.slice(0, EVENTS_MOST), more, failed, unticked: calendars.filter((each) => !looked.includes(each)).map(nameOf) };
 }
@@ -282,14 +271,11 @@ const WHEN = "as YYYY-MM-DDTHH:MM by this machine's clock, or as YYYY-MM-DD for 
 const ON = { calendar: z.string().optional().describe("The calendar the event is on: its id or its name, as calendar_events and calendar_list give them. Leave it out for the person's own calendar.") };
 
 const DRIVE = "https://www.googleapis.com/drive/v3";
-// The most of a file's words one read gives an agent.
 const FILE_CHARS = 40_000;
 type DriveFile = { id: string; name?: string; mimeType?: string; modifiedTime?: string; webViewLink?: string; owners?: { displayName?: string; emailAddress?: string }[]; shortcutDetails?: { targetId?: string } };
 const FILE_FIELDS = "id,name,mimeType,modifiedTime,webViewLink,owners(displayName,emailAddress),shortcutDetails(targetId)";
-// Every drive the person can reach: their own, and the shared drives they are in.
 const EVERY_DRIVE = { supportsAllDrives: "true" };
 const GOOGLE_TYPE = "application/vnd.google-apps.";
-/** The kinds of file a search can keep to, each by the name an agent gives it, with the name an agent reads and the type Drive knows it by. */
 const KINDS = {
   doc: ["Google Doc", `${GOOGLE_TYPE}document`],
   sheet: ["Google Sheet", `${GOOGLE_TYPE}spreadsheet`],
@@ -297,13 +283,9 @@ const KINDS = {
   pdf: ["PDF", "application/pdf"],
   folder: ["Folder", `${GOOGLE_TYPE}folder`],
 } as const;
-/** What Google's own kinds of file are read as: a document as Markdown, which keeps its headings, lists and tables, a sheet's first tab as CSV, and a deck's words as plain text. */
 const EXPORTS: Record<string, string> = { [KINDS.doc[1]]: "text/markdown", [KINDS.sheet[1]]: "text/csv", [KINDS.slides[1]]: "text/plain" };
-/** Whether a file of this type is words as it is stored, as a text file, a CSV or JSON is. */
 const isText = (type = "") => type.startsWith("text/") || /^application\/(json|xml|x-yaml|yaml|javascript|x-sh)$/.test(type);
-/** Text as one string a Drive search takes, between single quotes. */
 const quoted = (text: string) => `'${text.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
-/** A file as an agent reads it in a list. */
 const fileLines = (file: DriveFile) =>
   [
     `id ${file.id}`,
@@ -496,7 +478,6 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
             corpora: "allDrives",
             includeItemsFromAllDrives: "true",
             ...EVERY_DRIVE,
-            // Drive sorts a search for words by how well each file matches, and takes no other order for it.
             ...(!text?.trim() && { orderBy: "modifiedTime desc" }),
           });
           const { files = [], nextPageToken, incompleteSearch } = await call<{ files?: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean }>(`${DRIVE}/files?${asked}`);
@@ -515,7 +496,6 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
         run: async ({ id, from = 0 }, call) => {
           const about = (fileId: string) => call<DriveFile>(`${DRIVE}/files/${encodeURIComponent(fileId)}?${new URLSearchParams({ fields: FILE_FIELDS, ...EVERY_DRIVE })}`);
           const named = await about(id);
-          // A shortcut is read as the file it points to.
           const file = named.shortcutDetails?.targetId ? await about(named.shortcutDetails.targetId) : named;
           const at = `${DRIVE}/files/${encodeURIComponent(file.id)}`;
           const type = file.mimeType ?? "";
@@ -523,7 +503,6 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
           const exported = EXPORTS[type];
           if (!exported && !isText(type)) return `${fileLines(file)}\n\nSidebots can't read this kind of file as words. The person can open it at its link.`;
           const read = await call<Read>(exported ? `${at}/export?${new URLSearchParams({ mimeType: exported })}` : `${at}?${new URLSearchParams({ alt: "media", ...EVERY_DRIVE })}`, { text: true });
-          // A picture in a document comes as the whole of it, written out in letters, which tells an agent nothing.
           const words = read.words.replace(/<?data:image\/[\w.+-]+;base64,[\w+/=]+>?/g, "(a picture)");
           const start = Math.min(Math.max(Math.trunc(from), 0), words.length);
           const end = start + FILE_CHARS;
@@ -745,13 +724,6 @@ export function createConnections(store: Store, clients: Partial<Record<Maker | 
       return { check: { account, at, ids }, fresh: ids.filter((id) => !seen.has(id)) };
     },
 
-    /**
-     * The meetings on the person's ticked calendars that start within
-     * `minutes`, which the check before this one didn't find: each with its
-     * event's id and its calendar's, as calendar_event takes them. A meeting is
-     * an event at a time of day that the person hasn't declined. One that is
-     * moved to another time is a meeting anew.
-     */
     async approachingMeetings(personId: string, minutes: number, last: ConditionCheck | undefined, stop: AbortSignal) {
       const account = listed(personId, "calendar").account;
       if (!account) throw new Error("Connect Google Calendar to check this job.");
@@ -761,7 +733,6 @@ export function createConnections(store: Store, clients: Partial<Record<Maker | 
       const call = await callFor(personId, "calendar", AbortSignal.any([stop, AbortSignal.timeout(15_000)]));
       const { events, more, failed } = await eventsBetween(call, new Date(at).toISOString(), new Date(until + 1000).toISOString());
       if (account !== listed(personId, "calendar").account) throw new Error("The Google Calendar account changed during the check.");
-      // Google answers what hasn't ended yet, so a meeting already under way comes too.
       const meetings = events.filter(({ event }) => event.start?.dateTime && starts(event) > at && starts(event) <= until && !event.attendees?.some((guest) => guest.self && guest.responseStatus === "declined"));
       const ids = meetings.map(({ event }) => `${event.iCalUID ?? event.id} ${starts(event)}`);
       const seen = new Set(before?.ids);

@@ -4,10 +4,8 @@ import { addToTurns, callTime, readVoiceEvent, VoiceCall, voiceLabel, type Voice
 
 type Asked = { path: string; method?: string; body?: unknown };
 
-/** Resolves when the promises already queued have run. */
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** A call over a fake leg and a fake server, with what each was asked. */
 function setup({ answer = () => Promise.resolve({ id: "call-1", sdp: "answer" }) as Promise<unknown>, microphone = () => Promise.resolve(true), micBusy = () => null as string | null } = {}) {
   const asked: Asked[] = [];
   const sent: string[] = [];
@@ -144,7 +142,6 @@ test("a dropped leg ends the call and tells the person", async () => {
   assert.equal(fake.call.getSnapshot().status, "idle");
   assert.equal(fake.call.getSnapshot().error, "The call dropped.");
   assert.deepEqual(fake.asked.at(-1), { path: "/agents/mochi/voice/call-1", method: "DELETE" });
-  // A late event from the old leg changes nothing.
   fake.event({ type: "session.started" });
   assert.equal(fake.call.getSnapshot().status, "idle");
 });

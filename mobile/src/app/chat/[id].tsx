@@ -72,7 +72,6 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
   const margin = useReadingMargin();
   const voiceCall = useVoice();
   const call = voiceCall.status === "idle" ? "none" : voiceCall.agentId === agent.id ? "here" : "elsewhere";
-  // A call is with the chat on screen, so closing its chat hangs it up.
   useEffect(() => () => voice.endWith(agent.id), [agent.id]);
   const avatarState = avatarStateOf(agent);
   const today = useToday();

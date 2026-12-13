@@ -87,7 +87,6 @@ export function useDictation(): {
 
   const start = async () => {
     if (onCall()) return problem("Couldn't start listening", new Error("Hang up the call to dictate."));
-    // Held from the check on, so a call can't open the microphone while the recorder gets ready.
     holding.current = true;
     holdForDictation(true);
     try {

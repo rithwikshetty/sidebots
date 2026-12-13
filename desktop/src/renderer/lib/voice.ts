@@ -1,7 +1,3 @@
-// The window's voice call: the shared call in `client/voice.ts` over the
-// Mac's microphone and a WebRTC leg, with the agent's voice in a hidden audio
-// element. The main process lets the window's own page use the microphone.
-
 import { useSyncExternalStore } from "react";
 import { VOICE_NOTICE, VoiceCall, waitForIceGathering, type VoiceLeg, type VoiceMedia, type VoiceSnapshot } from "@client/voice.ts";
 import { confirm } from "../ui/Confirm.tsx";
@@ -9,7 +5,6 @@ import { closeToast, showToast } from "../ui/Toast.tsx";
 import { problem } from "./alerts.ts";
 import { request } from "./store.ts";
 
-/** What the person reads when the microphone won't open, by the error's name. */
 function microphoneError(failure: unknown): Error {
   const name = failure instanceof DOMException ? failure.name : "";
   if (name === "NotAllowedError" || name === "SecurityError") return new Error("Allow Sidebots to use the microphone in System Settings, under Privacy & Security, then call again.");
@@ -90,10 +85,8 @@ class WindowMedia implements VoiceMedia {
   }
 }
 
-/** The window's one voice call. */
 export const voice = new VoiceCall({ request, media: new WindowMedia(), storage: localStorage });
 
-// Each error is told once, in a toast, wherever the person is in the window. A dropped call's toast offers to call again until the call is let go.
 let told = 0;
 let redialToast: string | null = null;
 voice.subscribe(() => {
@@ -108,14 +101,12 @@ voice.subscribe(() => {
   if (!redial) return problem("Voice call", new Error(error));
   redialToast = showToast({ title: "Voice call", description: error, problem: true, action: { label: "Call again", onClick: () => void voice.redial() } });
 });
-// A window that goes away hangs up, so the server isn't left holding the call.
 window.addEventListener("pagehide", () => voice.end());
 
 export function useVoice(): VoiceSnapshot {
   return useSyncExternalStore(voice.subscribe, voice.getSnapshot);
 }
 
-/** Calls the agent, after the notice the first time. */
 export async function startCall(agentId: string): Promise<void> {
   if (voice.needsNotice()) {
     if (!(await confirm(VOICE_NOTICE))) return;

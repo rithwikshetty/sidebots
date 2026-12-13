@@ -11,14 +11,9 @@ import { follow, HIDE, SHOW } from "@/lib/motion";
 import { useTheme } from "@/lib/theme";
 import { useVoice, voice } from "@/lib/voice";
 
-/** The room the bar takes under the header, which the messages leave for it. */
 export const CALL_BAR_SPACE = 64;
 const BUTTON = 40;
 
-/**
- * The call with the chat's agent, under the header while it is on: where it
- * stands and how long it has run, what was last said, and mute and hang up.
- */
 export function CallBar({ agentId }: { agentId: string }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -71,7 +66,6 @@ export function CallBar({ agentId }: { agentId: string }) {
   );
 }
 
-/** The time, in milliseconds since 1970, to the second while `ticking`. */
 function useSecond(ticking: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => (ticking ? follow(1000, () => setNow(Date.now())) : undefined), [ticking]);

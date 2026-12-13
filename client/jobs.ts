@@ -5,7 +5,6 @@ import { nextDay, nextTime } from "./time.ts";
 
 export const GMAIL_SEARCH_NOTE = "Run only when new mail matches this search. The first check includes existing matches. Run now skips the check.";
 export const MEETING_NOTE = "Run once for each meeting on your ticked Google calendars, this many minutes before it starts. Check at least this often. Run now skips the check.";
-/** What a repeating job's scheduled runs can wait for: nothing, new mail that matches a Gmail search, or a meeting about to start. */
 export const CONDITIONS = { none: "None", gmail: "New mail", meeting: "Meetings" } as const;
 export type Condition = keyof typeof CONDITIONS;
 
@@ -208,10 +207,8 @@ export function jobChanges(draft: JobDraft, job: Job | null): Partial<JobFields>
   return changes;
 }
 
-/** Whether a form's job checks for something before each scheduled run, and runs only when the check finds it. */
 export const draftChecks = (draft: JobDraft) => draft.kind !== "once" && (draft.condition === "meeting" || (draft.condition === "gmail" && !!draft.gmailQuery.trim()));
 
-/** What a job's scheduled runs wait for, as its row says under its name, or null when they wait for nothing. */
 export function conditionWords(job: Job): string | null {
   if (job.gmail_query) return `Gmail · ${job.gmail_query}`;
   if (job.meeting_minutes) return `Meetings · ${job.meeting_minutes} min before`;

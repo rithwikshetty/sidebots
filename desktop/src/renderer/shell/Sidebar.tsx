@@ -57,7 +57,6 @@ export const Sidebar = memo(function Sidebar() {
   );
 });
 
-/** The way to Today, marked while no chat is open, with how many things wait on the person. */
 function TodayRow() {
   const agents = useAgents();
   const current = useOpenChat() === null;

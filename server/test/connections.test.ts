@@ -337,7 +337,6 @@ test("a Drive search looks in every drive the person reaches for files that say 
     ].join("\n\n"),
   );
   const asked = (at: number) => new URL(sent[at][0].replace(/^GET /, "")).searchParams;
-  // A quote in the words can't end the search's string early.
   assert.equal(asked(0).get("q"), "trashed = false and fullText contains 'Anna\\'s plan' and mimeType = 'application/vnd.google-apps.document' and 'f1' in parents");
   assert.deepEqual(["pageSize", "corpora", "includeItemsFromAllDrives", "supportsAllDrives", "orderBy"].map((name) => asked(0).get(name)), ["25", "allDrives", "true", "true", null]);
   await use("drive_search", {});
@@ -410,7 +409,6 @@ test("a meeting check finds each meeting about to start on the person's ticked c
   assert.deepEqual(second.fresh, []);
   moved = 28;
   assert.deepEqual((await meetings(30, second.check)).fresh, ["id e7 on calendar team"]);
-  // What another account's check found says nothing of this one's meetings.
   assert.equal((await meetings(30, { ...first.check, account: "other@example.com" })).fresh.length, 2);
 });
 

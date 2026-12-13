@@ -63,7 +63,6 @@ const config: ExpoConfig = {
     ],
     // Records what you say for dictation, which Apple's speech model turns into text on the phone.
     ["expo-audio", { microphonePermission: MICROPHONE_PERMISSION, recordAudioAndroid: false }],
-    // A voice call's WebRTC audio leg to the agent. It writes the camera and microphone words too, so it gives the same ones.
     ["@config-plugins/react-native-webrtc", { cameraPermission: CAMERA_PERMISSION, microphonePermission: MICROPHONE_PERMISSION }],
     // Keeps the keys that prove this phone to its computer and open its notifications in the Keychain.
     "expo-secure-store",

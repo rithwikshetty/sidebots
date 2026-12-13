@@ -1,19 +1,13 @@
-// What either app needs to show a text file as words, a table or Markdown and keep an edited copy, and to put scanned pages in one PDF.
-
 import { MAX_BYTES, SIZE_LIMIT_NOTICE } from "./files.ts";
 
-/** The biggest file either app reads to show or edit. A bigger one opens or shares as it is. */
 export const PREVIEW_MAX_BYTES = 256 * 1024;
 export const PREVIEW_TOO_BIG = "This file is too big to show here. Open or share it instead.";
 export const PREVIEW_NOT_TEXT = "This file isn't plain text, so it can't be shown here. Open or share it instead.";
-/** The most of a table either app draws. The rest stays in the file. */
 export const TABLE_ROWS = 500;
 export const TABLE_COLUMNS = 40;
-/** The most pages one scan holds. */
 export const MAX_SCAN_PAGES = 24;
 export const SCAN_LIMIT_NOTICE = `A scan can hold up to ${MAX_SCAN_PAGES} pages.`;
 
-/** How a text file reads: Markdown drawn as rich text, a table, or plain words. */
 export type TextFormat = "markdown" | "csv" | "tsv" | "text";
 
 const FORMATS: [RegExp, TextFormat][] = [
@@ -23,12 +17,10 @@ const FORMATS: [RegExp, TextFormat][] = [
   [/\.(txt|text|log|json|ya?ml|xml|ini|toml)$/i, "text"],
 ];
 
-/** How a file reads as text, going by its name, or null when it isn't one either app shows. */
 export function textFormat(name: string): TextFormat | null {
   return FORMATS.find(([pattern]) => pattern.test(name))?.[1] ?? null;
 }
 
-/** Whether text read from a file is words rather than the bytes of something else, which read with NULs or many characters UTF-8 has no word for. */
 export function looksLikeText(text: string): boolean {
   if (text.includes("\u0000")) return false;
   let unreadable = 0;
@@ -36,10 +28,8 @@ export function looksLikeText(text: string): boolean {
   return unreadable <= Math.max(2, text.length / 100);
 }
 
-/** A table read from CSV or TSV, at most `TABLE_ROWS` rows of `TABLE_COLUMNS` cells. `more` says the file holds more than that. */
 export type Table = { rows: string[][]; more: boolean };
 
-/** Reads CSV or TSV as RFC 4180 has it: a quoted cell may hold the separator, line breaks and "" for a quote. */
 export function parseTable(text: string, format: "csv" | "tsv", limits = { rows: TABLE_ROWS, columns: TABLE_COLUMNS }): Table {
   const separator = format === "tsv" ? "\t" : ",";
   const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
@@ -92,7 +82,6 @@ export function parseTable(text: string, format: "csv" | "tsv", limits = { rows:
   return { rows, more };
 }
 
-/** How wide each of a table's columns is drawn, in pixels: room for its longest cell in the first 100 rows, counted to 30 characters, from 64 to 220. Both apps draw each column this wide, so no app measures every cell. */
 export function columnWidths(rows: string[][]): number[] {
   const columns = rows.reduce((most, row) => Math.max(most, row.length), 0);
   const sampled = rows.slice(0, 100);
@@ -102,14 +91,12 @@ export function columnWidths(rows: string[][]): number[] {
   });
 }
 
-/** The name an edited copy of a file goes by, so it never takes the original's place: notes.md is notes-edited.md. */
 export function editedName(name: string): string {
   const dot = name.lastIndexOf(".");
   const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
   return /-edited$/i.test(stem) ? name : `${stem}-edited${extension}`;
 }
 
-/** The type a text file is sent as, by how it reads. */
 export function textType(name: string): string {
   const format = textFormat(name);
   if (format === "markdown") return "text/markdown";
@@ -119,13 +106,11 @@ export function textType(name: string): string {
   return "text/plain";
 }
 
-/** A scan's name, from when it was made: Scan 2026-12-13 at 14.05.pdf. */
 export function scanName(at: Date): string {
   const two = (n: number) => String(n).padStart(2, "0");
   return `Scan ${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} at ${two(at.getHours())}.${two(at.getMinutes())}.pdf`;
 }
 
-/** A JPEG's size in pixels and how many colour channels it has, from its frame header, or null when the bytes aren't a JPEG. */
 export function jpegInfo(bytes: Uint8Array): { width: number; height: number; channels: number } | null {
   if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
   let at = 2;
@@ -136,13 +121,11 @@ export function jpegInfo(bytes: Uint8Array): { width: number; height: number; ch
       at++;
       continue;
     }
-    // Markers that stand alone, with no length after them.
     if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
       at += 2;
       continue;
     }
     const length = (bytes[at + 2] << 8) | bytes[at + 3];
-    // Every start of frame but the ones that are tables or the restart count.
     if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
       if (at + 9 >= bytes.length) return null;
       return { height: (bytes[at + 5] << 8) | bytes[at + 6], width: (bytes[at + 7] << 8) | bytes[at + 8], channels: bytes[at + 9] };
@@ -152,18 +135,8 @@ export function jpegInfo(bytes: Uint8Array): { width: number; height: number; ch
   return null;
 }
 
-// A PDF page is in points. Each scan is as wide as an A4 page and as tall as its photo makes it.
 const PAGE_WIDTH = 595;
 
-/**
- * Writes one PDF of `count` JPEG photos, a page for each, in their order, each
- * page in its photo's shape. `photo` reads one photo when its page is written
- * and `write` takes the PDF's parts in order, so only one photo is held at a
- * time. The photos go in as they are, with no new compression, so the PDF is
- * about as big as they are together. Resolves to the PDF's size in bytes. It
- * throws `SIZE_LIMIT_NOTICE` before writing a part that would take the PDF
- * past `limit` bytes, and throws when a photo isn't a JPEG in colour or grey.
- */
 export async function photosPdf(
   count: number,
   photo: (index: number) => Promise<Uint8Array>,
@@ -173,7 +146,6 @@ export async function photosPdf(
   if (count === 0) throw new Error("A PDF needs at least one page.");
   const offsets: number[] = [];
   let length = 0;
-  // The words between photos are kept and written together, before the next photo or at the end.
   let words = "";
   const grow = (size: number) => {
     if (length + size > limit) throw new Error(SIZE_LIMIT_NOTICE);
@@ -191,7 +163,6 @@ export async function photosPdf(
     offsets[number] = length;
     add(`${number} 0 obj\n${body}\nendobj\n`);
   };
-  // The bytes past 127 in the comment tell readers the file holds binary data.
   add("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n");
   const pages = Array.from({ length: count }, (_, index) => 3 + index * 3);
   object(1, "<< /Type /Catalog /Pages 2 0 R >>");

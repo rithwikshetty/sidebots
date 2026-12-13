@@ -338,7 +338,6 @@ struct MenuContent: View {
     }
   }
 
-  /// Which OpenAI API key voice calls bill: the one the person saved for them, or else the one their agents on Codex run on.
   private var voiceCalls: (title: String, detail: String) {
     if server.person?.voiceKey == true { return ("Voice key", "Calls bill your OpenAI voice key") }
     if server.callsBillCodexKey { return ("Codex API key", "Calls bill the key your agents on Codex use") }

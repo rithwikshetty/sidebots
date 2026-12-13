@@ -464,7 +464,6 @@ export type JobFields = Pick<Job, "title" | "what" | "schedule" | "gmail_query" 
 export type Memory = { name: string; description: string; body: string };
 /** How many of the suggestions the person started an agent's page lists. */
 export const WORK_LISTED = 20;
-/** The most characters the person's shared memory holds. */
 export const SHARED_MEMORY_CHARS = 4000;
 /**
  * What an agent's page shows about it: the instructions it follows, what it

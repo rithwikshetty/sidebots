@@ -24,7 +24,6 @@ import { onAgents, useAgents } from "./state";
 let chatOnScreen: string | null = null;
 // Where the phone keeps the agent whose chat was open last, which the app opens on.
 const LAST_CHAT = "last-chat";
-// Whether a chat has been on screen since the app started, after which the app opens none by itself.
 let chatShown = false;
 const listeners = new Set<() => void>();
 // The chat opened last, and what hears that a chat or Today is being opened, as the side menu, which shuts.

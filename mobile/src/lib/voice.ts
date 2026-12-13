@@ -1,6 +1,3 @@
-// The phone's voice call: the shared call in `client/voice.ts` over the
-// phone's microphone and a WebRTC leg, whose audio WebRTC plays itself.
-
 import { useSyncExternalStore } from "react";
 import { Alert } from "react-native";
 import { requestRecordingPermissionsAsync } from "expo-audio";
@@ -14,7 +11,6 @@ import { haptics } from "./haptics";
 
 const MICROPHONE_DENIED = "Allow Sidebots to use the microphone in Settings to make a call.";
 
-/** react-native-webrtc, loaded by the first call: it starts its native side as it loads, which nothing needs before then. */
 const webrtc = () => import("react-native-webrtc");
 
 type Peer = InstanceType<typeof RTCPeerConnection>;
@@ -45,7 +41,6 @@ class PhoneMedia implements VoiceMedia {
 
   async connect({ channelId, signal, onMessage, onLost }: Parameters<VoiceMedia["connect"]>[0]): Promise<VoiceLeg> {
     const { RTCPeerConnection } = await webrtc();
-    // A call ended while the module loaded has already closed the leg, so nothing is built for it.
     if (signal.aborted) throw new Error("The call ended.");
     const stream = this.stream;
     const peer = new RTCPeerConnection();
@@ -86,15 +81,12 @@ class PhoneMedia implements VoiceMedia {
   }
 }
 
-// Dictation and a call each take the microphone, so one waits for the other.
 let dictating = false;
 
-/** Dictation took the microphone, or gave it back. */
 export function holdForDictation(held: boolean): void {
   dictating = held;
 }
 
-/** The phone's one voice call. */
 export const voice = new VoiceCall({
   request,
   media: new PhoneMedia(),
@@ -102,12 +94,10 @@ export const voice = new VoiceCall({
   micBusy: () => (dictating ? "Finish dictating to make a call." : null),
 });
 
-/** Whether a call holds the microphone. */
 export function onCall(): boolean {
   return voice.getSnapshot().status !== "idle";
 }
 
-// Each error is told once, wherever the person is in the app.
 let told = 0;
 let wasOn = false;
 voice.subscribe(() => {
@@ -127,7 +117,6 @@ voice.subscribe(() => {
   ]);
 });
 
-/** Calls the agent, after the notice the first time. */
 export function startCall(agentId: string): void {
   if (!voice.needsNotice()) {
     void voice.start(agentId);

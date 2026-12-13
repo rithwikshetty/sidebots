@@ -8,11 +8,6 @@ import { startCall, useVoice, voice } from "../lib/voice.ts";
 import { IconButton } from "../ui/Button.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 
-/**
- * The chat's call button, and while a call with this agent is on, where it
- * stands, how long it has run and what was last said, with mute and hang up.
- * A call with another agent leaves the button resting, naming that agent.
- */
 export function CallControls({ agent, online }: { agent: AgentWithLatest; online: boolean }) {
   const call = useVoice();
   const other = useAgent(call.status !== "idle" && call.agentId !== agent.id ? (call.agentId ?? "") : "");
@@ -63,7 +58,6 @@ export function CallControls({ agent, online }: { agent: AgentWithLatest; online
   );
 }
 
-/** The time, in milliseconds since 1970, to the second while `ticking`. */
 function useSecond(ticking: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {

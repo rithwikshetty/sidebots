@@ -2,9 +2,6 @@ import AVFoundation
 import ExpoModulesCore
 import WebRTC
 
-/// The audio session WebRTC sets up as a call starts. Its own plays through
-/// the earpiece, as a phone call held to the ear does; a call with an agent
-/// plays through the loudspeaker unless a headset or Bluetooth is connected.
 public final class CallAudioModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CallAudio")

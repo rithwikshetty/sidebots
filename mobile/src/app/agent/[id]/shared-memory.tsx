@@ -6,11 +6,6 @@ import { SheetEdits, TYPING_SCROLL } from "@/components/SheetBar";
 import { saveSharedMemory, useAbout } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
-/**
- * What the person keeps for all their agents to know, to write beside an
- * agent's page. Save keeps it on the computer, and every agent reads it from
- * its next turn on.
- */
 export default function SharedMemory() {
   const theme = useTheme();
   const router = useRouter();

@@ -2643,7 +2643,6 @@ test("an agent hands another its own files with what it asks, and gets back the 
     if (turn.prompt.text === "sum my receipts") {
       writeFileSync(join(turn.cwd, "receipts.csv"), "fuel,85\n");
       writeFileSync(join(home, "elsewhere.csv"), "not Mochi's");
-      // A file that isn't there, or isn't in the agent's own folder, sends nothing.
       assert.equal(turn.askAgent("Cog", "Sum these.", ["missing.csv"]), "There is no file at missing.csv in your home folder. Nothing was sent, so ask again with the right paths.");
       assert.equal(turn.askAgent("Cog", "Sum these.", ["../../elsewhere.csv"]), "There is no file at ../../elsewhere.csv in your home folder. Nothing was sent, so ask again with the right paths.");
       assert.match(turn.askAgent("Cog", "Sum these.", ["receipts.csv"]), /^Sent to Cog\./);
@@ -2675,11 +2674,9 @@ test("an agent hands another its own files with what it asks, and gets back the 
   assert.match(answered.attachments[0], /^attachments\/\w{8}-total\.txt$/);
   assert.equal(prompts[1], `Mochi, another of Alex's agents, sent you the message below. Alex didn't write it. Your reply goes back to Mochi and not to Alex, so say what Mochi needs, and files you send with \`send_files\` go back with it.\n\nSum these.\n\nSent with this message, in your home folder: ${asked.attachments[0]}`);
   assert.equal(prompts[2], `Cog answered what you asked it ("Sum these."):\n\nThe total is 85.\n\nSent with this message, in your home folder: ${answered.attachments[0]}\n\nSend Alex the ones they should have with \`send_files\`.`);
-  // Each file is in the folders of the two agents it went between, at the same path, and in no other agent's.
   const homes = { mochi: join(home, "agents", mochi.id), cog: join(home, "agents", cog.id) };
   for (const folder of Object.values(homes)) for (const path of [asked.attachments[0], answered.attachments[0]]) assert.ok(existsSync(join(folder, path)));
   assert.deepEqual(readdirSync(join(home, "agents", ruby.id, "attachments")), []);
-  // The person opens them from the chat, and nobody else can.
   const name = answered.attachments[0].slice("attachments/".length);
   assert.equal((await call(ME, "GET", `/agents/${cog.id}/attachments/${name}`)).status, 200);
   assert.equal((await call(HER, "GET", `/agents/${cog.id}/attachments/${name}`)).status, 404);
@@ -2702,34 +2699,28 @@ test("the person's shared memory reaches each of their agents once a session, ag
   };
   const kept = async (who: string, agentId: string) => (await call(who, "GET", `/agents/${agentId}/about`)).json.shared_memory;
 
-  // With nothing kept, a turn is given nothing.
   assert.equal(await kept(ME, mochi.id), "");
   assert.equal(await said(mochi.id, "hi"), "hi");
 
-  // The person keeps it within its size, and every one of their agents' pages shows it, and no one else's.
   assert.deepEqual((await call(ME, "PUT", "/shared-memory", { text: "x".repeat(4001) })).json, { error: "Shared memory holds up to 4000 characters." });
   assert.equal((await call(ME, "PUT", "/shared-memory", {})).status, 400);
   assert.deepEqual((await call(ME, "PUT", "/shared-memory", { text: " I live in Melbourne.\r\nCall me Al. " })).json, { text: "I live in Melbourne.\nCall me Al." });
   assert.deepEqual([await kept(ME, mochi.id), await kept(ME, cog.id), await kept(HER, pip.id)], ["I live in Melbourne.\nCall me Al.", "I live in Melbourne.\nCall me Al.", ""]);
 
-  // A session that is going reads it on its next turn, once, and a new one reads it on its first.
   assert.equal(await said(mochi.id, "where do I live?"), "Alex keeps this shared memory for all their agents. It takes the place of any you were given before. Only Alex changes it, so tell them when something in it looks out of date.\n\n```\nI live in Melbourne.\nCall me Al.\n```\n\nwhere do I live?");
   assert.equal(await said(mochi.id, "thanks"), "thanks");
   assert.match(await said(cog.id, "hello"), /^Alex keeps this shared memory[^]*I live in Melbourne\.[^]*\n\nhello$/);
   assert.equal(await said(pip.id, "hello", HER), "hello");
 
-  // Changed, it is given again, and so it is after the session was compacted.
   await call(ME, "PUT", "/shared-memory", { text: "I live in Sydney." });
   assert.match(await said(mochi.id, "and now?"), /I live in Sydney\.\n```\n\nand now\?$/);
   assert.equal(await said(mochi.id, "tidy up"), "tidy up");
   assert.match(await said(mochi.id, "still?"), /I live in Sydney\.\n```\n\nstill\?$/);
 
-  // Cleared, the session is told once.
   await call(ME, "PUT", "/shared-memory", { text: "" });
   assert.equal(await said(mochi.id, "forget it"), "Alex cleared the shared memory they keep for all their agents. Leave aside what it said before.\n\nforget it");
   assert.equal(await said(mochi.id, "ok"), "ok");
 
-  // A job's run, a session of its own, reads it too.
   await call(ME, "PUT", "/shared-memory", { text: "I live in Perth." });
   const job = (await call(ME, "POST", `/agents/${cog.id}/jobs`, { title: "Weather", what: "Check the weather.", schedule: { type: "every", minutes: 60 } })).json as Job;
   await call(ME, "POST", `/agents/${cog.id}/jobs/${job.id}/run`);
@@ -3396,11 +3387,9 @@ test("scheduled meeting checks start a run once for each meeting about to start,
     await queue.kick(agent.id);
   };
 
-  // The first check is ten minutes on, when the meeting starts in two.
   await tick();
   assert.equal(runs.length, 1);
   assert.match(runs[0], /Meetings that start within 15 minutes, which no run has had yet\. Read each with calendar_event: id m1 on calendar alex@example\.com\./);
-  // A second meeting comes thirty minutes on, so the next check, ten minutes on, doesn't reach it yet, and the one after does.
   events = [...events, meeting("m2", time + 30 * 60_000)];
   await tick();
   assert.equal(runs.length, 1);
@@ -3414,7 +3403,6 @@ test("scheduled meeting checks start a run once for each meeting about to start,
   assert.match(current().last_run_error!, /^Couldn't check Google Calendar\. .*Unavailable/);
   refuse = false;
 
-  // Run now skips the check, and the person's editor switches the job to a Gmail search, which clears the minutes.
   await call(ME, "POST", path + "/run");
   await queue.kick(agent.id);
   assert.equal(runs.length, 3);

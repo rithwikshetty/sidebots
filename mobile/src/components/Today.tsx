@@ -21,22 +21,10 @@ import { useTheme, type Theme } from "@/lib/theme";
 import { ScrollWaitsForMenuSwipe } from "../../modules/side-menu-swipe/src";
 
 const BAR = 50;
-// Where the phone keeps getting started out of sight once the person has hidden it.
 const START_HIDDEN = "today-start-hidden";
 
-/** How each section says where its things stand. */
 const stateInk = (theme: Theme, id: SectionId) => (id === "decide" || id === "going" ? theme.tintInk : id === "failed" ? theme.danger : theme.ink2);
 
-/**
- * The home screen: the day across every agent. First what waits on the
- * person, then what didn't finish, what is in progress, the jobs coming up and
- * the last week's replies, each a row that opens the chat at that message, or
- * the job over it. Someone new also gets the steps that get them going, until
- * they have done them or hidden them. With no agents yet it points at the
- * first one, and when the computer and the app speak different versions of
- * the contract it says which to update. In a window of one column a button at
- * its top left, and a swipe right, open the side menu of agents.
- */
 export function Today() {
   const theme = useTheme();
   const router = useRouter();
@@ -49,7 +37,6 @@ export function Today() {
   const behind = useBehind();
   const loaded = useAvatars().length > 0;
   const connections = useConnections();
-  // Today draws again as the day changes, for its date and what counts as recent.
   const day = useToday();
   const sections = today(agents, day);
   const [startHidden, setStartHidden] = useState(() => Storage.getItemSync(START_HIDDEN) === "1");
@@ -145,7 +132,6 @@ export function Today() {
   );
 }
 
-/** A few words in the middle of the screen, where the day would be. */
 function Notice({ title, note, children }: { title: string; note: string; children?: ReactNode }) {
   const theme = useTheme();
   return (
@@ -157,7 +143,6 @@ function Notice({ title, note, children }: { title: string; note: string; childr
   );
 }
 
-/** An item of Today as a row: the agent's avatar acting out how it is, its name, where the thing stands, what it is, and when. */
 function ItemRow({ item, ink, online, time, onPress }: { item: TodayItem; ink: string; online: boolean; time: string; onPress: () => void }) {
   const theme = useTheme();
   const { agent } = item;
@@ -185,7 +170,6 @@ function ItemRow({ item, ink, online, time, onPress }: { item: TodayItem; ink: s
   );
 }
 
-/** The steps that get someone new going, each ticked once done, with what does the rest. */
 function GetStarted({ steps, onStep, onHide }: { steps: StartStep[]; onStep: (step: StartStep) => void; onHide: () => void }) {
   const theme = useTheme();
   const done = steps.filter((step) => step.done).length;

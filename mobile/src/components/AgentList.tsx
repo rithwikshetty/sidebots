@@ -225,7 +225,6 @@ export function AgentList() {
   );
 }
 
-/** The way to Today, with what it says of the day and how many things wait on the person. */
 function TodayRow({ agents, marked }: { agents: AgentWithLatest[]; marked?: string }) {
   const theme = useTheme();
   const sections = today(agents, useToday());

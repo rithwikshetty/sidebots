@@ -15,7 +15,6 @@ import { Markdown } from "./Markdown.tsx";
 type Read = { state: "loading" } | { state: "shown"; text: string } | { state: "refused"; reason: string };
 const MODES = { read: "Preview", edit: "Edit" } as const;
 
-/** Reads a sent file from the server as text, as long as it is small enough and is words. A file the server says is too big isn't read at all. */
 async function readSent(agentId: string, path: string, signal: AbortSignal): Promise<Read> {
   const answer = await fetch(attachmentUrl(agentId, path), { signal }).catch(() => undefined);
   if (!answer?.ok) return { state: "refused", reason: "Sidebots couldn't read that file. Try again once Sidebots is back." };
@@ -28,15 +27,6 @@ async function readSent(agentId: string, path: string, signal: AbortSignal): Pro
   return looksLikeText(text) ? { state: "shown", text } : { state: "refused", reason: PREVIEW_NOT_TEXT };
 }
 
-/**
- * A text file a message carries, in a dialog over the window: Markdown as
- * rich text, CSV and TSV as a table, anything else as plain words. Edit
- * changes a copy, never the file the message carries. Once it is changed the
- * copy, under its new name, can go in the message being written in the open
- * chat, be copied, or be saved where the person chooses. Before any change
- * the file opens in the computer's own app or saves as it came. A file too
- * big to read or that isn't words says so, and still opens and saves.
- */
 export function TextPreview({ agentId, path, name, onClose }: { agentId: string; path: string; name: string; onClose: () => void }) {
   const format = textFormat(name) ?? "text";
   const chat = useOpenChat();
@@ -140,7 +130,6 @@ export function TextPreview({ agentId, path, name, onClose }: { agentId: string;
   );
 }
 
-/** The text as it reads: Markdown as rich text with no picture fetched, a table as rows and columns, anything else as plain words. */
 function Reading({ text, format }: { text: string; format: TextFormat }) {
   if (format === "csv" || format === "tsv") return <TableView text={text} format={format} />;
   if (format === "markdown")
@@ -152,12 +141,6 @@ function Reading({ text, format }: { text: string; format: TextFormat }) {
   return <pre data-selectable className="px-5 py-4 font-mono text-sm leading-relaxed whitespace-pre-wrap text-ink">{text}</pre>;
 }
 
-/**
- * CSV or TSV as a table that scrolls both ways under a header that stays, its
- * first row. Only the first rows and columns are drawn, and a line says when
- * there are more. Each column is as wide as `columnWidths` says, so the table
- * is laid out without measuring every cell.
- */
 function TableView({ text, format }: { text: string; format: "csv" | "tsv" }) {
   const { rows, more } = useMemo(() => parseTable(text, format), [text, format]);
   const widths = useMemo(() => columnWidths(rows), [rows]);

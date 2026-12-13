@@ -195,7 +195,6 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     return c.json(store.about(agent));
   });
 
-  /** Keeps what the person writes for all their agents to know, which each reads from its next turn on. Answers with it as kept. */
   app.put("/shared-memory", bodyLimit({ maxSize: 32 * 1024 }), async (c) => {
     const text = (await c.req.json<{ text?: unknown }>().catch(() => null))?.text;
     if (typeof text !== "string") return c.json({ error: "Say what your agents should know." }, 400);

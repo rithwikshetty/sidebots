@@ -789,11 +789,6 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     set({ about: Object.fromEntries(Object.entries(state.about).map(([id, page]) => [id, { ...page, shared_memory: text }])) });
   }
 
-  /**
-   * Keeps what the person writes for all their agents to know, and shows it
-   * as the computer kept it on every agent's page the app has. Each agent
-   * reads it from its next turn on.
-   */
   async function saveSharedMemory(text: string): Promise<string> {
     const version = memoryVersion;
     const kept = (await request<{ text: string }>("/shared-memory", { method: "PUT", body: { text } })).text;

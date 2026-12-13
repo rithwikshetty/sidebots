@@ -283,7 +283,6 @@ function PhotoViewer({ photos, start, onClose }: { photos: Shown[]; start: numbe
  */
 export function FileCard({ file }: { file: Shown }) {
   const theme = useTheme();
-  // The chat the card is in, whose message an edited copy joins.
   const { id: agentId } = useLocalSearchParams<{ id?: string }>();
   const [busy, setBusy] = useState(false);
   const [previewing, setPreviewing] = useState<string | null>(null);

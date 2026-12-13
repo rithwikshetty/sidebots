@@ -316,7 +316,6 @@ const SUGGESTIONS = 3;
 // How long what a provider said of a plan's limits stands before it is asked again, and how long it is given to answer.
 const LIMITS_FRESH_MS = 60_000;
 const LIMITS_WAIT_MS = 5_000;
-// The furthest ahead of a meeting a job can prepare for it: a day.
 const MEETING_MINUTES = 24 * 60;
 /** What a job's run replies when it has nothing to tell the person. */
 const SILENT = "SILENT";
@@ -342,11 +341,6 @@ function asking({ title, what, facts, detail, why }: Question): string {
   return [`${title}: ${what}`, lines, detail.trim() && fenced(detail), why?.trim() && `> ${why.trim().replace(/\s+/g, " ")}`].filter(Boolean).join("\n\n");
 }
 
-/**
- * What the person keeps for all their agents to know, as a turn's prompt
- * starts with it when the agent's session hasn't read it as it now stands.
- * Empty, it says they cleared it.
- */
 function sharedPrompt(person: Person, memory: string): string {
   return memory
     ? `${person.name} keeps this shared memory for all their agents. It takes the place of any you were given before. Only ${person.name} changes it, so tell them when something in it looks out of date.\n\n${fenced(memory)}\n\n`
@@ -579,7 +573,6 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
     if (meeting_minutes !== null && !(Number.isInteger(meeting_minutes) && meeting_minutes >= 1 && meeting_minutes <= MEETING_MINUTES)) return `Give the minutes before a meeting as a whole number from 1 to ${MEETING_MINUTES}.`;
     if (gmail_query && schedule.type === "once") return "Use a Gmail search with a repeating job.";
     if (meeting_minutes !== null && schedule.type === "once") return "Prepare for meetings with a repeating job.";
-    // A check further apart than the minutes ahead would let a meeting start between two checks unseen.
     if (meeting_minutes !== null && schedule.type === "every" && schedule.minutes > meeting_minutes) return `Check at least every ${meeting_minutes} minutes, or some meetings start before a check sees them.`;
     const time = now();
     if (schedule.type === "custom" && Array.isArray(schedule.weekdays) && schedule.weekdays.every(Number.isInteger)) {
@@ -616,7 +609,6 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
   const asks = new Map<string, { agentId: string; lane: Lane; connection?: Connection; answer: (allow: boolean) => void; close: (words: string) => void }>();
   // When each person's provider was last asked where the limits of their plan stand.
   const limitsAsked = new Map<string, number>();
-  // The shared memory each agent's chat session was last given, by agent, with that session. A server that starts again gives it again.
   const sharedGiven = new Map<string, { sessionId: string; memory: string }>();
   /** Closes the asks one of an agent's lanes has waiting, unanswered. */
   const stopWaiting = (agentId: string, lane: Lane, words: string) => {
@@ -687,7 +679,6 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       stops.set(laneKey(lane, agentId), { stop, id: message?.id ?? jobId, runId });
       // The files the agent has asked to send, which its next message takes.
       const files: Upload[] = [];
-      // Updates while the agent works: none in the first minute, then at most one every few minutes.
       const started = now();
       let lastUpdate: number | null = null;
       const sendUpdate = (update: string) => {

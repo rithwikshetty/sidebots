@@ -21,12 +21,10 @@ const FAILED = "The photo wasn't taken. Try again.";
 const BROKEN = "The camera couldn't start.";
 const UNMADE = "The PDF couldn't be made. Try again.";
 const SCAN_HINT = "Hold the page flat and fill the frame.";
-// A scanned page needs less detail than a photo to read well, and keeps a long scan small enough to send.
 const QUALITY = { photo: 0.9, document: 0.6 };
 const KINDS = { photo: "Photo", document: "Document" } as const;
 type Kind = keyof typeof KINDS;
 
-/** Scanned pages, each named for its place, as their tiles and the review read them out. */
 const numbered = (pages: Picked[]) => pages.map((page, index) => ({ ...page, name: `Page ${index + 1}.jpg` }));
 
 /**
@@ -81,7 +79,6 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
   const [making, setMaking] = useState(false);
   const [kind, setKind] = useState<Kind>("photo");
   const [photos, setPhotos] = useState<Picked[]>([]);
-  // The page a scan is taking again, and the page under review.
   const [retaking, setRetaking] = useState<number | null>(null);
   const [reviewing, setReviewing] = useState<number | null>(null);
   const count = photos.length;
@@ -169,7 +166,6 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
     setTaking(false);
   };
 
-  // The scan's pages as one PDF, for Add PDF or Share. Says why under the frame when it can't be made.
   const scan = async (then: (pdf: Picked) => Promise<void> | void) => {
     if (making || count === 0) return;
     setMaking(true);
@@ -364,7 +360,6 @@ const styles = StyleSheet.create({
   stage: { flex: 1, paddingHorizontal: 12 },
   notice: { textAlign: "center", paddingTop: 12, fontSize: 15, lineHeight: 20 },
   row: { height: TRAY_HEIGHT },
-  // Photo and Document hold the row's room until the first shot, so the shutter doesn't move.
   kinds: { flex: 1, flexDirection: "row", alignItems: "flex-end", justifyContent: "center", gap: 28 },
   kind: { paddingVertical: 6 },
   kindLabel: { fontSize: 13, lineHeight: 16, fontWeight: "600", letterSpacing: 1 },

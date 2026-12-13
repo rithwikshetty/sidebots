@@ -12,34 +12,21 @@ import { EmptyState } from "../ui/EmptyState.tsx";
 import { Mascot } from "./Screens.tsx";
 import { TopBar } from "./TopBar.tsx";
 
-// Where the person keeps getting started out of sight once they have hidden it.
 const START_HIDDEN_KEY = "today-start-hidden";
 
-/** How each section says where its things stand. */
 const STATE_INK: Record<SectionId, string> = { decide: "text-tint-ink", failed: "text-danger", going: "text-tint-ink", next: "text-ink2", results: "text-ink2" };
 
-/** Goes where an item of Today leads: a job opens on the agent's page beside Today, anything else opens the chat at its message. */
 function go(jump: Jump): void {
   if (jump.jobId) openPanel({ kind: "agent", agentId: jump.agentId, jobId: jump.jobId });
   else openChat(jump.agentId, jump.messageId);
 }
 
-/**
- * What the chat's side of the window shows with no chat open: the day across
- * every agent. First what waits on the person, then what didn't finish, what
- * is in progress, the jobs coming up and the last week's replies, each a row
- * that opens the chat at that message, or the job beside it. Someone new also
- * gets the steps that get them going, until they have done them or hidden
- * them. With no agents yet, it points at the first one, with the way to pair
- * a phone beside it.
- */
 export function Today() {
   const agents = useAgents();
   const behind = useBehind();
   const loaded = useAvatars().length > 0;
   const connections = useConnections();
   const online = useOnline();
-  // Today draws again as the day changes, for its date and what counts as recent.
   const day = useToday();
   const sections = today(agents, day);
   const [startHidden, setStartHidden] = useState(() => localStorage.getItem(START_HIDDEN_KEY) === "1");
@@ -94,7 +81,6 @@ export function Today() {
   );
 }
 
-/** An item of Today as a row: the agent's avatar acting out how it is, its name, where the thing stands, what it is, and when. */
 function ItemRow({ item, stateInk, online, time }: { item: TodayItem; stateInk: string; online: boolean; time: string }) {
   const { agent } = item;
   const color = useChatColor(agent);
@@ -125,11 +111,6 @@ function ItemRow({ item, stateInk, online, time }: { item: TodayItem; stateInk: 
   );
 }
 
-/**
- * The steps that get someone new going, each ticked once done, with what
- * does the rest: New agent, Connections in Settings, and the chat where they
- * tell an agent of a job.
- */
 function GetStarted({ steps, firstAgent, onHide }: { steps: StartStep[]; firstAgent: string | undefined; onHide: () => void }) {
   const action = (step: StartStep) => {
     if (step.id === "agent") return { label: "New agent", run: openNewAgent };

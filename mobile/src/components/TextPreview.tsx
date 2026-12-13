@@ -20,7 +20,6 @@ type Read = { state: "loading" } | { state: "shown"; text: string } | { state: "
 const MODES = { read: "Preview", edit: "Edit" } as const;
 const MONO = "Menlo";
 
-/** Reads a text file on the phone, as long as it is small enough and is words. */
 async function readText(uri: string): Promise<Read> {
   const file = new File(uri);
   if ((file.size ?? 0) > PREVIEW_MAX_BYTES) return { state: "refused", reason: PREVIEW_TOO_BIG };
@@ -28,7 +27,6 @@ async function readText(uri: string): Promise<Read> {
   return looksLikeText(text) ? { state: "shown", text } : { state: "refused", reason: PREVIEW_NOT_TEXT };
 }
 
-/** Writes an edited copy under its own new name, in a folder of its own, so the original and earlier copies stay as they were. */
 async function keepCopy(name: string, text: string): Promise<Picked> {
   const folder = new Directory(Paths.cache, "edited", String(Date.now()));
   folder.create({ idempotent: true, intermediates: true });
@@ -37,15 +35,6 @@ async function keepCopy(name: string, text: string): Promise<Picked> {
   return { uri: copy.uri, name: copy.name, type: textType(name), size: copy.size, photo: false };
 }
 
-/**
- * A text file a message carries, full screen: Markdown as rich text, CSV and
- * TSV as a table, anything else as plain words. Edit changes a copy, never
- * the file the message carries. Once it is changed, Add to message puts the
- * copy, under its new name, in the message being written to `agentId`, and
- * Share hands the copy on. Before any change Share hands on the file as it
- * came. A file too big to read or that isn't words says so and still shares.
- * `uri` is the copy of the file already on the phone.
- */
 export function TextPreview({ name, uri, agentId, onClose }: { name: string; uri: string; agentId?: string; onClose: () => void }) {
   const theme = useTheme();
   const reduceMotion = useReducedMotion();
@@ -161,7 +150,6 @@ export function TextPreview({ name, uri, agentId, onClose }: { name: string; uri
   );
 }
 
-/** The text as it reads: Markdown as rich text with no picture fetched, a table as rows and columns, anything else as plain words. */
 function Reading({ text, format, theme }: { text: string; format: TextFormat; theme: Theme }) {
   if (format === "csv" || format === "tsv") return <TableView text={text} format={format} theme={theme} />;
   return (
@@ -177,11 +165,6 @@ function Reading({ text, format, theme }: { text: string; format: TextFormat; th
   );
 }
 
-/**
- * CSV or TSV as a table that scrolls both ways, its first row as the header.
- * Only the first rows and columns are read, a line says when there are more,
- * and only the rows near the screen are drawn.
- */
 function TableView({ text, format, theme }: { text: string; format: "csv" | "tsv"; theme: Theme }) {
   const { rows, more } = useMemo(() => parseTable(text, format), [text, format]);
   const widths = useMemo(() => columnWidths(rows), [rows]);

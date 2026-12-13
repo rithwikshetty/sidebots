@@ -334,7 +334,6 @@ function MemoryTab({ agentId, about, failed, waiting }: { agentId: string; about
   );
 }
 
-/** What the person keeps for all their agents to know, written in place. Save and Cancel show once it differs from what the computer kept. */
 function SharedMemory({ kept }: { kept: string }) {
   const [text, setText] = useState(kept);
   const [saving, setSaving] = useState(false);

@@ -38,12 +38,6 @@ export function pickedPhoto(asset: { uri: string; fileName?: string | null; mime
   return { uri: asset.uri, name, type, size: asset.fileSize ?? null, photo: true };
 }
 
-/**
- * The pages the camera scanned, in their order, as one PDF on the phone, named
- * for when it was made. Each page is read and written in turn, so only one is
- * in memory. The pages stay as they were, and a PDF that can't be finished,
- * or would be too big for a message, leaves nothing behind.
- */
 export async function scannedPdf(pages: readonly Picked[]): Promise<Picked> {
   const name = scanName(new Date());
   const folder = new Directory(Paths.cache, "scans", String(Date.now()));

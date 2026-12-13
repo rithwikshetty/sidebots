@@ -38,7 +38,6 @@ export function ChatHeader({ name, avatarId, avatarState, dimmed, unread = 0, ca
   avatarState: AvatarState;
   dimmed: boolean;
   unread?: number;
-  /** Whether a call is on, and with this agent or another. */
   call: "none" | "here" | "elsewhere";
   onMenu?: () => void;
   onAbout: () => void;

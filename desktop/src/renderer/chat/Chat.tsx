@@ -75,7 +75,6 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
 
   useMarkRead(agent);
 
-  // A call is with the chat on screen, so leaving its chat hangs it up.
   useEffect(() => () => voice.endWith(agent.id), [agent.id]);
 
   // Esc lets go of the message being replied to wherever focus is in the chat, unless something open in it, as a menu, takes Esc first.

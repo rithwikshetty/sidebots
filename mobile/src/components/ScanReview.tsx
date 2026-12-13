@@ -9,12 +9,6 @@ import { haptics } from "@/lib/haptics";
 import { useWindowControls } from "@/lib/layout";
 import { useTheme } from "@/lib/theme";
 
-/**
- * One page of a scan, full screen on black, as the photo viewer shows a
- * photo, with what can be done to it below: move it a place earlier or later,
- * take it again, or delete it. `onMove` hears the page's new place, and the
- * review follows the page there.
- */
 export function ScanReview({ pages, index, onClose, onMove, onRetake, onDelete }: {
   pages: readonly Picked[];
   index: number;

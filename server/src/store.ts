@@ -129,11 +129,9 @@ update jobs set next_at = null where last_run_status = 'running' and next_at <= 
   "alter table jobs add column scheduled_runs integer not null default 0",
   REFRESH_CODEX_TOOLS,
   "alter table messages add column request_id text",
-  // A job can wait for a coming meeting as well as for mail, so what it found at its last check and why that check failed are of either.
   `alter table jobs add column meeting_minutes integer;
 alter table jobs rename column gmail_check to last_check;
 alter table jobs rename column gmail_error to check_error;`,
-  // A Codex session from before Google Drive's tools and meeting prep gets a fresh start too, unless one waits for it already.
   REFRESH_CODEX_TOOLS,
 ];
 
