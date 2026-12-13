@@ -261,7 +261,7 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
       });
     }
     try {
-      const added = await pick(source, MAX_FILES - picked.length);
+      const added = await pick(source, picked);
       if (!added.length) return;
       updateDraft(agent.id, (current) => {
         const files = [...current.files, ...added].slice(0, MAX_FILES);

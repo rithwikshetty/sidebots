@@ -6,12 +6,12 @@ import { router, useLocalSearchParams, useNavigation, usePreventRemove } from "e
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Check, Share as ShareIcon, SwitchCamera, X, Zap, ZapOff } from "lucide-react-native";
 import { MAX_SCAN_PAGES, SCAN_LIMIT_NOTICE } from "@client/documents";
-import { FILE_LIMIT_NOTICE, SIZE_LIMIT_NOTICE, fitsInMessage } from "@client/files";
+import { FILE_LIMIT_NOTICE, MAX_FILES, SIZE_LIMIT_NOTICE, fitsInMessage } from "@client/files";
 import { AttachmentTray, TRAY_HEIGHT } from "@/components/AttachmentTray";
 import { CameraPreview } from "@/components/CameraPreview";
 import { IconButton } from "@/components/IconButton";
 import { ScanReview } from "@/components/ScanReview";
-import { cameraRequestLimit, pickedPhoto, scannedPdf, settleCameraRequest, type Picked } from "@/lib/files";
+import { cameraRequestFiles, pickedPhoto, scannedPdf, settleCameraRequest, type Picked } from "@/lib/files";
 import { haptics } from "@/lib/haptics";
 import { useWindowControls } from "@/lib/layout";
 import { useTheme } from "@/lib/theme";
@@ -24,6 +24,10 @@ const SCAN_HINT = "Hold the page flat and fill the frame.";
 const QUALITY = { photo: 0.9, document: 0.6 };
 const KINDS = { photo: "Photo", document: "Document" } as const;
 type Kind = keyof typeof KINDS;
+const CROWDED: Record<Kind, string> = {
+  photo: "With the files already in your message, these photos come to more than it can carry. Remove some to add the rest.",
+  document: "With the files already in your message, this PDF comes to more than it can carry. Remove some pages, or share the PDF instead.",
+};
 
 const numbered = (pages: Picked[]) => pages.map((page, index) => ({ ...page, name: `Page ${index + 1}.jpg` }));
 
@@ -33,7 +37,9 @@ const numbered = (pages: Picked[]) => pages.map((page, index) => ({ ...page, nam
  * photos taken so far under it, and Add, the shutter and the switch between
  * the back and front cameras below. The shutter keeps the camera open and
  * adds each photo to the row, up to the room the message has left. Add hands
- * the photos to the composer and closes the camera. Closing it any other way
+ * the photos to the composer and closes the camera, or keeps them and says
+ * what to remove when they and the message's files come to more than a
+ * message carries. Closing it any other way
  * hands over nothing, and asks first once a photo has been taken. A camera that
  * can't start says so and offers to try again, keeping the photos taken so far.
  * Document, chosen under the frame before the first shot, scans pages in
@@ -45,10 +51,10 @@ export default function Camera() {
   const theme = useTheme();
   const { request: id } = useLocalSearchParams<{ request?: string }>();
   // Read once: a camera opened for no request has nothing to hand photos to.
-  const [limit] = useState(() => cameraRequestLimit(id));
+  const [attached] = useState(() => cameraRequestFiles(id));
   useEffect(() => () => settleCameraRequest(id, []), [id]);
 
-  if (limit === undefined) {
+  if (attached === undefined) {
     return (
       <View style={[styles.screen, styles.empty, { backgroundColor: theme.viewer }]}>
         <Text style={[styles.notice, { color: theme.viewerInk }]}>The camera isn&apos;t open for a message.</Text>
@@ -56,10 +62,10 @@ export default function Camera() {
       </View>
     );
   }
-  return <Viewfinder id={id} limit={limit} />;
+  return <Viewfinder id={id} attached={attached} />;
 }
 
-function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
+function Viewfinder({ id, attached }: { id: string | undefined; attached: readonly Picked[] }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const controls = useWindowControls();
@@ -75,13 +81,14 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
   const [ready, setReady] = useState(false);
   const [taking, setTaking] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [unmade, setUnmade] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
   const [making, setMaking] = useState(false);
   const [kind, setKind] = useState<Kind>("photo");
   const [photos, setPhotos] = useState<Picked[]>([]);
   const [retaking, setRetaking] = useState<number | null>(null);
   const [reviewing, setReviewing] = useState<number | null>(null);
   const count = photos.length;
+  const limit = MAX_FILES - attached.length;
   const scanning = kind === "document";
   const heavy = scanning && !fitsInMessage(photos);
   const full = retaking === null && (count >= (scanning ? MAX_SCAN_PAGES : limit) || heavy);
@@ -91,8 +98,8 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
     ? BROKEN
     : failed
       ? FAILED
-      : unmade
-        ? unmade
+      : warning
+        ? warning
         : heavy
           ? SIZE_LIMIT_NOTICE
           : full
@@ -124,6 +131,10 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
 
   // Add answers the request with the photos and closes the camera, once.
   const finish = (files: Picked[]) => {
+    if (!fitsInMessage([...attached, ...files])) {
+      setWarning(CROWDED[kind]);
+      return;
+    }
     settleCameraRequest(id, files);
     if (leaving.current || !navigation.isFocused()) return;
     leaving.current = true;
@@ -145,7 +156,7 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
     shooting.current = true;
     setTaking(true);
     setFailed(false);
-    setUnmade(null);
+    setWarning(null);
     haptics.shutter();
     try {
       const picture = await camera.current.takePictureAsync({ quality: QUALITY[kind], exif: false });
@@ -169,14 +180,14 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
   const scan = async (then: (pdf: Picked) => Promise<void> | void) => {
     if (making || count === 0) return;
     setMaking(true);
-    setUnmade(null);
+    setWarning(null);
     try {
       const pdf = await scannedPdf(photos);
       setMaking(false);
       await then(pdf);
     } catch (failure) {
       setMaking(false);
-      setUnmade(failure instanceof Error && failure.message === SIZE_LIMIT_NOTICE ? SIZE_LIMIT_NOTICE : UNMADE);
+      setWarning(failure instanceof Error && failure.message === SIZE_LIMIT_NOTICE ? SIZE_LIMIT_NOTICE : UNMADE);
     }
   };
 
@@ -186,6 +197,7 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
       return scanning ? numbered(left) : left;
     });
     setRetaking(null);
+    setWarning(null);
   };
 
   const move = (from: number, to: number) => {

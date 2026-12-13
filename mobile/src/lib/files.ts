@@ -8,7 +8,7 @@ import { Directory, File, FileMode, Paths } from "expo-file-system";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { File as FileIcon, FileImage, FileSpreadsheet, FileText, Presentation, type LucideIcon } from "lucide-react-native";
 import { photosPdf, scanName } from "@client/documents";
-import { isImage, type FileKind } from "@client/files";
+import { isImage, MAX_FILES, type FileKind } from "@client/files";
 
 /** A photo or file on the phone, ready to send. `size` is in bytes, when the picker could tell. */
 export type Picked = { uri: string; name: string; type: string; size: number | null; photo: boolean };
@@ -60,12 +60,14 @@ export async function scannedPdf(pages: readonly Picked[]): Promise<Picked> {
 
 /**
  * Opens the photo library, the camera or the Files app and resolves to what
- * the person picked, at most `room` of them, or to nothing when they cancel.
+ * the person picked, at most the room left beside the files `attached` to the
+ * message, or to nothing when they cancel.
  * The library needs no permission, as iOS hands over only what is picked. The
  * camera asks the first time, and throws when the person has said no. Photos
  * come in the most compatible form, so a HEIC photo arrives as a JPEG.
  */
-export async function pick(source: PickSource, room: number): Promise<Picked[]> {
+export async function pick(source: PickSource, attached: readonly Picked[]): Promise<Picked[]> {
+  const room = MAX_FILES - attached.length;
   if (source === "photos") {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ["images"],
@@ -82,7 +84,7 @@ export async function pick(source: PickSource, room: number): Promise<Picked[]> 
     if (!permission.granted) throw new Error("Allow Sidebots to use the camera in Settings to take a photo.");
     // The keyboard goes first, so the camera has the screen.
     void KeyboardController.dismiss();
-    return openCamera(room);
+    return openCamera(attached);
   }
   const result = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true, type: "*/*" });
   if (result.canceled) return [];
@@ -97,22 +99,22 @@ export async function pick(source: PickSource, room: number): Promise<Picked[]> 
 
 // The camera is a screen, whose params are only strings, so the
 // request it answers waits here under an id.
-type CameraRequest = { limit: number; resolve(files: Picked[]): void };
+type CameraRequest = { attached: readonly Picked[]; resolve(files: Picked[]): void };
 const cameraRequests = new Map<string, CameraRequest>();
 let lastRequest = 0;
 
-/** Opens the camera and resolves to the photos taken there, at most `limit`, or none when it closes without them. */
-function openCamera(limit: number): Promise<Picked[]> {
+/** Opens the camera and resolves to the photos taken there to go beside the files `attached`, or none when it closes without them. */
+function openCamera(attached: readonly Picked[]): Promise<Picked[]> {
   return new Promise((resolve) => {
     const id = String(++lastRequest);
-    cameraRequests.set(id, { limit, resolve });
+    cameraRequests.set(id, { attached, resolve });
     router.push({ pathname: "/camera", params: { request: id } });
   });
 }
 
-/** How many photos the camera's request takes, or undefined once it no longer waits for an answer. */
-export function cameraRequestLimit(id: string | undefined): number | undefined {
-  return id ? cameraRequests.get(id)?.limit : undefined;
+/** The files already in the message the camera's request adds to, or undefined once it no longer waits for an answer. */
+export function cameraRequestFiles(id: string | undefined): readonly Picked[] | undefined {
+  return id ? cameraRequests.get(id)?.attached : undefined;
 }
 
 /** Answers the request the camera was opened for, once. A request already answered is left alone. */
