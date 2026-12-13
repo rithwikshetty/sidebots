@@ -6,6 +6,8 @@ struct ServerStatus: Decodable {
   struct Person: Decodable {
     let name: String
     let accounts: [Account]
+    /// Whether the person gave Sidebots an OpenAI API key for voice calls. Nil from a server that doesn't say.
+    let voiceKey: Bool?
   }
 
   /// How a person's agents sign in to a provider.
@@ -285,18 +287,36 @@ enum SignIn {
     }
     switch signIn {
     case .apiKey(let key):
-      // The command takes the key in a file, readable only by this user, which goes once the key is saved.
-      let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-      guard FileManager.default.createFile(atPath: file.path, contents: Data(key.utf8), attributes: [.posixPermissions: 0o600]) else {
-        throw Failed(errorDescription: "Sidebots couldn't save the key.")
-      }
-      defer { try? FileManager.default.removeItem(at: file) }
-      try await command(["api-key", name, provider.rawValue, file.path])
+      try await saveKey(key, of: name, for: provider.rawValue)
     case .login:
       if account(provider)?.signIn == "api-key" { try await command(["api-key", name, provider.rawValue, "--remove"]) }
     }
     await refresh()
     await checkSignIn()
+  }
+
+  /// Whether voice calls bill the API key the person's agents on Codex run on, which they do while the person has given Sidebots no key for voice.
+  var callsBillCodexKey: Bool { person?.voiceKey != true && account(.codex)?.signIn == "api-key" }
+
+  /// Saves the OpenAI API key the person's voice calls bill, or removes it when nil.
+  func setVoiceKey(_ key: String?) async throws {
+    guard let person else { throw Failed(errorDescription: "Set up Sidebots first.") }
+    if let key {
+      try await saveKey(key, of: person.name, for: "voice")
+    } else {
+      try await command(["api-key", person.name, "voice", "--remove"])
+    }
+    await readStatus()
+  }
+
+  /// Saves an API key with the server's `api-key` command, for a provider's id or `voice`. The command takes the key in a file, readable only by this user, which goes once the key is saved.
+  private func saveKey(_ key: String, of name: String, for use: String) async throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    guard FileManager.default.createFile(atPath: file.path, contents: Data(key.utf8), attributes: [.posixPermissions: 0o600]) else {
+      throw Failed(errorDescription: "Sidebots couldn't save the key.")
+    }
+    defer { try? FileManager.default.removeItem(at: file) }
+    try await command(["api-key", name, use, file.path])
   }
 
   /// Makes a code that pairs one phone with the person the app looks after.
