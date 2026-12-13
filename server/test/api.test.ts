@@ -3366,14 +3366,21 @@ test("Stop at the middle of a delegation ends the original request and the neste
 test("only stopping the job or suggestion stops its delegation, independent of chat Stop", async () => {
   for (const kind of ["job", "suggestion"]) {
     const child = Promise.withResolvers<Turn>();
+    const answer = Promise.withResolvers<Answer>();
+    const reading = Promise.withResolvers<Turn>();
     const { queue, call, say, mochi, cog, chat, rows } = await twoAgents(async (turn, cogs) => {
       if (cogs) child.resolve(turn);
+      else if (turn.prompt.text.endsWith("Check mail.")) return answer.promise;
       else if (turn.prompt.text === "plan") {
         turn.suggest({ title: "Brief", why: "", what: "Check." });
         return reply("OK");
-      } else turn.askAgent("Cog", "Check calendar.");
+      } else if (!turn.keepSession) {
+        turn.askAgent("Cog", "Check calendar.");
+        turn.askAgent("Ruby", "Check mail.");
+      } else reading.resolve(turn);
       return untilStopped(turn);
     });
+    await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" });
     let cancel: () => void;
     if (kind === "job") {
       const job = (await call(ME, "POST", `/agents/${mochi.id}/jobs`, { title: "Brief", what: "Check.", schedule: { type: "every", minutes: 60 } })).json;
@@ -3390,6 +3397,11 @@ test("only stopping the job or suggestion stops its delegation, independent of c
     queue.stop(mochi.id);
     assert.equal(turn.stop.signal.aborted, false);
     assert.equal((await rows()).Mochi.waiting_on, null);
+    answer.resolve(reply("No mail."));
+    const chatTurn = await reading.promise;
+    queue.stop(mochi.id);
+    assert.equal(chatTurn.stop.signal.aborted, true);
+    assert.equal(turn.stop.signal.aborted, false);
     await cancel();
     assert.equal(turn.stop.signal.aborted, true);
     await queue.kick(cog.id);

@@ -1028,7 +1028,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       // What the agent asked other agents is called off with it. An agent at work on it is stopped, and one that hasn't read it never does.
       if (active && (active.status === "queued" || active.status === "running")) {
         const parent = active.peer_id && active.reply_to && store.requestOf(active.id);
-        const requests = active.peer_id && !parent ? [active] : store.pendingFor(parent || active.id);
+        const requests = active.peer_id && !parent ? [active] : store.pendingFor(parent || active.id).filter((ask) => !ask.job_id);
         stopRequests(requests, true);
       } else {
         stopRequests(store.asked(agentId).filter((ask) => !ask.job_id), true);
