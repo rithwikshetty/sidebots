@@ -13,9 +13,11 @@ const NOT_RUNNING = new Set([502, 503, 504, 530]);
 /** A failed call. `status` is the server's answer, or 0 when Sidebots couldn't be reached. */
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  data: Record<string, unknown>;
+  constructor(message: string, status: number, data: Record<string, unknown> = {}) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -82,7 +84,7 @@ export async function call<T>(caller: Caller, url: string, init: { method?: stri
     if (side) throw new ApiError(`${caller.update[side]}.`, 0);
     if (!response.ok) {
       const data = await response.json().catch(() => null);
-      throw new ApiError(data?.error ?? `The server answered ${response.status}.`, response.status);
+      throw new ApiError(data?.error ?? `The server answered ${response.status}.`, response.status, data ?? {});
     }
     return await response.json() as T;
   } catch (error) {

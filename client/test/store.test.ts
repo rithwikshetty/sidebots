@@ -1598,9 +1598,20 @@ test("saving the shared memory shows it as the computer kept it on every agent's
   answers["PUT /shared-memory"] = () => ({ text: "I live in Melbourne." });
   await store.loadAbout("mochi");
   await store.loadAbout("cog");
-  assert.equal(await store.saveSharedMemory(" I live in Melbourne. "), "I live in Melbourne.");
-  assert.deepEqual(calls.at(-1), { method: "PUT", path: "/shared-memory", body: { text: " I live in Melbourne. " } });
+  assert.equal(await store.saveSharedMemory(" I live in Melbourne. ", ""), "I live in Melbourne.");
+  assert.deepEqual(calls.at(-1), { method: "PUT", path: "/shared-memory", body: { text: " I live in Melbourne. ", base: "" } });
   assert.deepEqual([store.useAbout("mochi")?.shared_memory, store.useAbout("cog")?.shared_memory], ["I live in Melbourne.", "I live in Melbourne."]);
+});
+
+test("a shared memory save the computer refuses because it changed elsewhere shows what it keeps now, even when the app missed that change", async (t) => {
+  const { store, answers } = app(t);
+  answers["GET /agents/mochi/about"] = () => ({ instructions: "", memories: [], shared_memory: "", jobs: [], work: [] });
+  answers["PUT /shared-memory"] = () => {
+    throw new ApiError("Shared memory changed elsewhere.", 409, { error: "Shared memory changed elsewhere.", text: "I live in Sydney." });
+  };
+  await store.loadAbout("mochi");
+  await assert.rejects(store.saveSharedMemory("I live in Perth.", ""), { status: 409, message: "Shared memory changed elsewhere." });
+  assert.equal(store.useAbout("mochi")?.shared_memory, "I live in Sydney.");
 });
 
 test("an agent's page takes the answer to what it asked for last, so an older one that comes late is dropped", async (t) => {
@@ -1723,7 +1734,7 @@ test("a shared memory edit on another device survives a late agent page and a la
   answers["GET /agents/mochi/about"] = () => old.promise;
   answers["PUT /shared-memory"] = () => saving.promise;
   const refresh = store.loadAbout("mochi");
-  const save = store.saveSharedMemory("First");
+  const save = store.saveSharedMemory("First", "");
   events.say({ shared_memory: "Second" });
   await settle();
   old.resolve({ instructions: "", memories: [], jobs: [], work: [], shared_memory: "" });

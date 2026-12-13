@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { AudioLines, ChevronRight, CircleAlert, CircleCheck, Clock3, NotebookText, X } from "lucide-react";
 import { PROVIDERS, SHARED_MEMORY_CHARS, USAGE_DAYS, plainText, type About, type AgentWithLatest, type Job, type Message, type Offered } from "@server/contract.ts";
+import { ApiError } from "@client/api.ts";
 import { WORK } from "@client/suggestions.ts";
 import { listTime } from "@client/time.ts";
 import { COST_NOTE, KINDS, dollars, usedBy } from "@client/usage.ts";
@@ -317,7 +318,7 @@ function MemoryTab({ agentId, about, failed, waiting }: { agentId: string; about
       </Section>
 
       <Section title="Shared memory" note={failed ?? "What all your agents know, from their next reply or job on. Only you change it."} testId="agent-shared-memory">
-        {about ? <SharedMemory key={about.shared_memory ?? ""} kept={about.shared_memory ?? ""} /> : waiting}
+        {about ? <SharedMemory kept={about.shared_memory ?? ""} /> : waiting}
       </Section>
 
       <Section title="Memory" note={failed ?? (about && (about.memories.length ? "Only this agent reads these." : "Nothing yet. It saves what it learns as you talk."))} testId="agent-memory">
@@ -335,34 +336,47 @@ function MemoryTab({ agentId, about, failed, waiting }: { agentId: string; about
 }
 
 function SharedMemory({ kept }: { kept: string }) {
-  const [text, setText] = useState(kept);
+  const [draft, setDraft] = useState({ text: kept, base: kept });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  if (draft.text === draft.base && draft.base !== kept) setDraft({ text: kept, base: kept });
   const save = async (event: FormEvent) => {
     event.preventDefault();
+    const { text, base } = draft;
     setSaving(true);
     try {
-      await saveSharedMemory(text);
+      const saved = await saveSharedMemory(text, base);
+      setDraft((now) => ({ text: now.text === text ? saved : now.text, base: saved }));
+      setError(null);
     } catch (failure) {
+      const current = failure instanceof ApiError ? failure.data.text : undefined;
+      if (typeof current === "string") setDraft((now) => ({ ...now, base: current }));
       setError(failure instanceof Error ? failure.message : "Couldn't save it.");
-      setSaving(false);
     }
+    setSaving(false);
+  };
+  const cancel = () => {
+    setDraft({ text: kept, base: kept });
+    setError(null);
   };
   return (
     <form onSubmit={save} className="flex flex-col gap-2 pb-2">
       <textarea
         className="field-sizing-content min-h-[4lh] w-full resize-none border-b border-line bg-transparent pt-1.5 pb-3 text-message outline-none placeholder:text-ink3 focus:border-tint-ink"
-        value={text}
-        onChange={(event) => setText(event.target.value)}
+        value={draft.text}
+        onChange={(event) => {
+          const text = event.target.value;
+          setDraft((now) => ({ ...now, text }));
+        }}
         maxLength={SHARED_MEMORY_CHARS}
         placeholder="I live in Melbourne. Call me Sam. Keep replies short."
         aria-label="Shared memory"
         data-testid="shared-memory-field"
       />
       {error ? <p className="text-xs text-danger">{error}</p> : null}
-      {text.trim() !== kept ? (
+      {draft.text.trim() !== kept ? (
         <div className="flex justify-end gap-2">
-          <Button size="sm" variant="ghost" disabled={saving} onClick={() => setText(kept)}>
+          <Button size="sm" variant="ghost" disabled={saving} onClick={cancel}>
             Cancel
           </Button>
           <Button type="submit" size="sm" variant="primary" busy={saving} data-testid="save-shared-memory">

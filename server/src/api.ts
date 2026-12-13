@@ -196,10 +196,14 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
   });
 
   app.put("/shared-memory", bodyLimit({ maxSize: 32 * 1024 }), async (c) => {
-    const text = (await c.req.json<{ text?: unknown }>().catch(() => null))?.text;
+    const { text, base } = (await c.req.json<{ text?: unknown; base?: unknown }>().catch(() => null)) ?? {};
     if (typeof text !== "string") return c.json({ error: "Say what your agents should know." }, 400);
     const kept = text.replaceAll("\r\n", "\n").trim();
     if (kept.length > SHARED_MEMORY_CHARS) return c.json({ error: `Shared memory holds up to ${SHARED_MEMORY_CHARS} characters.` }, 400);
+    const current = store.sharedMemory(c.var.person.id) ?? "";
+    if (typeof base === "string" && base !== current && kept !== current) {
+      return c.json({ error: "Shared memory changed elsewhere while you were editing. Save again to replace it with yours, or cancel to see the new version.", text: current }, 409);
+    }
     store.setSharedMemory(c.var.person.id, kept);
     return c.json({ text: kept });
   });

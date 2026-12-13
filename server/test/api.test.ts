@@ -2729,6 +2729,24 @@ test("the person's shared memory reaches each of their agents once a session, ag
   assert.match(prompts.at(-1)!, /^Alex keeps this shared memory[^]*I live in Perth\.\n```\n\nThis is a run of one of your jobs/);
 });
 
+test("a shared memory save over text that changed since the editor opened is refused with what is kept now", async () => {
+  const { call } = setup(async () => reply("OK."));
+  const mochi = (await call(ME, "POST", "/agents", { name: "Mochi", avatarId: "mochi" })).json as { id: string };
+  const kept = async () => (await call(ME, "GET", `/agents/${mochi.id}/about`)).json.shared_memory;
+
+  assert.deepEqual((await call(ME, "PUT", "/shared-memory", { text: "I live in Melbourne.", base: "" })).json, { text: "I live in Melbourne." });
+  const refused = await call(ME, "PUT", "/shared-memory", { text: "I live in Sydney.", base: "" });
+  assert.equal(refused.status, 409);
+  assert.deepEqual(refused.json, { error: "Shared memory changed elsewhere while you were editing. Save again to replace it with yours, or cancel to see the new version.", text: "I live in Melbourne." });
+  assert.equal(await kept(), "I live in Melbourne.");
+
+  assert.deepEqual((await call(ME, "PUT", "/shared-memory", { text: " I live in Melbourne. ", base: "" })).json, { text: "I live in Melbourne." });
+  assert.deepEqual((await call(ME, "PUT", "/shared-memory", { text: "I live in Sydney.", base: "I live in Melbourne." })).json, { text: "I live in Sydney." });
+  assert.deepEqual((await call(ME, "PUT", "/shared-memory", { text: "I live in Perth." })).json, { text: "I live in Perth." });
+  assert.deepEqual((await call(HER, "PUT", "/shared-memory", { text: "Ours.", base: "" })).json, { text: "Ours." });
+  assert.equal(await kept(), "I live in Perth.");
+});
+
 test("an agent waiting on a nested request keeps each caller's replies and permissions separate", async () => {
   const quote = Promise.withResolvers<void>();
   const { queue, call, say, mochi, cog, chat, rows } = await twoAgents(async (turn, cogs) => {

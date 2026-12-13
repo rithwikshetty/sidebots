@@ -3,6 +3,7 @@ import { Keyboard, ScrollView, StyleSheet, Text, TextInput } from "react-native"
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { SHARED_MEMORY_CHARS } from "@server/contract";
 import { SheetEdits, TYPING_SCROLL } from "@/components/SheetBar";
+import { ApiError } from "@/lib/api";
 import { saveSharedMemory, useAbout } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
@@ -11,16 +12,19 @@ export default function SharedMemory() {
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
   const kept = useAbout(id)?.shared_memory ?? "";
-  const [text, setText] = useState(kept);
+  const [draft, setDraft] = useState({ text: kept, base: kept });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  if (draft.text === draft.base && draft.base !== kept) setDraft({ text: kept, base: kept });
   const save = async () => {
     Keyboard.dismiss();
     setBusy(true);
     try {
-      await saveSharedMemory(text);
+      await saveSharedMemory(draft.text, draft.base);
       router.back();
     } catch (failure) {
+      const current = failure instanceof ApiError ? failure.data.text : undefined;
+      if (typeof current === "string") setDraft((now) => ({ ...now, base: current }));
       setError(failure instanceof Error ? failure.message : "Couldn't save it.");
       setBusy(false);
     }
@@ -28,11 +32,11 @@ export default function SharedMemory() {
   return (
     <>
       <Stack.Title>Shared memory</Stack.Title>
-      <SheetEdits busy={busy} canSave={text.trim() !== kept} onSave={() => void save()} />
+      <SheetEdits busy={busy} canSave={draft.text.trim() !== kept} onSave={() => void save()} />
       <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.page} {...TYPING_SCROLL}>
         <TextInput
-          value={text}
-          onChangeText={setText}
+          value={draft.text}
+          onChangeText={(text) => setDraft((now) => ({ ...now, text }))}
           placeholder="I live in Melbourne. Call me Sam. Keep replies short."
           placeholderTextColor={theme.ink2}
           selectionColor={theme.tintInk}

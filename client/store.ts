@@ -789,11 +789,16 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     set({ about: Object.fromEntries(Object.entries(state.about).map(([id, page]) => [id, { ...page, shared_memory: text }])) });
   }
 
-  async function saveSharedMemory(text: string): Promise<string> {
+  async function saveSharedMemory(text: string, base: string): Promise<string> {
     const version = memoryVersion;
-    const kept = (await request<{ text: string }>("/shared-memory", { method: "PUT", body: { text } })).text;
-    if (version === memoryVersion) keepSharedMemory(kept);
-    return kept;
+    try {
+      const kept = (await request<{ text: string }>("/shared-memory", { method: "PUT", body: { text, base } })).text;
+      if (version === memoryVersion) keepSharedMemory(kept);
+      return kept;
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409 && typeof failure.data.text === "string" && version === memoryVersion) keepSharedMemory(failure.data.text);
+      throw failure;
+    }
   }
 
   // For each fetch of usage on its way, the plans the stream brought meanwhile, which are newer than what the fetch answers with.
