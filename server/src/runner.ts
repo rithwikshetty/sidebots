@@ -4,18 +4,19 @@
 // started, has one at a time beside it.
 
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { CONNECTIONS, JOB_RUN, MESSAGE_BYTES, PROVIDERS, fenced, isSuggestion, nextRun, runsFast, sameSelection, scheduleProblem, scheduleWords, selectionOf, selectionWords } from "./contract.ts";
-import type { Agent, Ask, Connection, Effort, Found, Job, JobFields, Limit, Message, Model, Provider, Question, Schedule, Selection, Switched, TurnKind } from "./contract.ts";
+import type { Agent, Ask, Connection, CustomSchedule, Effort, Found, Job, JobFields, Limit, Message, Model, Provider, Question, Schedule, Selection, Switched, TurnKind } from "./contract.ts";
 import { CONNECTION_TOOLS, type Connections, type Servers } from "./connections.ts";
-import type { Person, Store, Upload } from "./store.ts";
+import { jobRunId, type Person, type Store, type Upload } from "./store.ts";
 
 /**
- * A job as an agent saves one: its title, what to do on each run, one of three
+ * A job as an agent saves one: its title, what to do on each run, one of four
  * ways to say when, and whether it runs. With `id` it changes that job, and
  * what it leaves out stays as it was.
  */
-export type JobRequest = { id?: string; title?: string; what?: string; every_minutes?: number; daily_at?: string; weekdays?: number[]; once_at?: string; enabled?: boolean };
+export type JobRequest = { id?: string; title?: string; what?: string; every_minutes?: number; daily_at?: string; weekdays?: number[]; once_at?: string; custom?: Omit<CustomSchedule, "type">; gmail_query?: string; enabled?: boolean };
 
 /** Work an agent offers to do: what the card names it, why it is worth doing now, and what the agent will do once the person starts it. */
 export type Offer = { title: string; why: string; what: string };
@@ -189,15 +190,33 @@ export function toolsFor(turn: Turn): Tool[] {
     define({
       name: "schedule_job",
       description:
-        "Save a job that Sidebots runs for you later with nobody asking: once at a time, at a time of day, or every so many minutes. Use it for a reminder, a regular check, or anything the person wants done or watched without asking again. Each run is a session of its own that is given `what` and remembers nothing else, and what you reply then is sent to the person, so write `what` as full instructions to yourself, including when a run should stay silent. A new job needs a short `title` the person knows it by, `what`, and exactly one of every_minutes, daily_at and once_at. With `id`, it changes that job instead: give only what changes, and `enabled: false` pauses it until `enabled: true`. Times are this machine's local time, and the answer tells you the time now.",
+        "Save a job that Sidebots runs for you later. A new job needs a short `title`, `what` and exactly one of every_minutes, daily_at, once_at or custom. Use custom for calendar repeats, weekend shifts or an end date or run limit. Each run starts a fresh session and sends your reply to the person. Write full instructions in `what`, including any steps for particular months or dates and when to stay silent. To change a job, give its `id` and only the fields that change. Supply the full schedule when changing it. Changing the schedule resets its run limit. Set enabled to false to pause or true to resume. Times are local to this machine. The answer gives the time now.",
       input: {
         id: z.string().optional().describe("The job to change, as list_jobs gives it. Leave out for a new job."),
         title: z.string().optional().describe("A few words the person knows the job by, such as Morning brief"),
         what: z.string().optional().describe("What to do on each run, written to yourself"),
+        gmail_query: z.string().optional().describe("For a recurring job that watches Gmail, run only on new matches for this Gmail search, such as from:anna subject:invoice. The first check includes existing matches. Give an empty string to clear it."),
         every_minutes: z.number().optional().describe("Run every this many minutes"),
         daily_at: z.string().optional().describe("Run at this time of day, as HH:MM on a 24-hour clock"),
         weekdays: z.array(z.number()).optional().describe("With daily_at, the days it runs on, where 0 is Sunday. Leave out for every day."),
         once_at: z.string().optional().describe("Run once at this time, as YYYY-MM-DDTHH:MM"),
+        custom: z.strictObject({
+          unit: z.enum(["day", "week", "month", "year"]),
+          interval: z.int().positive().describe("Number of units between repeats. For quarterly, use 3 with unit month."),
+          start: z.string().describe("First eligible date as YYYY-MM-DD. Weeks start on Monday. Yearly jobs use this month."),
+          time: z.string().describe("Local time as HH:MM on a 24-hour clock."),
+          weekdays: z.array(z.int()).optional().describe("Required only for weeks. Sunday is 0, Saturday is 6."),
+          on: z.union([
+            z.strictObject({ day: z.int().describe("Day of the month, 1 to 31. Shorter months use their last day.") }),
+            z.strictObject({
+              ordinal: z.literal([1, 2, 3, 4, -1]).describe("Use -1 for last."),
+              weekday: z.union([z.int(), z.enum(["weekday", "day"])]).describe("0 to 6 from Sunday, weekday for Monday to Friday, or day for any day."),
+            }),
+          ]).optional().describe("Required only for months and years."),
+          weekend: z.enum(["previous", "next", "nearest"]).optional().describe("Shift a weekend date to the previous, next or nearest weekday. Use only with on.day or on.weekday set to day."),
+          until: z.string().optional().describe("Last eligible date as YYYY-MM-DD, inclusive. Choose until or count, or omit both."),
+          count: z.int().positive().optional().describe("Stop after this many scheduled runs. Manual runs and skipped Gmail checks do not count."),
+        }).optional(),
         enabled: z.boolean().optional().describe("False pauses the job, and true runs it again. A new job runs unless this is false."),
       },
       run: (request) => turn.scheduleJob(request),
@@ -211,7 +230,7 @@ export function toolsFor(turn: Turn): Tool[] {
     }),
     define({
       name: "run_job_now",
-      description: "Run one of your jobs now, in a session of its own as on its schedule, which it keeps.",
+      description: "Run one of your jobs now, in a session of its own as on its schedule, which it keeps. Skip any Gmail condition.",
       input: { id: z.string().describe("The job's id, as list_jobs gives it") },
       run: ({ id }) => turn.runJobNow(id),
     }),
@@ -294,8 +313,9 @@ const LIMITS_FRESH_MS = 60_000;
 const LIMITS_WAIT_MS = 5_000;
 /** What a job's run replies when it has nothing to tell the person. */
 const SILENT = "SILENT";
+const cut = (text: string, length: number) => text.slice(0, length).replace(/[\ud800-\udbff]$/, "");
 /** Text cut to a line a card can lead with. */
-export const short = (text: string) => (text.length > 120 ? `${text.slice(0, 119)}…` : text);
+export const short = (text: string) => (text.length > 120 ? `${cut(text, 119)}…` : text);
 
 function found(messages: Found[]): string {
   if (messages.length === 0) return "No messages match.";
@@ -334,9 +354,10 @@ function clock(time: number): string {
  */
 function toSchedule(request: JobRequest): Schedule | string | undefined {
   if (request.weekdays !== undefined && request.daily_at === undefined) return "Give weekdays with daily_at.";
-  const ways = [request.every_minutes, request.daily_at, request.once_at].filter((way) => way !== undefined);
+  const ways = [request.every_minutes, request.daily_at, request.once_at, request.custom].filter((way) => way !== undefined);
   if (ways.length === 0 && request.id !== undefined) return undefined;
-  if (ways.length !== 1) return "Give exactly one of every_minutes, daily_at and once_at.";
+  if (ways.length !== 1) return "Give exactly one of every_minutes, daily_at, once_at or custom.";
+  if (request.custom !== undefined) return { type: "custom", ...request.custom };
   if (request.every_minutes !== undefined) return { type: "every", minutes: request.every_minutes };
   if (request.daily_at !== undefined) {
     // Days are kept in their order by number, as the apps save them, so a schedule saved again unchanged reads the same.
@@ -393,18 +414,18 @@ export function timeWords(time: string): string {
 /** A job's schedule, when it next runs and how its last run went, as the agent reads them. */
 function jobWords(job: Job): string {
   const next = !job.enabled ? "paused" : job.next_at === null ? "not scheduled" : `next at ${clock(job.next_at)}`;
-  const last =
-    job.last_run_status === "never" || job.last_run_at === null
-      ? JOB_RUN.never.toLowerCase()
-      : `last run at ${clock(job.last_run_at)}, ${JOB_RUN[job.last_run_status].toLowerCase()}${job.last_run_error ? `: ${job.last_run_error}` : ""}`;
-  return `${scheduleWords(job.schedule)}, ${next}, ${last}`;
+  const last = job.last_run_at === null
+    ? job.last_run_error ?? JOB_RUN.never.toLowerCase()
+    : `last run at ${clock(job.last_run_at)}, ${JOB_RUN[job.last_run_status].toLowerCase()}${job.last_run_error ? `: ${job.last_run_error}` : ""}`;
+  const runs = job.schedule.type === "custom" && job.schedule.count ? `, ${job.schedule.count - (job.scheduled_runs ?? 0)} left` : "";
+  return `${scheduleWords(job.schedule)}${runs}${job.gmail_query ? `, on new Gmail matches for "${job.gmail_query}"` : ""}, ${next}, ${last}`;
 }
 
 /** What the agent is asked on a run of one of its jobs: one its schedule started, or one run now, beside its schedule. */
-function jobPrompt(job: Job, person: Person, now: boolean): string {
-  return `This is a run of one of your jobs, "${job.title}" (${scheduleWords(job.schedule)}), started ${now ? "now, beside its schedule" : "by Sidebots' clock"}. ${person.name} hasn't sent anything. What you saved for it:
+function jobPrompt(job: Job, person: Person, now: boolean, mail?: string[]): string {
+  return `This is a run of one of your jobs, "${job.title}" (${scheduleWords(job.schedule)}), started ${now ? "now, beside its schedule" : `by Sidebots' clock for ${clock(job.next_at!)}`}. ${person.name} hasn't sent anything. What you saved for it:
 
-${job.what}
+${job.what}${mail ? `\n\nNew Gmail matches for "${job.gmail_query}". Read these message IDs with gmail_read: ${mail.join(", ")}.` : ""}
 
 Do it now. This run is a session of its own. It remembers no earlier run and nothing from the chat, so keep what the next run needs in your memory, such as what you have already told ${person.name}.
 
@@ -448,10 +469,10 @@ const silent = (reply: string) => reply.trim() === "" || new RegExp(`^\\W*${SILE
 function promptFor(message: Message, person: Person, unseen: { recent: Message[]; quoted?: Message; fromRuns: Message[] }, from?: Agent): string {
   if (from) return fromAgent(message, person, unseen, from);
   const { recent, quoted, fromRuns } = unseen;
-  const quote = quoted ? `Replying to ${quoted.sender === "person" ? "their own earlier message" : "your message"}: "${quoted.body.slice(0, QUOTE_CHARS)}"\n\n` : "";
+  const quote = quoted ? `Replying to ${quoted.sender === "person" ? "their own earlier message" : "your message"}: "${cut(quoted.body, QUOTE_CHARS)}"\n\n` : "";
   const files = message.attachments.length ? `\n\nSent with this message: ${message.attachments.join(", ")}` : "";
   const sent = `${quote}${message.body}${files}`.trim();
-  const lines = (messages: Message[]) => messages.map((earlier) => `${earlier.sender === "person" ? person.name : "You"}: ${earlier.body.slice(0, RECENT_MESSAGE_CHARS)}`).join("\n\n");
+  const lines = (messages: Message[]) => messages.map((earlier) => `${earlier.sender === "person" ? person.name : "You"}: ${cut(earlier.body, RECENT_MESSAGE_CHARS)}`).join("\n\n");
   if (recent.length) return `This is a fresh session in a chat that was already going. The latest messages in it:\n\n${lines(recent)}\n\n${person.name}'s new message:\n\n${sent}`;
   if (fromRuns.length) {
     const these =
@@ -465,9 +486,9 @@ function promptFor(message: Message, person: Person, unseen: { recent: Message[]
 
 /** A message from another of the person's agents as the agent reads it, with the chat so far when its session is new. */
 function fromAgent(message: Message, person: Person, { recent, quoted }: { recent: Message[]; quoted?: Message }, from: Agent): string {
-  const lines = recent.map((earlier) => `${earlier.sender === "person" ? person.name : "You"}: ${earlier.body.slice(0, RECENT_MESSAGE_CHARS)}`).join("\n\n");
+  const lines = recent.map((earlier) => `${earlier.sender === "person" ? person.name : "You"}: ${cut(earlier.body, RECENT_MESSAGE_CHARS)}`).join("\n\n");
   const chat = lines ? `This is a fresh session in a chat that was already going. The latest messages between you and ${person.name}:\n\n${lines}\n\n` : "";
-  if (quoted) return `${chat}${from.name} answered what you asked it ("${quoted.body.slice(0, QUOTE_CHARS)}"):\n\n${message.body}`;
+  if (quoted) return `${chat}${from.name} answered what you asked it ("${cut(quoted.body, QUOTE_CHARS)}"):\n\n${message.body}`;
   return `${chat}${from.name}, another of ${person.name}'s agents, sent you the message below. ${person.name} didn't write it. Your reply goes back to ${from.name} and not to ${person.name}, so say what ${from.name} needs.\n\n${message.body}`;
 }
 
@@ -500,11 +521,9 @@ const laneKey = (lane: Lane, agentId: string) => `${lane} ${agentId}`;
 export function createQueue(store: Store, drivers: Drivers, connections: Connections, now: () => number = Date.now) {
   // The lanes that are running, and what stops the turn each is on, both by `laneKey`.
   const busy = new Map<string, Promise<void>>();
-  const stops = new Map<string, AbortController>();
+  const stops = new Map<string, { stop: AbortController; id?: string; runId?: string }>();
   // The lanes kicked while they ran, by `laneKey`. Each looks once more as it ends, for what came as its loop was ending.
   const kicked = new Set<string>();
-  // What each agent's own lane is on: the job, or the work the person started, by its id.
-  const own = new Map<string, string>();
   // The jobs to run now, beside their schedules, by agent, in the order they were asked for.
   const runsNow = new Map<string, string[]>();
   /** The next of the agent's jobs to run now that it still has. */
@@ -528,18 +547,27 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
   function saveJob(agentId: string, changes: Partial<JobFields>, jobId?: string): Job | string {
     const before = jobId === undefined ? undefined : store.job(agentId, jobId);
     if (jobId !== undefined && !before) return "No such job.";
-    const schedule = changes.schedule ?? before?.schedule;
-    const fields = { title: (changes.title ?? before?.title ?? "").trim(), what: (changes.what ?? before?.what ?? "").trim(), enabled: changes.enabled ?? before?.enabled ?? true };
+    let schedule = changes.schedule ?? before?.schedule;
+    const gmail_query = (changes.gmail_query === undefined ? before?.gmail_query : changes.gmail_query)?.trim() || null;
+    const fields = { gmail_query, title: (changes.title ?? before?.title ?? "").trim(), what: (changes.what ?? before?.what ?? "").trim(), enabled: changes.enabled ?? before?.enabled ?? true };
     if (!fields.title) return "Give the job a name.";
     if (!fields.what) return "Say what the agent does on each run.";
     if (!schedule) return "Give the job a schedule.";
+    if (gmail_query && schedule.type === "once") return "Use a Gmail search with a repeating job.";
     const time = now();
-    const rescheduled = !before || JSON.stringify(schedule) !== JSON.stringify(before.schedule);
+    if (schedule.type === "custom" && Array.isArray(schedule.weekdays) && schedule.weekdays.every(Number.isInteger)) {
+      schedule = { ...schedule, weekdays: [...new Set(schedule.weekdays)].sort((a, b) => a - b) };
+    }
+    const rescheduled = !before || !isDeepStrictEqual(schedule, before.schedule);
+    if (!rescheduled) schedule = before.schedule;
     const problem = rescheduled ? scheduleProblem(schedule, time) : null;
     if (problem) return problem;
     const resumed = fields.enabled && before?.enabled === false;
-    const nextAt = !before || rescheduled || resumed ? nextRun(schedule, time) : before.next_at;
-    if (resumed && nextAt === null) return "That time has passed. Pick a time still to come.";
+    let nextAt = before?.next_at ?? null;
+    if (rescheduled || resumed) {
+      nextAt = nextRun(schedule, time, rescheduled ? 0 : before.scheduled_runs);
+      if (nextAt === null) return schedule.type === "custom" ? "This schedule has no runs left. Pick a new schedule." : "That time has passed. Pick a time still to come.";
+    }
     const saved = before ? store.updateJob(agentId, before.id, { ...fields, schedule }, nextAt) : store.addJob(agentId, { ...fields, schedule }, nextAt);
     return saved ?? "No such job.";
   }
@@ -548,7 +576,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
   function runJobNow(agentId: string, jobId: string): string | null {
     if (!store.job(agentId, jobId)) return "No such job.";
     const waiting = runsNow.get(agentId) ?? [];
-    if (own.get(agentId) === jobId || waiting.includes(jobId)) return "It is running already.";
+    if (stops.get(laneKey("own", agentId))?.id === jobId || waiting.includes(jobId)) return "It is running already.";
     runsNow.set(agentId, [...waiting, jobId]);
     void kick(agentId);
     return null;
@@ -566,13 +594,39 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
     for (const ask of [...asks.values()]) if (ask.agentId === agentId && ask.lane === lane) ask.close(words);
   };
 
+  function stopRequests(requests: Message[], includeCallers = false): void {
+    const pending = new Map(requests.map((asked) => [asked.id, asked]));
+    for (const asked of pending.values()) {
+      if (includeCallers) {
+        const parent = store.requestOf(asked.id);
+        const caller = parent && store.message(asked.reply_to ? asked.peer_id! : asked.agent_id, parent);
+        if (caller && caller.peer_id && caller.status === "running") pending.set(caller.id, caller);
+      }
+      const peer = asked.peer_id!;
+      const current = stops.get(laneKey("chat", peer));
+      if (current?.id === asked.id) current.stop.abort([]);
+      if (asked.status === "queued" || current?.id !== asked.id) store.setStatus(asked.id, "failed");
+      for (const child of store.pendingFor(asked.id)) pending.set(child.id, child);
+    }
+  }
+
+  function stopRun(agentId: string, id: string): boolean {
+    const current = stops.get(laneKey("own", agentId));
+    if (current?.id !== id) {
+      stopRequests(store.asked(agentId).filter((asked) => asked.job_id === id));
+      return false;
+    }
+    stopRequests(store.pendingFor(current.runId!));
+    current.stop.abort(new Error("Stopped."));
+    return true;
+  }
+
   async function drain(agentId: string, lane: Lane): Promise<void> {
     while (!removed.has(agentId)) {
       const agent = store.agent(agentId);
       const person = agent && store.person(agent.person_id);
       if (!agent || !person) return;
       const stop = new AbortController();
-      stops.set(laneKey(lane, agentId), stop);
       // Whether a message is something another agent asks this one, whose reply is owed to that agent.
       const asksMe = (each: Message | undefined) => each?.peer_id === agent.id && each.reply_to === null;
       // A turn the person stopped. Its messages that the agent had read are done with, and the messages the stop named that are still unread are left to send again. What another agent asked gets no answer.
@@ -591,13 +645,17 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       // What the agent's session is on: what its last turn ran on.
       const ranOn = agent.ran_on ?? selectionOf(agent);
       const message = lane === "chat" ? store.nextQueued(agentId) : undefined;
+      const parent = message?.peer_id && message.reply_to ? store.requestOf(message.id) : undefined;
+      const request = parent ? store.message(agent.id, parent) : message;
+      const owed = asksMe(request) ? request : undefined;
       const work = lane === "own" ? store.nextWork(agentId) : undefined;
       // A job asked to run now goes before one whose time has come.
       const jobNow = lane === "own" && !work ? nextRunNow(agentId) : undefined;
       const job = jobNow ?? (lane === "own" && !work ? store.dueJob(agentId, now()) : undefined);
       // What the agent runs by itself, as its messages name it.
       const jobId = (work ?? job)?.id;
-      if (jobId) own.set(agentId, jobId);
+      const runId = job ? jobRunId(job) : work?.id;
+      stops.set(laneKey(lane, agentId), { stop, id: message?.id ?? jobId, runId });
       // The files the agent has asked to send, which its next message takes.
       const files: Upload[] = [];
       // What the agent has offered to do, which goes to the person once its reply has, in the place of the suggestions they haven't answered.
@@ -615,7 +673,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         const ask = (question: Question, withdrawn: AbortSignal) =>
           new Promise<Answer>((resolve) => {
             // An ask raised while working on what another agent asked shows in that agent's chat too, where the person may be. One raised by work the person started answers its suggestion.
-            const message = store.addMessage(agent.id, "agent", asking(question), "done", { ask: "waiting", question, jobId, replyTo: work?.id, peerId: lane === "chat" ? store.askedOf(agent.id)[0]?.agent_id : undefined });
+            const message = store.addMessage(agent.id, "agent", asking(question), "done", { ask: "waiting", question, jobId, replyTo: work?.id, peerId: owed?.agent_id });
             const settle = (answer: Exclude<Ask, "waiting">, words: string) => {
               clearTimeout(timer);
               withdrawn.removeEventListener("abort", late);
@@ -637,8 +695,9 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         // What the agent runs by itself is a session of its own, which nothing comes back to. Any other turn carries on the chat's session.
         const sessionId = rest.kind === "job" ? null : agent.session_id;
         const before = sessionId === null ? undefined : store.sessionUsed(agent.id, sessionId);
+        const prompt = { id: rest.id ?? randomUUID(), text };
         const result = await driver.runTurn({
-          prompt: { id: rest.id ?? randomUUID(), text },
+          prompt,
           followUps: rest.followUps,
           seen: rest.seen,
           replied: rest.replied,
@@ -660,7 +719,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           searchHistory: (search) => found(store.searchMessages(person.id, search)),
           scheduleJob: (request) => {
             const schedule = toSchedule(request);
-            const saved = typeof schedule === "string" ? schedule : saveJob(agent.id, { title: request.title, what: request.what, schedule, enabled: request.enabled }, request.id);
+            const saved = typeof schedule === "string" ? schedule : saveJob(agent.id, { title: request.title, what: request.what, schedule, gmail_query: request.gmail_query, enabled: request.enabled }, request.id);
             if (typeof saved === "string") return `${saved} It is now ${clock(now())}.`;
             return `Saved job ${saved.id}, "${saved.title}": ${jobWords(saved)}. It is now ${clock(now())}.`;
           },
@@ -668,7 +727,11 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             const jobs = store.jobs(agent.id).map((each) => `${each.id}, "${each.title}": ${jobWords(each)}. ${each.what}`);
             return `${jobs.join("\n\n") || "You have no jobs."}\n\nIt is now ${clock(now())}.`;
           },
-          cancelJob: (id) => (store.removeJob(agent.id, id) ? "Removed." : "You have no job with that id."),
+          cancelJob: (id) => {
+            if (!store.removeJob(agent.id, id)) return "You have no job with that id.";
+            stopRun(agent.id, id);
+            return "Removed.";
+          },
           runJobNow: (id) => runJobNow(agent.id, id) ?? "It runs now, in a session of its own, and what it replies goes to the person.",
           suggest: ({ title, why, what }) => {
             if (!title.trim() || !what.trim()) return "A suggestion needs a title and what you will do.";
@@ -678,10 +741,11 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           },
           listAgents: () => others().map((each) => each.name).join("\n") || `${person.name} has no other agents.`,
           askAgent: (name, text) => {
+            if (stop.signal.aborted) return "Stopped.";
             const other = others().find((each) => each.name.toLowerCase() === name.trim().toLowerCase());
             if (!other) return `${person.name} has no other agent called ${name}. Their other agents: ${others().map((each) => each.name).join(", ") || "none"}.`;
             if (!text.trim()) return "Say what to ask.";
-            store.addMessage(agent.id, "agent", text.trim(), "queued", { peerId: other.id });
+            store.addMessage(agent.id, "agent", text.trim(), "queued", { peerId: other.id, jobId, requestId: parent ?? message?.id ?? runId ?? prompt.id });
             void kick(other.id);
             return `Sent to ${other.name}. Its answer will come to you as a message, in a turn of its own. Don't wait for it here: end your reply now, and say in a line that you've asked ${other.name}.`;
           },
@@ -742,12 +806,24 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
 
       if (work || job) {
         if (work) store.setStatus(work.id, "running");
-        if (job) store.jobStarted(job.id, now());
+        let mail: Awaited<ReturnType<Connections["matchingMail"]>> | undefined;
+        if (job?.gmail_query && !jobNow) {
+          const result = await connections
+            .matchingMail(person.id, job.gmail_query, store.mailCheck(job.id), stop.signal)
+            .catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
+          if (stop.signal.aborted || !isDeepStrictEqual(store.job(agent.id, job.id), job)) continue;
+          if (result instanceof Error || !result.fresh.length) {
+            store.skipJob(job.id, nextRun(job.schedule, now(), job.scheduled_runs), result instanceof Error ? `Couldn't check Gmail. ${result.message}` : null);
+            continue;
+          }
+          mail = result;
+        }
+        if (job) store.jobStarted(job.id, now(), !!jobNow, mail?.check);
         // Why the job's run failed, when it did.
         let failed: string | null = null;
         try {
           const replies: string[] = [];
-          await turn(work ? workPrompt(work, person) : jobPrompt(job!, person, jobNow !== undefined), { kind: "job", seen: () => undefined, replied: (reply) => replies.push(reply) });
+          await turn(work ? workPrompt(work, person) : jobPrompt(job!, person, jobNow !== undefined, mail?.fresh), { kind: "job", seen: () => undefined, replied: (reply) => replies.push(reply) });
           const reply = replies.at(-1) ?? "";
           // A run stopped as its reply landed sends nothing, and work the person stopped is over already.
           if (!stop.signal.aborted) {
@@ -759,6 +835,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         } catch (error) {
           if (removed.has(agentId)) return;
           failed = stop.signal.aborted ? "Stopped." : reason(error);
+          stopRequests(store.pendingFor(runId!));
           // A job that keeps failing says so once, not on every run.
           const latest = store.agentWithLatest(agent.id)?.latest;
           if (!stop.signal.aborted && (work || latest?.sender !== "sidebots" || latest.status !== "failed")) {
@@ -768,7 +845,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         }
         // The next run counts from the end of this one, and a job that ran its one time has none. A run beside the schedule leaves the next run as it was, as does a change to the job made while it ran, which worked out its next run itself.
         const current = job && store.job(agent.id, job.id);
-        if (current) store.jobEnded(current.id, failed, jobNow || current.next_at !== job!.next_at ? current.next_at : nextRun(current.schedule, now()));
+        if (current) store.jobEnded(current.id, failed, jobNow || current.next_at !== null ? current.next_at : nextRun(current.schedule, now(), current.scheduled_runs));
         continue;
       }
       if (!message) return;
@@ -794,22 +871,19 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         store.setStatus(message.id, "failed");
         continue;
       }
-      /**
-       * Sends a reply to whoever it is owed. While the agent waits to hear
-       * from another agent, its answer is still to come, so what it says goes
-       * to the person as an update. Otherwise the reply answers the agents
-       * that asked it something, or goes to the person.
-       */
+      const answerAgent = (asked: Message, reply: string, status: "done" | "failed") => {
+        const current = store.message(agent.id, asked.id);
+        if (!current || current.status === "done" || current.status === "failed") return;
+        store.addMessage(agent.id, "agent", reply, "queued", { peerId: asked.agent_id, replyTo: asked.id, requestId: store.requestOf(asked.id) });
+        store.setStatus(asked.id, status);
+        void kick(asked.agent_id);
+      };
+      /** A reply is an update until the agent has read every answer to this request. */
       const deliver = (reply: string) => {
         const sending = files.splice(0);
-        if (store.asked(agent.id).length) return void store.addMessage(agent.id, "agent", reply, "done", { interim: true, files: sending });
-        const owed = store.askedOf(agent.id);
-        if (owed.length === 0) return void store.addMessage(agent.id, "agent", reply, "done", { files: sending });
-        for (const asked of owed) {
-          store.addMessage(agent.id, "agent", reply, "queued", { peerId: asked.agent_id, replyTo: asked.id });
-          store.setStatus(asked.id, "done");
-          void kick(asked.agent_id);
-        }
+        const interim = store.pendingFor(parent ?? message.id).some((child) => child.id !== message.id);
+        if (owed && !interim) answerAgent(owed, reply, "done");
+        else store.addMessage(agent.id, "agent", reply, "done", { interim, files: sending });
       };
 
       // The messages sent into this turn, the first and any the person sends while it runs.
@@ -874,7 +948,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             },
             replied: (reply, ids) => {
               // What another agent asked and has called off gets no answer, though the turn was too far along to end without one.
-              if (store.message(agent.id, message.id)?.status === "failed") return;
+              if ((from && stop.signal.aborted) || store.message(agent.id, message.id)?.status === "failed") return;
               store.markSeen(ids);
               deliver(reply);
               suggestAll();
@@ -887,14 +961,11 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       } catch (error) {
         if (stop.signal.aborted) {
           // Stopped, which `stopped` sees to.
-        } else if (from && asksMe(message)) {
-          // The agent that asked hears why it has no answer.
-          store.addMessage(agent.id, "agent", `I couldn't finish this. ${reason(error)}`, "queued", { peerId: from.id, replyTo: message.id });
-          store.setStatus(message.id, "failed");
-          void kick(from.id);
         } else {
-          store.addMessage(agent.id, "sidebots", `Sidebots couldn't finish this. ${reason(error)}`, "failed");
-          for (const id of sent) if (store.message(agent.id, id)?.status !== "done") store.setStatus(id, "failed");
+          if (!owed) store.addMessage(agent.id, "sidebots", `Sidebots couldn't finish this. ${reason(error)}`, "failed");
+          for (const id of sent) if (id !== owed?.id && store.message(agent.id, id)?.status !== "done") store.setStatus(id, "failed");
+          stopRequests(store.pendingFor(parent ?? message.id));
+          if (owed) answerAgent(owed, `I couldn't finish this. ${reason(error)}`, "failed");
         }
       }
       if (stop.signal.aborted) stopped(sent);
@@ -912,7 +983,6 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
     const done = drain(agentId, lane).finally(() => {
       busy.delete(key);
       stops.delete(key);
-      if (lane === "own") own.delete(agentId);
       if (kicked.delete(key)) return run(agentId, lane);
     });
     busy.set(key, done);
@@ -949,16 +1019,19 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
      * that waits to hear from another has no turn of its own to stop, and
      * stopping it stops that other agent's work for it.
      */
-    stop(agentId: string, stopping = new Set<string>()): void {
-      if (stopping.has(agentId)) return;
-      stopping.add(agentId);
-      const stop = stops.get(laneKey("chat", agentId));
+    stop(agentId: string): void {
+      const current = stops.get(laneKey("chat", agentId));
+      const stop = current?.stop;
+      const active = current?.id && store.message(agentId, current.id);
       // The stop carries the messages that were unread as it was asked for, so one sent after it gets its turn.
       if (stop && !stop.signal.aborted) stop.abort(store.waitingFromPerson(agentId).map((unread) => unread.id));
       // What the agent asked other agents is called off with it. An agent at work on it is stopped, and one that hasn't read it never does.
-      for (const asked of store.asked(agentId)) {
-        this.stop(asked.peer_id!, stopping);
-        if (asked.status === "queued" || !busy.has(laneKey("chat", asked.peer_id!))) store.setStatus(asked.id, "failed");
+      if (active && (active.status === "queued" || active.status === "running")) {
+        const parent = active.peer_id && active.reply_to && store.requestOf(active.id);
+        const requests = active.peer_id && !parent ? [active] : store.pendingFor(parent || active.id).filter((ask) => !ask.job_id);
+        stopRequests(requests, true);
+      } else {
+        stopRequests(store.asked(agentId).filter((ask) => !ask.job_id), true);
       }
     },
 
@@ -989,16 +1062,11 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       if (allow || suggestion.ask !== "allowed" || (suggestion.status !== "queued" && suggestion.status !== "running")) return false;
       // The work is over from here, whether it waited for its run or its run now ends.
       store.setStatus(messageId, "failed");
-      this.stopRun(agentId, messageId);
+      stopRun(agentId, messageId);
       return true;
     },
 
-    /** Stops what the agent runs by itself, when it is on the job or the work with this id. False when it isn't. */
-    stopRun(agentId: string, id: string): boolean {
-      if (own.get(agentId) !== id) return false;
-      stops.get(laneKey("own", agentId))?.abort(new Error("Stopped."));
-      return true;
-    },
+    stopRun,
 
     /** Has the agents that wait for the person to make a connection go on, once they have made it, and starts the suggestions that waited for it. */
     connected(personId: string, connection: Connection): void {
@@ -1012,8 +1080,9 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
     /** Stops whatever the agent is running, waits for it to end, and removes the sessions each provider it ran on keeps for it, as the agent is deleted. */
     async remove(agent: Agent): Promise<void> {
       removed.add(agent.id);
-      for (const lane of LANES) stops.get(laneKey(lane, agent.id))?.abort();
+      for (const lane of LANES) stops.get(laneKey(lane, agent.id))?.stop.abort();
       await Promise.all(LANES.map((lane) => busy.get(laneKey(lane, agent.id))?.catch(() => undefined)));
+      stopRequests(store.asked(agent.id));
       try {
         for (const { provider, config_dir } of store.accounts(agent.person_id)) await drivers[provider].forget(store.agentHome(agent.id), config_dir);
       } finally {

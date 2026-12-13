@@ -10,7 +10,7 @@ import { confirmRemoveConnection, problem } from "@/lib/alerts";
 import { ApiError, UPDATE } from "@/lib/api";
 import { haptics } from "@/lib/haptics";
 import { SHOW } from "@/lib/motion";
-import { connect, loadConnections, useConnections } from "@/lib/state";
+import { connect, loadConnections, useConnections, useSignIn } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
 /**
@@ -59,24 +59,25 @@ export default function ConnectionsPage() {
 /** One app: its logo, its name, what connecting it allows or the account it is connected as, and Connect or Remove. */
 function ConnectionRow({ connected }: { connected: Connected }) {
   const theme = useTheme();
-  const [connecting, setConnecting] = useState(false);
+  const active = useSignIn();
+  const waiting = active?.connection === connected.connection ? active : null;
+  const disabled = !!active && !waiting?.cancel && !connected.account;
   const onPress = () => {
     haptics.select();
     if (connected.account) return confirmRemoveConnection(connected);
-    setConnecting(true);
+    if (waiting) return waiting.cancel?.();
     connect(connected.connection)
-      .catch((reason) => problem("Couldn't connect", reason))
-      .finally(() => setConnecting(false));
+      .catch((reason) => problem("Couldn't connect", reason));
   };
   return (
     <View style={styles.row}>
       <BrandLogo logo={connected.logo} size={LOGO} />
       <View style={styles.about}>
         <Text style={[styles.name, { color: theme.ink }]}>{connected.name}</Text>
-        <FadingText style={[styles.note, { color: theme.ink2 }]}>{connected.account ? `Connected as ${connected.account}` : connected.allows}</FadingText>
+        <FadingText style={[styles.note, { color: theme.ink2 }]}>{waiting?.status ?? (connected.account ? `Connected as ${connected.account}` : connected.allows)}</FadingText>
       </View>
-      <Pressable onPress={onPress} disabled={connecting} accessibilityRole="button" hitSlop={10} style={({ pressed }) => ({ opacity: pressed || connecting ? 0.6 : 1 })}>
-        <FadingText style={[styles.action, { color: connected.account ? theme.danger : theme.tintInk }]}>{connected.account ? "Remove" : "Connect"}</FadingText>
+      <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" hitSlop={10} style={({ pressed }) => ({ opacity: pressed || disabled ? 0.6 : 1 })}>
+        <FadingText style={[styles.action, { color: connected.account ? theme.danger : theme.tintInk }]}>{waiting ? "Cancel" : connected.account ? "Remove" : "Connect"}</FadingText>
       </Pressable>
     </View>
   );

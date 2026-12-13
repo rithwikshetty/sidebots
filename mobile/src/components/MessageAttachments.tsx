@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -18,10 +18,11 @@ import { Directory, File, Paths } from "expo-file-system";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
-import { Maximize2, Share as ShareIcon, X } from "lucide-react-native";
+import { Maximize2, RotateCw, Share as ShareIcon, X } from "lucide-react-native";
 import { fileKind, fileMeta, pageStyle, pageTitle } from "@client/files";
 import { EdgeFade } from "@/components/EdgeFade";
 import { IconButton } from "@/components/IconButton";
+import { problem } from "@/lib/alerts";
 import { FILE_ICONS } from "@/lib/files";
 import { haptics } from "@/lib/haptics";
 import { useWindowControls } from "@/lib/layout";
@@ -61,7 +62,7 @@ function photoFrame(shape: { width: number; height: number } | undefined, box: n
   return clamped > 1 ? { width: Math.round(box / clamped), height: box } : { width: box, height: Math.round(box * clamped) };
 }
 
-/** Saves a sent file on the phone, so the share sheet can hand it on and a page can be read. */
+/** Saves a sent file on the phone, so the share sheet can hand it on and a page can be read. It fails, with words for the person, when the computer doesn't send it. */
 async function local(item: Shown): Promise<string> {
   if (!item.uri.startsWith("http")) return item.uri;
   const folder = new Directory(Paths.cache, "sent");
@@ -70,12 +71,16 @@ async function local(item: Shown): Promise<string> {
   const kept = new File(folder, item.uri.split("/").pop() ?? item.name);
   if (kept.exists) return kept.uri;
   // Two fetches of one file at once both land, the second in the first's place.
-  const file = await File.downloadFileAsync(item.uri, kept, { idempotent: true, headers: item.headers });
+  const file = await File.downloadFileAsync(item.uri, kept, { idempotent: true, headers: item.headers }).catch(() => {
+    throw new Error("Your phone couldn't get it from your computer. Check that the computer is on and Sidebots is running there, then try again.");
+  });
   return file.uri;
 }
 
+/** Hands a sent file to the share sheet, and says why when the phone couldn't get it. */
 async function share(item: Shown): Promise<void> {
-  await Share.share({ url: await local(item) }).catch(() => undefined);
+  const file = await local(item).catch((failure) => problem("Couldn't open it", failure));
+  if (file) await Share.share({ url: file }).catch(() => undefined);
 }
 
 /**
@@ -83,42 +88,69 @@ async function share(item: Shown): Promise<void> {
  * in its own shape, or a row of square tiles. A tap opens them full screen.
  */
 export function MessagePhotos({ photos, end }: { photos: Shown[]; end: boolean }) {
-  const theme = useTheme();
   const [viewing, setViewing] = useState<number | null>(null);
   const [, redraw] = useState(0);
   const lone = photos.length === 1 ? photoFrame(shapes.get(photos[0].uri), PHOTO_BOX) : null;
   return (
     <View style={[styles.photos, { justifyContent: end ? "flex-end" : "flex-start" }]}>
       {photos.map((photo, index) => (
-        <Pressable
+        <PhotoTile
           key={photo.uri}
-          onPress={() => {
-            haptics.select();
-            setViewing(index);
-          }}
-          accessibilityRole="imagebutton"
-          accessibilityLabel={photo.name}
-          accessibilityHint="Opens it full screen"
-          style={[styles.tile, { width: lone?.width ?? PHOTO_TILE, height: lone?.height ?? PHOTO_TILE, backgroundColor: theme.field }]}>
-          <Image
-            source={{ uri: photo.uri, headers: photo.headers }}
-            contentFit="cover"
-            transition={120}
-            style={StyleSheet.absoluteFill}
-            onLoad={({ source }) => {
-              if (shapes.has(photo.uri)) return;
-              shapes.set(photo.uri, { width: source.width, height: source.height });
-              if (lone) redraw((n) => n + 1);
-            }}
-          />
-        </Pressable>
+          photo={photo}
+          frame={lone ?? { width: PHOTO_TILE, height: PHOTO_TILE }}
+          onOpen={() => setViewing(index)}
+          onShape={lone ? () => redraw((n) => n + 1) : undefined}
+        />
       ))}
       {viewing !== null ? <PhotoViewer photos={photos} start={viewing} onClose={() => setViewing(null)} /> : null}
     </View>
   );
 }
 
-/** One page of the viewer: pinch to zoom, pull down to close. */
+/** One photo in a message. One that didn't load shows Try again in its place, and a tap loads it again. */
+function PhotoTile({ photo, frame, onOpen, onShape }: { photo: Shown; frame: { width: number; height: number }; onOpen: () => void; onShape?: () => void }) {
+  const theme = useTheme();
+  const [failed, setFailed] = useState(false);
+  const [tries, setTries] = useState(0);
+  return (
+    <Pressable
+      onPress={() => {
+        haptics.select();
+        if (!failed) return onOpen();
+        setFailed(false);
+        setTries((n) => n + 1);
+      }}
+      accessibilityRole={failed ? "button" : "imagebutton"}
+      accessibilityLabel={failed ? `${photo.name} didn't load` : photo.name}
+      accessibilityHint={failed ? "Loads it again" : "Opens it full screen"}
+      style={[styles.tile, frame, { backgroundColor: theme.field }]}>
+      {failed ? (
+        <View style={styles.tileFailed}>
+          <RotateCw size={18} strokeWidth={2} color={theme.ink2} />
+          <Text maxFontSizeMultiplier={1.3} style={[styles.tileFailedText, { color: theme.ink2 }]}>
+            Try again
+          </Text>
+        </View>
+      ) : (
+        <Image
+          key={tries}
+          source={{ uri: photo.uri, headers: photo.headers }}
+          contentFit="cover"
+          transition={120}
+          style={StyleSheet.absoluteFill}
+          onLoad={({ source }) => {
+            if (shapes.has(photo.uri)) return;
+            shapes.set(photo.uri, { width: source.width, height: source.height });
+            onShape?.();
+          }}
+          onError={() => setFailed(true)}
+        />
+      )}
+    </Pressable>
+  );
+}
+
+/** One page of the viewer: pinch to zoom, pull down to close. A photo that didn't load offers to load it again. */
 function ViewerPage({ photo, width, height, reservedTop, reservedBottom, onClose }: {
   photo: Shown;
   width: number;
@@ -128,7 +160,8 @@ function ViewerPage({ photo, width, height, reservedTop, reservedBottom, onClose
   onClose: () => void;
 }) {
   const theme = useTheme();
-  const [loaded, setLoaded] = useState(false);
+  const [state, setState] = useState<"loading" | "shown" | "failed">("loading");
+  const [tries, setTries] = useState(0);
   const zoomed = useRef(false);
   const onScrollEndDrag = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, zoomScale } = event.nativeEvent;
@@ -155,8 +188,36 @@ function ViewerPage({ photo, width, height, reservedTop, reservedBottom, onClose
       }}
       scrollEventThrottle={32}>
       <View style={box}>
-        <Image source={{ uri: photo.uri, headers: photo.headers }} contentFit="contain" transition={200} style={StyleSheet.absoluteFill} onLoad={() => setLoaded(true)} accessibilityLabel={photo.name} />
-        {loaded ? null : <ActivityIndicator style={StyleSheet.absoluteFill} color={theme.viewerInk} />}
+        {state === "failed" ? (
+          <View style={styles.viewerFailed}>
+            <Text style={[styles.viewerFailedText, { color: theme.viewerInk }]}>Couldn’t load this photo.</Text>
+            <IconButton
+              icon={RotateCw}
+              label="Try again"
+              onPress={() => {
+                setState("loading");
+                setTries((n) => n + 1);
+              }}
+              variant="overlay"
+              iconSize={20}
+              size={44}
+            />
+          </View>
+        ) : (
+          <>
+            <Image
+              key={tries}
+              source={{ uri: photo.uri, headers: photo.headers }}
+              contentFit="contain"
+              transition={200}
+              style={StyleSheet.absoluteFill}
+              onLoad={() => setState("shown")}
+              onError={() => setState("failed")}
+              accessibilityLabel={photo.name}
+            />
+            {state === "shown" ? null : <ActivityIndicator style={StyleSheet.absoluteFill} color={theme.viewerInk} />}
+          </>
+        )}
       </View>
     </ScrollView>
   );
@@ -350,18 +411,17 @@ export function MessagePage({ page }: { page: Shown }) {
   const [failed, setFailed] = useState(false);
   const [measured, setMeasured] = useState(pageHeights.get(page.uri));
   const [full, setFull] = useState(false);
+  const fetchPage = useEffectEvent(() => local(page).then(async (file) => ({ html: await new File(file).text(), file })));
   useEffect(() => {
     if (pages.has(page.uri)) return;
     let showing = true;
-    local(page)
-      .then(async (file) => ({ html: await new File(file).text(), file }))
-      .then(
-        (fetched) => {
-          pages.set(page.uri, fetched);
-          if (showing) setSaved(fetched);
-        },
-        () => showing && setFailed(true),
-      );
+    fetchPage().then(
+      (fetched) => {
+        pages.set(page.uri, fetched);
+        if (showing) setSaved(fetched);
+      },
+      () => showing && setFailed(true),
+    );
     return () => {
       showing = false;
     };
@@ -432,8 +492,12 @@ function FullScreenPage({ page, title, html, onClose }: { page: Shown; title: st
 const styles = StyleSheet.create({
   photos: { flexDirection: "row", flexWrap: "wrap", gap: 4, maxWidth: PHOTO_TILE * 3 + 8 },
   tile: { borderRadius: 16, borderCurve: "continuous", overflow: "hidden" },
+  tileFailed: { flex: 1, alignItems: "center", justifyContent: "center", gap: 4, padding: 6 },
+  tileFailedText: { fontSize: 13, lineHeight: 18, fontWeight: "500", textAlign: "center" },
   page: { flexGrow: 1, alignItems: "center", justifyContent: "center" },
   viewer: { flex: 1 },
+  viewerFailed: { ...StyleSheet.absoluteFill, alignItems: "center", justifyContent: "center", gap: 14, paddingHorizontal: 24 },
+  viewerFailedText: { fontSize: 15, lineHeight: 20, textAlign: "center" },
   viewerTop: { position: "absolute", left: 0, right: 0, top: 0, flexDirection: "row", alignItems: "center", paddingHorizontal: 16, gap: 12 },
   viewerTitle: { flex: 1, textAlign: "center", fontWeight: "500", fontSize: 15, lineHeight: 20 },
   viewerSpacer: { width: 36 },

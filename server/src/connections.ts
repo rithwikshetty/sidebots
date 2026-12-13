@@ -7,8 +7,8 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
-import { CONNECTIONS, type Connected, type Connection, type SignIn } from "./contract.ts";
-import type { Store } from "./store.ts";
+import { CONNECTIONS, SIGN_IN, SIGN_IN_MS, signInReply, type Connected, type Connection, type SignIn } from "./contract.ts";
+import type { Store, MailCheck, Device } from "./store.ts";
 
 /** What a maker's token address answers when it grants: a token that works for `expires_in` seconds, the one that outlasts it, what they let their holder do, and who signed in: to Google, in `id_token`, and to Notion, the workspace they chose. */
 type Granted = { access_token: string; expires_in: number; refresh_token?: string; scope?: string; id_token?: string; workspace_name?: string };
@@ -36,6 +36,7 @@ const NOTION = "https://mcp.notion.com/mcp";
 type SignInWith = {
   name: string;
   authorize: string;
+  issuer: string;
   asks: Record<string, string>;
   token: string;
   scopes: string[];
@@ -48,7 +49,7 @@ type SignInWith = {
 const MAKERS: Record<"google" | "notion", SignInWith> = {
   google: {
     name: "Google",
-    authorize: "https://accounts.google.com/o/oauth2/v2/auth",
+    ...SIGN_IN.google,
     // Offline access has Google grant a token that lasts, and asking for consent has it grant one at every sign-in, not only the first.
     asks: { access_type: "offline", prompt: "consent" },
     token: "https://oauth2.googleapis.com/token",
@@ -56,20 +57,16 @@ const MAKERS: Record<"google" | "notion", SignInWith> = {
     scopes: ["openid", "email"],
     // The id token names the account. It comes straight from Google, so there is no signature to check.
     account: (granted) => (JSON.parse(Buffer.from(granted.id_token?.split(".")[1] ?? "", "base64url").toString() || "{}") as { email?: string }).email,
-    // Google's address for the client of an iOS app: the client id, turned about.
-    redirect: (client) => `${client.split(".").reverse().join(".")}:/oauth2redirect`,
   },
   notion: {
     name: "Notion",
-    authorize: "https://mcp.notion.com/authorize",
+    ...SIGN_IN.notion,
     asks: {},
     token: "https://mcp.notion.com/token",
     scopes: ["default"],
     resource: NOTION,
     // Notion names the workspace the person signed in to, and not the person.
     account: (granted) => granted.workspace_name,
-    // Notion reads the client from a file, whose address is the client id, and the file lists this address. It is no one app's: the sheet iOS signs in with hands it to the app that opened it.
-    redirect: () => "app.sidebots:/oauth2redirect",
   },
 };
 type Maker = keyof typeof MAKERS;
@@ -134,6 +131,8 @@ function mailWords(mail: Mail): string {
 /** A search with each day it looks before or after as the instant that day starts by this machine's clock. Gmail reads a day alone as one that starts at midnight in California. */
 const byThisClock = (query: string) =>
   query.replace(/\b(after|before|newer|older):(\d{4})[/-](\d{1,2})[/-](\d{1,2})\b/gi, (_, word: string, year: string, month: string, day: string) => `${word}:${Math.floor(new Date(Number(year), Number(month) - 1, Number(day)).getTime() / 1000)}`);
+const searchMail = (call: Call, query: string, most: number) =>
+  call<{ messages?: { id: string }[]; nextPageToken?: string }>(`${GMAIL}/messages?${new URLSearchParams({ q: byThisClock(query), maxResults: String(most) })}`);
 /** A value as one line of a mail's header. */
 const oneLine = (value: string) => value.replace(/[\r\n]+/g, " ").trim();
 /** A subject as a mail's header carries it: as it is in ASCII, and encoded otherwise. */
@@ -247,7 +246,7 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
           most: z.number().optional().describe("How many to answer at most, up to 25. 10 when left out."),
         },
         run: async ({ query, most = 10 }, call) => {
-          const { messages = [], nextPageToken } = await call<{ messages?: { id: string }[]; nextPageToken?: string }>(`${GMAIL}/messages?${new URLSearchParams({ q: byThisClock(query), maxResults: String(Math.min(Math.max(Math.trunc(most), 1), 25)) })}`);
+          const { messages = [], nextPageToken } = await searchMail(call, query, Math.min(Math.max(Math.trunc(most), 1), 25));
           const found = await Promise.all(messages.map(({ id }) => call<Mail>(`${GMAIL}/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date`)));
           const more = nextPageToken ? ["More mail matches than this. Ask for more at once, up to 25, or search for less."] : [];
           return (
@@ -420,8 +419,6 @@ const allowsAll = (connection: Connection, granted: Granted) => APPS[connection]
 /** Every connection's tools, each with the connection it is of. */
 export const CONNECTION_TOOLS = (Object.keys(APPS) as Connection[]).flatMap((connection) => APPS[connection].tools.map((tool) => ({ ...tool, connection })));
 
-// How long a sign-in a phone started stays open.
-const SIGN_IN_MS = 10 * 60_000;
 // A token can go to a turn for as long as the turn runs, so one in hand with less than this left is replaced.
 const TURN_MS = 30 * 60_000;
 // How long a maker has to answer a request for tokens, since a turn waits for it before it starts.
@@ -435,9 +432,8 @@ const GRANT_MS = 10_000;
  * maker's tokens and keeps the one that lasts. From then on every agent of
  * the person's can `use` the connection's tools.
  */
-export function createConnections(store: Store, clients: Partial<Record<Maker, string>>, request: typeof fetch = fetch, now: () => number = Date.now) {
-  // The sign-ins that phones have started and not finished, by the `state` each sent the maker's page off with.
-  const signIns = new Map<string, { personId: string; connection: Connection; verifier: string; until: number }>();
+export function createConnections(store: Store, clients: Partial<Record<Maker | "googleMac", string>>, request: typeof fetch = fetch, now: () => number = Date.now) {
+  const signIns = new Map<string, { state: string; device?: string; client: string; redirect: string; verifier: string; until: number }>();
   // The token each connection is asking its app with, until it runs out, and the next one while its maker is asked for it.
   const tokens = new Map<string, { token: string; until: number }>();
   const renewals = new Map<string, Promise<string>>();
@@ -446,8 +442,12 @@ export function createConnections(store: Store, clients: Partial<Record<Maker, s
   /** Asks a maker for tokens. */
   const grant = async (maker: Maker, fields: Record<string, string>): Promise<Granted | Refused> => {
     const { token, resource } = MAKERS[maker];
-    const asked = { method: "POST", body: new URLSearchParams({ client_id: clients[maker] ?? "", ...(resource && { resource }), ...fields }), signal: AbortSignal.timeout(GRANT_MS) };
-    return (await request(token, asked)).json() as Promise<Granted | Refused>;
+    const asked: RequestInit = { method: "POST", redirect: "error", body: new URLSearchParams({ client_id: clients[maker] ?? "", ...(resource && { resource }), ...fields }), signal: AbortSignal.timeout(GRANT_MS) };
+    const response = await request(token, asked);
+    const result = await response.json() as Granted | Refused;
+    if (result && "error" in result) return result;
+    if (!response.ok || !result?.access_token || !(result.expires_in > 0)) throw new Error(`${MAKERS[maker].name} didn't return a usable sign-in. Try again.`);
+    return result;
   };
 
   const listed = (personId: string, connection: Connection): Connected => ({ connection, ...CONNECTIONS[connection], account: store.connection(personId, connection)?.account ?? null });
@@ -470,7 +470,7 @@ export function createConnections(store: Store, clients: Partial<Record<Maker, s
     const kept = store.connection(personId, connection);
     if (!kept) throw new Told(`${name} isn't connected. ${connect}`);
     const maker = APPS[connection].maker;
-    const granted = await grant(maker, { grant_type: "refresh_token", refresh_token: kept.token });
+    const granted = await grant(maker, { ...(kept.client && { client_id: kept.client }), grant_type: "refresh_token", refresh_token: kept.token });
     // The person may have removed the connection, or made it again, while the maker answered. What it said is then of a sign-in that is gone.
     if (store.connection(personId, connection)?.token !== kept.token) return inHand(personId, connection) ?? renewed(personId, connection);
     if (!("error" in granted) && allowsAll(connection, granted)) {
@@ -495,6 +495,26 @@ export function createConnections(store: Store, clients: Partial<Record<Maker, s
     return renewal;
   }
 
+  async function callFor(personId: string, connection: Connection, signal?: AbortSignal): Promise<Call> {
+    const { name } = CONNECTIONS[connection];
+    const held = await token(personId, connection);
+    return async <Said>(url: string, { method = "GET", body }: { method?: string; body?: unknown } = {}) => {
+      const response = await request(url, {
+        method,
+        signal,
+        headers: { Authorization: `Bearer ${held}`, ...(body !== undefined && { "Content-Type": "application/json" }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      // An app answers some things, such as a removal, with nothing.
+      const answered = (await response.json().catch((error) => {
+        if (response.ok && response.status !== 204 && method === "GET") throw error;
+        return {};
+      })) as Said & { error?: { message?: string } };
+      if (!response.ok) throw new Told(`${name} refused that: ${answered.error?.message ?? response.statusText}`);
+      return answered;
+    };
+  }
+
   return {
     /** Every connection, each with the account the person connected it as. */
     list(personId: string): Connected[] {
@@ -507,14 +527,13 @@ export function createConnections(store: Store, clients: Partial<Record<Maker, s
     },
 
     /** Starts the person's sign-in to a connection, and answers where a phone opens it. It fails in words for the person. */
-    signIn(personId: string, connection: Connection): SignIn {
+    signIn(personId: string, connection: Connection, device?: Pick<Device, "id" | "kind">): SignIn {
       const { maker, scopes } = APPS[connection];
       const { name, authorize, asks, redirect, scopes: who, resource } = MAKERS[maker];
-      const client = clients[maker];
+      const client = maker === "google" && device?.kind === "desktop" ? clients.googleMac ?? clients.google : clients[maker];
       if (!client) throw new Error(`Sidebots on your computer isn't set up to sign in to ${name}.`);
-      for (const [state, signIn] of signIns) if (signIn.until <= now()) signIns.delete(state);
       const [state, verifier] = [randomBytes(16).toString("base64url"), randomBytes(32).toString("base64url")];
-      signIns.set(state, { personId, connection, verifier, until: now() + SIGN_IN_MS });
+      signIns.set(key(personId, connection), { state, device: device?.id, client, redirect: redirect(client), verifier, until: now() + SIGN_IN_MS });
       const asked = {
         ...asks,
         ...(resource && { resource }),
@@ -530,34 +549,44 @@ export function createConnections(store: Store, clients: Partial<Record<Maker, s
       return { url: `${authorize}?${new URLSearchParams(asked)}`, redirect: redirect(client) };
     },
 
-    /**
-     * Makes a connection from the address a sign-in's page ended on, `url`,
-     * and keeps it for all the person's agents. It fails in words for the
-     * person: when the sign-in is not one they started in the last ten
-     * minutes, when the maker didn't sign them in, and when they allowed less
-     * than the connection needs.
-     */
-    async finish(personId: string, connection: Connection, url: string): Promise<Connected> {
+    cancel(personId: string, connection: Connection, device: string, state: string) {
+      const id = key(personId, connection);
+      const pending = signIns.get(id);
+      if (pending?.device === device && pending.state === state) signIns.delete(id);
+    },
+
+    async finish(personId: string, connection: Connection, url: string, device?: string): Promise<Connected> {
       const { maker } = APPS[connection];
-      const { name } = MAKERS[maker];
-      const back = URL.parse(url)?.searchParams;
-      const state = back?.get("state") ?? "";
-      const signIn = signIns.get(state);
-      signIns.delete(state);
-      if (!signIn || signIn.personId !== personId || signIn.connection !== connection || signIn.until <= now()) throw new Error("That sign-in has run out. Start it again.");
-      const code = back?.get("code");
-      const granted = code ? await grant(maker, { grant_type: "authorization_code", code, redirect_uri: MAKERS[maker].redirect(clients[maker] ?? ""), code_verifier: signIn.verifier }) : undefined;
-      if (!granted || "error" in granted) throw new Error(`${name} didn't sign you in${granted ? `: ${granted.error_description ?? granted.error}` : "."}`);
+      const { name, issuer } = MAKERS[maker];
+      const id = key(personId, connection);
+      const pending = signIns.get(id);
+      const expired = "That sign-in has run out. Start it again.";
+      if (!pending?.verifier || pending.device !== device || pending.until <= now()) throw new Error(expired);
+      const back = signInReply(url, pending.redirect, pending.state);
+      if (back.has("iss") && (back.getAll("iss").length !== 1 || back.get("iss") !== issuer)) throw new Error("Unexpected sign-in provider. Start again.");
+      const verifier = pending.verifier;
+      pending.verifier = "";
+      let granted: Granted | Refused;
+      try {
+        const code = back.get("code");
+        if (!code) throw new Error(`${name} didn't sign you in.`);
+        granted = await grant(maker, { client_id: pending.client, grant_type: "authorization_code", code, redirect_uri: pending.redirect, code_verifier: verifier });
+        if (signIns.get(id) !== pending || pending.until <= now()) throw new Error(expired);
+        if ("error" in granted) throw new Error(`${name} couldn't complete sign-in. Please try again.`);
+      } finally {
+        if (signIns.get(id) === pending) signIns.delete(id);
+      }
       if (!granted.refresh_token || !allowsAll(connection, granted)) {
         throw new Error(`${name} didn't allow everything ${CONNECTIONS[connection].name} needs. Connect it again, and allow all it asks for.`);
       }
-      store.setConnection(personId, connection, { account: MAKERS[maker].account(granted) ?? name, token: granted.refresh_token });
+      store.setConnection(personId, connection, { account: MAKERS[maker].account(granted) ?? name, token: granted.refresh_token, ...(maker === "google" && { client: pending.client }) });
       hold(personId, connection, granted);
       return listed(personId, connection);
     },
 
     /** Forgets a connection the person made, so no agent of theirs can use it. */
     remove(personId: string, connection: Connection): void {
+      signIns.delete(key(personId, connection));
       store.setConnection(personId, connection, null);
       tokens.delete(key(personId, connection));
     },
@@ -573,24 +602,28 @@ export function createConnections(store: Store, clients: Partial<Record<Maker, s
       return Object.fromEntries(each.flat());
     },
 
+    async matchingMail(personId: string, query: string, last: MailCheck | undefined, stop: AbortSignal) {
+      const account = listed(personId, "gmail").account;
+      if (!account) throw new Error("Connect Gmail to check this job.");
+      const before = last?.account === account ? last : undefined;
+      const at = now();
+      const search = before ? `(${query}) after:${Math.floor(before.at / 1000) - 60}` : query;
+      const call = await callFor(personId, "gmail", AbortSignal.any([stop, AbortSignal.timeout(15_000)]));
+      const { messages = [], nextPageToken } = await searchMail(call, search, 500);
+      if (nextPageToken) throw new Error("More than 500 emails match. Narrow the search or check more often.");
+      if (account !== listed(personId, "gmail").account) throw new Error("The Gmail account changed during the check.");
+      const ids = messages.map(({ id }) => id);
+      const seen = new Set(before?.ids);
+      return { check: { account, at, ids }, fresh: ids.filter((id) => !seen.has(id)) };
+    },
+
     /** Uses a tool of one of the person's connections as them. Answers in words the agent reads, also when the connection isn't made or its app refuses. */
     async use(personId: string, toolName: string, input: unknown): Promise<string> {
       const tool = CONNECTION_TOOLS.find((each) => each.name === toolName);
       if (!tool) return `You have no tool called ${toolName}.`;
       const { name } = CONNECTIONS[tool.connection];
       try {
-        const held = await token(personId, tool.connection);
-        const call: Call = async <Said>(url: string, { method = "GET", body }: { method?: string; body?: unknown } = {}) => {
-          const response = await request(url, {
-            method,
-            headers: { Authorization: `Bearer ${held}`, ...(body !== undefined && { "Content-Type": "application/json" }) },
-            body: body === undefined ? undefined : JSON.stringify(body),
-          });
-          // An app answers some things, such as a removal, with nothing.
-          const answered = (await response.json().catch(() => ({}))) as Said & { error?: { message?: string } };
-          if (!response.ok) throw new Told(`${name} refused that: ${answered.error?.message ?? response.statusText}`);
-          return answered;
-        };
+        const call = await callFor(personId, tool.connection);
         return await tool.run(input as never, call);
       } catch (error) {
         return error instanceof Told ? error.message : `${name} couldn't be reached: ${error instanceof Error ? error.message : String(error)}`;

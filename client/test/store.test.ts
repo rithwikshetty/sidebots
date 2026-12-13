@@ -111,8 +111,8 @@ async function settle(): Promise<void> {
  * showing what the test last read of the store is called, until the function
  * it returns is called, as when the screen closes.
  */
-function app(t: TestContext, saved: object = {}) {
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+function app(t: TestContext, saved: object = {}, disk?: Record<string, string>) {
+  if (!disk) t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const calls: Call[] = [];
   const answers: Record<string, (call: Call) => unknown> = {
     "GET /avatars": () => [],
@@ -120,8 +120,8 @@ function app(t: TestContext, saved: object = {}) {
   };
   const streams: (() => Promise<Response> | Response)[] = [];
   const opened: AbortSignal[] = [];
-  const kept: Record<string, string> = { "cache-9": JSON.stringify(saved) };
-  const heard = { front: (_dropped = false) => {}, refused: 0, signIn: null as string | null, changed: (_listener: () => void) => () => {} };
+  const kept: Record<string, string> = disk ?? { "cache-9": JSON.stringify(saved) };
+  const heard = { front: (_dropped = false) => {}, refused: 0, signIn: null as string | null | Promise<string | null>, cancelled: 0, changed: (_listener: () => void) => () => {} };
   const store = createStore<string>({
     async request<T>(path: string, init: { method?: string; body?: unknown } = {}) {
       const call = { method: init.method ?? "GET", path, body: init.body };
@@ -143,8 +143,10 @@ function app(t: TestContext, saved: object = {}) {
       heard.front = (dropped = false) => listener(dropped);
       return () => void (heard.front = () => {});
     },
+    newSendId: () => crypto.randomUUID(),
     attach: (form, file) => form.append("files", file),
     signIn: async () => heard.signIn,
+    cancelSignIn: () => void heard.cancelled++,
     onRefused: () => void heard.refused++,
     useSyncExternalStore: (subscribe, snapshot) => {
       heard.changed = subscribe;
@@ -157,7 +159,7 @@ function app(t: TestContext, saved: object = {}) {
     return JSON.parse(kept["cache-9"]);
   };
   const asked = () => calls.map((call) => `${call.method} ${call.path}`);
-  return { store, calls, asked, answers, streams, opened, heard, savedNow, tick: (ms: number) => t.mock.timers.tick(ms) };
+  return { store, calls, asked, answers, streams, opened, heard, savedNow, restart: () => app(t, {}, kept), tick: (ms: number) => t.mock.timers.tick(ms) };
 }
 
 test("a store starts from the copy the app saved, and saves what it learns under the same key without what is only true for now", async (t) => {
@@ -252,6 +254,9 @@ test("a provider's plan from the stream takes its place in the usage the app has
   store.onAgents((agents) => told.push(agents.length));
   store.startSync();
   await settle();
+  events.say({ connections: [gmail] });
+  await settle();
+  assert.deepEqual(store.useConnections(), [gmail]);
   const weekly = { name: "Weekly limit", used: 0.4, resets_at: 100, at: 1 };
 
   // An app that hasn't fetched usage has none to change.
@@ -346,7 +351,8 @@ test("a message that reaches a chat while its newest page is fetched goes after 
   // The page may be older than what the stream brought ahead of it, so the chat is fetched again when it is next opened. A page that holds the message takes its place, and a message the person sends meanwhile is kept as the stream's is.
   answers["POST /agents/mochi/messages"] = () => row("four", { sender: "person", status: "queued" });
   const again = store.loadMessages("mochi");
-  await store.send("mochi", "four");
+  store.updateDraft("mochi", { text: "four" });
+  await store.send("mochi");
   fetched([row("one"), row("two"), row("three")]);
   await again;
   assert.deepEqual(store.useMessages("mochi").map((message) => message.id), ["one", "two", "three", "four"]);
@@ -357,7 +363,8 @@ test("a message that reaches a chat while its newest page is fetched goes after 
   answers["GET /agents/cog/messages"] = () => new Promise<Message[]>((resolve) => (fetched = resolve));
   answers["POST /agents/cog/messages"] = () => row("ten", { agent_id: "cog", sender: "person", status: "queued" });
   const moved = store.loadMessages("cog");
-  await store.send("cog", "ten");
+  store.updateDraft("cog", { text: "ten" });
+  await store.send("cog");
   fetched([row("eight", { agent_id: "cog" }), row("nine", { agent_id: "cog" })]);
   await moved;
   assert.deepEqual(store.useMessages("cog").map((message) => message.id), ["eight", "nine", "ten"]);
@@ -615,12 +622,13 @@ test("an older page that reaches a chat while its newest page is fetched stays b
   let fetched!: (page: Message[]) => void;
   answers["GET /agents/mochi/messages"] = () => new Promise<Message[]>((resolve) => (fetched = resolve));
   answers["GET /agents/mochi/messages?before=m100"] = () => said(50, 100);
-  answers["POST /agents/mochi/messages"] = (call) => row((call.body as FormData).get("body") as string, { sender: "person", status: "queued" });
+  answers["POST /agents/mochi/messages"] = (call) => row((call.body as FormData).get("body") as string, { sender: "person", status: "queued", order: 350 });
 
   // The chat has moved on by more than a page. While its newest page is fetched, the page before what the app has arrives, and the person sends a message.
   const moved = store.loadMessages("mochi");
   assert.equal(await store.loadOlder("mochi"), true);
-  await store.send("mochi", "ten");
+  store.updateDraft("mochi", { text: "ten" });
+  await store.send("mochi");
   assert.deepEqual(ids(), [...idsOf(50, 150), "ten"]);
   fetched(said(300, 350));
   await moved;
@@ -630,7 +638,8 @@ test("an older page that reaches a chat while its newest page is fetched stays b
   answers["GET /agents/mochi/messages?before=m300"] = () => said(250, 300);
   const joined = store.loadMessages("mochi");
   assert.equal(await store.loadOlder("mochi"), true);
-  await store.send("mochi", "twelve");
+  store.updateDraft("mochi", { text: "twelve" });
+  await store.send("mochi");
   answers["GET /agents/mochi/messages?before=m302&through=m250"] = () => said(250, 303);
   fetched([...said(302, 350), row("ten", { sender: "person" }), row("eleven")]);
   await joined;
@@ -884,16 +893,97 @@ test("reading a chat clears its count at once and tells the server, and a chat w
 test("a message goes as a form with its files, and its answer joins the chat unless the stream brought it first", async (t) => {
   const { store, calls, answers } = app(t, { messages: { mochi: [row("hello")] } });
   answers["POST /agents/mochi/messages"] = () => row("and the lights?", { sender: "person", status: "queued" });
-  await store.send("mochi", "and the lights?", ["a.png", "b.pdf"], "hello");
+  store.updateDraft("mochi", { text: "and the lights?", files: ["a.png", "b.pdf"], replyTo: row("hello") });
+  await store.send("mochi");
   const form = calls[0].body as FormData;
   assert.deepEqual([form.get("body"), form.get("replyTo"), form.getAll("files")], ["and the lights?", "hello", ["a.png", "b.pdf"]]);
   assert.deepEqual(store.useMessages("mochi").map((message) => message.status), ["done", "queued"]);
 
   // The answer is the message as it was made, so the copy the app has, which may be newer, stays.
   answers["POST /agents/mochi/messages"] = () => row("hello", { status: "queued" });
-  await store.send("mochi", "hello");
+  store.updateDraft("mochi", { text: "hello" });
+  await store.send("mochi");
   assert.equal((calls[1].body as FormData).has("replyTo"), false);
   assert.deepEqual(store.useMessages("mochi").map((message) => message.status), ["done", "queued"]);
+});
+
+test("a lost answer restores the whole draft and retries its send ID, while the same words sent again get a new ID", async (t) => {
+  const { store, answers, calls } = app(t, { messages: { mochi: [row("question", { order: 1 }), row("later", { order: 3 })] } });
+  const draft = { text: "  These  ", files: ["a.png", "b.pdf"], replyTo: row("question") };
+  store.updateDraft("mochi", draft);
+  const form = (i: number) => calls[i].body as FormData;
+  answers["POST /agents/mochi/messages"] = () => {
+    throw new ApiError("Lost response", 0);
+  };
+  await assert.rejects(store.send("mochi"), /Lost response/);
+  assert.equal(store.useDraft("mochi", "text"), draft.text);
+  assert.equal(store.useDraft("mochi", "files"), draft.files);
+  assert.equal(store.useDraft("mochi", "replyTo"), draft.replyTo);
+  assert.ok(form(0).get("sendId"));
+
+  answers["POST /agents/mochi/messages"] = () => row("These", { sender: "person", order: 2 });
+  await store.send("mochi");
+  assert.deepEqual([...form(1)], [...form(0)]);
+  assert.deepEqual(store.useMessages("mochi").map((message) => message.id), ["question", "These", "later"]);
+  assert.equal(store.useDraft("mochi", "text"), "");
+  assert.deepEqual(store.useDraft("mochi", "files"), []);
+  assert.equal(store.useDraft("mochi", "replyTo"), null);
+  store.updateDraft("mochi", draft);
+  await store.send("mochi");
+  assert.notEqual(form(2).get("sendId"), form(0).get("sendId"));
+});
+
+test("changing the text, files or quote of a failed send starts a new send", async (t) => {
+  const { store, answers, calls } = app(t);
+  answers["POST /agents/mochi/messages"] = () => {
+    throw new ApiError("Lost response", 0);
+  };
+  for (const change of [{ text: "hello" }, { files: ["one"] }, { replyTo: row("question") }, { text: "changed" }]) {
+    store.updateDraft("mochi", change);
+    await assert.rejects(store.send("mochi"));
+  }
+  assert.equal(new Set(calls.map((call) => (call.body as FormData).get("sendId"))).size, 4);
+});
+
+test("files picked while a send fails join the restored draft and give it a fresh ID", async (t) => {
+  const { store, answers, calls } = app(t);
+  const first = Promise.withResolvers<Message>();
+  answers["POST /agents/mochi/messages"] = () => first.promise;
+  store.updateDraft("mochi", { files: ["first.png"] });
+  const sent = store.send("mochi");
+  assert.deepEqual(store.useDraft("mochi", "files"), []);
+  first.reject(new ApiError("Lost response", 0));
+  await assert.rejects(sent);
+  store.updateDraft("mochi", (current) => ({ files: [...current.files, "second.png"] }));
+  answers["POST /agents/mochi/messages"] = () => row("both");
+  await store.send("mochi");
+  const [firstForm, secondForm] = calls.map((call) => call.body as FormData);
+  assert.deepEqual(secondForm.getAll("files"), ["first.png", "second.png"]);
+  assert.notEqual(firstForm.get("sendId"), secondForm.get("sendId"));
+});
+
+test("an older failure leaves both the next draft and a later send alone", async (t) => {
+  const { store, answers } = app(t);
+  const first = Promise.withResolvers<Message>();
+  const second = Promise.withResolvers<Message>();
+  answers["POST /agents/mochi/messages"] = () => first.promise;
+  store.updateDraft("mochi", { text: "one", files: ["a"], replyTo: row("old") });
+  const sending = store.send("mochi");
+  assert.deepEqual(store.useOutgoing("mochi"), { body: "one", files: ["a"], quote: "old", after: undefined });
+  store.updateDraft("mochi", { text: "two" });
+  answers["POST /agents/mochi/messages"] = () => second.promise;
+  const later = store.send("mochi");
+  first.reject(new ApiError("Lost first", 0));
+  await assert.rejects(sending, /Lost first/);
+  assert.equal(store.useOutgoing("mochi")?.body, "two");
+  assert.equal(store.useDraft("mochi", "text"), "");
+  store.updateDraft("mochi", { text: "three", files: ["c"], replyTo: row("new") });
+  second.reject(new ApiError("Lost second", 0));
+  await assert.rejects(later, /Lost second/);
+  assert.equal(store.useOutgoing("mochi"), null);
+  assert.equal(store.useDraft("mochi", "text"), "three");
+  assert.deepEqual(store.useDraft("mochi", "files"), ["c"]);
+  assert.equal(store.useDraft("mochi", "replyTo")?.id, "new");
 });
 
 test("an answered ask closes in both chats it shows in", async (t) => {
@@ -935,18 +1025,55 @@ test("the answer to starting a suggestion doesn't put back a card the stream has
   store.stopSync();
 });
 
-test("a sign-in that ends on an address makes the connection, and one the person closes makes none", async (t) => {
+const redirect = "com.googleusercontent.apps.sidebots-test:/oauth2redirect";
+const googlePage = {
+  url: "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({
+    client_id: "sidebots-test.apps.googleusercontent.com", state: "one", redirect_uri: redirect, response_type: "code", code_challenge: "challenge", code_challenge_method: "S256",
+  }),
+  redirect,
+};
+const signedIn = `${redirect}?state=one&code=1`;
+
+test("a dismissed session makes no connection and a successful one survives an older refresh", async (t) => {
   const { store, calls, answers, heard, asked } = app(t, { connections: [gmail] });
-  answers["POST /connections/gmail/sign-in"] = () => ({ url: "https://accounts.example/sign-in", redirect: "sidebots://connected" });
+  answers["POST /connections/gmail/sign-in"] = () => googlePage;
   answers["PUT /connections/gmail"] = () => ({ ...gmail, account: "me@example.com" });
   await store.connect("gmail");
-  assert.deepEqual(asked(), ["POST /connections/gmail/sign-in"]);
+  assert.deepEqual(asked(), ["POST /connections/gmail/sign-in", "DELETE /connections/gmail/sign-in"]);
   assert.deepEqual(store.useConnections(), [gmail]);
-
-  heard.signIn = "sidebots://connected?code=1";
+  const old = Promise.withResolvers<Connected[]>();
+  answers["GET /connections"] = () => old.promise;
+  const refresh = store.loadConnections();
+  heard.signIn = signedIn;
   await store.connect("gmail");
-  assert.deepEqual(calls.at(-1), { method: "PUT", path: "/connections/gmail", body: { url: "sidebots://connected?code=1" } });
+  old.resolve([gmail]);
+  await refresh;
+  assert.deepEqual(calls.at(-1), { method: "PUT", path: "/connections/gmail", body: { url: signedIn } });
   assert.deepEqual(store.useConnections(), [{ ...gmail, account: "me@example.com" }]);
+});
+
+test("cancel, timeout, a late return or an unrelated page can't connect an account", async (t) => {
+  const { store, answers, heard, asked, tick } = app(t, { connections: [gmail] });
+  answers["POST /connections/gmail/sign-in"] = () => googlePage;
+  const late = Promise.withResolvers<string>();
+  heard.signIn = late.promise;
+  const first = store.connect("gmail");
+  await settle();
+  await assert.rejects(store.connect("calendar"), /Finish the open sign-in/);
+  store.useSignIn()?.cancel?.();
+  await first;
+  const retry = store.connect("gmail");
+  await settle();
+  tick(600_000);
+  await assert.rejects(retry, /timed out/);
+  late.resolve(signedIn);
+  assert.equal(heard.cancelled, 2);
+  assert.equal(store.useSignIn(), null);
+  heard.signIn = signedIn.replace("one", "wrong");
+  await assert.rejects(store.connect("gmail"), /doesn't match/);
+  answers["POST /connections/gmail/sign-in"] = () => ({ ...googlePage, url: googlePage.url.replace("google.com", "google.com.example") });
+  await assert.rejects(store.connect("gmail"), /verify/);
+  assert.ok(!asked().includes("PUT /connections/gmail"));
 });
 
 test("a stream that can't be opened is tried again after a wait that doubles up to fifteen seconds, and starts over once one opens", async (t) => {
@@ -1360,7 +1487,8 @@ test("a message that reaches the app after a later one this device sent goes bef
 
   // Another device sends Mochi a message a moment before this one does, and the computer's answer to this device comes ahead of what the stream says of the other's.
   answers["POST /agents/mochi/messages"] = () => sent("mochi", "mine", 11);
-  await store.send("mochi", "mine");
+  store.updateDraft("mochi", { text: "mine" });
+  await store.send("mochi");
   events.say({ message: sent("mochi", "theirs", 10), agent: agent("mochi", { chat_changes: 4 }) });
   events.say({ message: sent("mochi", "mine", 11), agent: agent("mochi", { chat_changes: 5 }) });
   await settle();
@@ -1370,7 +1498,8 @@ test("a message that reaches the app after a later one this device sent goes bef
 
   // The same in a chat that held nothing: what this device sent is all the chat holds, so the other's message looks like one from before it. The chat is left behind its count, and has the message once it is next opened.
   answers["POST /agents/cog/messages"] = () => sent("cog", "mine", 13);
-  await store.send("cog", "mine");
+  store.updateDraft("cog", { text: "mine" });
+  await store.send("cog");
   events.say({ message: sent("cog", "theirs", 12), agent: agent("cog", { chat_changes: 1 }) });
   events.say({ message: sent("cog", "mine", 13), agent: agent("cog", { chat_changes: 2 }) });
   await settle();
@@ -1491,4 +1620,193 @@ test("a job saved before its agent's page has come shows once the page comes, th
   first({ instructions: "", memories: [], jobs: [], work: [] });
   await opened;
   assert.deepEqual(store.useAbout("mochi")?.jobs.map((job) => job.title), ["Plants"]);
+});
+
+test("retrying an earlier failed upload uses its own send ID and keeps the new draft", async (t) => {
+  const { store, answers, calls } = app(t);
+  const first = Promise.withResolvers<Message>();
+  answers["POST /agents/mochi/messages"] = () => first.promise;
+  store.updateDraft("mochi", { text: "one", files: ["a"], replyTo: row("old") });
+  const sending = store.send("mochi", async (message) => {
+    assert.match(message, /one/);
+    return true;
+  });
+  store.updateDraft("mochi", { text: "two" });
+  answers["POST /agents/mochi/messages"] = () => row("one", { sender: "person" });
+  first.reject(new ApiError("Lost first", 0));
+  assert.equal(await sending, true);
+  assert.deepEqual([...(calls[0].body as FormData)], [...(calls[1].body as FormData)]);
+  assert.equal(store.useDraft("mochi", "text"), "two");
+});
+
+test("a silent connection recovers while the chat stays open", async (t) => {
+  const { store, answers, streams, opened, tick } = app(t);
+  const events = stream();
+  streams.push(() => events.response, () => stream().response);
+  answers["GET /agents"] = () => [agent("mochi")];
+  store.startSync();
+  await settle();
+  tick(KEEPALIVE_MS);
+  events.write("event: ping\ndata: \n\n");
+  await settle();
+  tick(KEEPALIVE_MS);
+  assert.equal(events.closed(), false);
+  tick(10_000);
+  await settle();
+  assert.equal(events.closed(), true);
+  assert.equal(store.useOnline(), false);
+  answers["GET /agents"] = () => [agent("mochi", { unread: 1 })];
+  tick(1000);
+  await settle();
+  assert.equal(opened.length, 2);
+  assert.equal(store.useAgent("mochi")?.unread, 1);
+  assert.equal(store.useOnline(), true);
+  store.stopSync();
+});
+
+test("a late refusal from a replaced connection cannot unpair a reconnected phone", async (t) => {
+  const { store, answers, streams, heard } = app(t);
+  const late = Promise.withResolvers<Response>();
+  const current = stream();
+  streams.push(() => late.promise, () => current.response);
+  answers["GET /agents"] = () => [];
+  store.startSync();
+  heard.front(true);
+  await settle();
+  late.resolve(new Response(null, { status: 401, headers: { [CONTRACT_HEADER]: String(CONTRACT_VERSION) } }));
+  await settle();
+  assert.equal(heard.refused, 0);
+  assert.equal(current.closed(), false);
+  store.stopSync();
+});
+
+test("a read receipt that arrives after a new message leaves its unread count intact", async (t) => {
+  const { store, answers, streams } = app(t);
+  const events = stream();
+  streams.push(() => events.response);
+  answers["GET /agents"] = () => [agent("mochi", { unread: 1 })];
+  const receipt = Promise.withResolvers<AgentWithLatest>();
+  answers["POST /agents/mochi/read"] = () => receipt.promise;
+  store.startSync();
+  await settle();
+  store.markRead("mochi");
+  const next = agent("mochi", { read_at: 5, unread: 1, chat_changes: 1, latest: row("next") });
+  events.say({ agent: next, message: next.latest });
+  await settle();
+  receipt.resolve(agent("mochi", { read_at: 5 }));
+  await settle();
+  assert.deepEqual(store.useAgent("mochi"), next);
+  store.stopSync();
+});
+
+test("the schedule follows other devices, fast runs and missed changes without polling", async (t) => {
+  const { store, answers, heard, streams, tick, asked } = app(t);
+  const events = stream();
+  streams.push(() => events.response, () => stream().response);
+  answers["GET /agents"] = () => [agent("mochi")];
+  const page = { instructions: "", memories: [], jobs: [], work: [] };
+  answers["GET /agents/mochi/about"] = () => page;
+  store.startSync();
+  await settle();
+  await store.loadAbout("mochi");
+  const jobs = () => store.useAbout("mochi")?.jobs;
+  assert.deepEqual(jobs(), []);
+  const close = heard.changed(() => {});
+  const job = { id: "invoice", agent_id: "mochi", title: "Invoice", what: "Check", enabled: true, schedule: { type: "daily" as const, time: "09:00" }, created_at: 1, next_at: 2, last_run_at: null, last_run_status: "never" as const, last_run_error: null, run_count: 0 };
+  const old = Promise.withResolvers<unknown>();
+  answers["GET /agents/mochi/about"] = () => old.promise;
+  const refresh = store.loadAbout("mochi");
+  events.say({ job });
+  await settle();
+  assert.deepEqual(jobs(), [job]);
+  const started = Promise.withResolvers<unknown>();
+  answers["POST /agents/mochi/jobs/invoice/run"] = () => started.promise;
+  const run = store.runJob("mochi", job.id);
+  events.say({ job: { ...job, last_run_status: "running" } });
+  await settle();
+  assert.equal(jobs()?.[0].last_run_status, "running");
+  const done = { ...job, last_run_status: "succeeded" as const, run_count: 1 };
+  events.say({ job: done });
+  await settle();
+  started.resolve({});
+  await run;
+  old.resolve({ ...page, jobs: [job] });
+  await refresh;
+  assert.deepEqual(jobs(), [done]);
+  events.say({ removedJob: job.id, agentId: "mochi" });
+  await settle();
+  assert.deepEqual(jobs(), []);
+  tick(10_000);
+  assert.equal(asked().filter((path) => path.endsWith("/about")).length, 2);
+  answers["GET /agents/mochi/about"] = () => ({ ...page, jobs: [job] });
+  heard.front(true);
+  await settle();
+  assert.deepEqual(jobs(), [job]);
+  close();
+  store.stopSync();
+});
+
+test("text and quotes survive closing the app and a send interrupted before its receipt keeps its ID", async (t) => {
+  const first = app(t);
+  const question = row("Which invoice?");
+  first.store.updateDraft("mochi", { text: "December", replyTo: question });
+  first.tick(300);
+  const second = first.restart();
+  assert.equal(second.store.useDraft("mochi", "text"), "December");
+  assert.deepEqual(second.store.useDraft("mochi", "replyTo"), question);
+  second.answers["POST /agents/mochi/messages"] = () => new Promise(() => {});
+  void second.store.send("mochi");
+  const third = second.restart();
+  assert.deepEqual(third.asked(), []);
+  third.answers["POST /agents/mochi/messages"] = () => row("December");
+  await third.store.send("mochi");
+  assert.deepEqual([...(third.calls[0].body as FormData)], [...(second.calls[0].body as FormData)]);
+  assert.equal(third.restart().store.useDraft("mochi", "text"), "");
+});
+
+test("an old receipt leaves newer writing on disk and unpairing clears it immediately", async (t) => {
+  const { store, answers, restart, tick } = app(t);
+  const sent = Promise.withResolvers<Message>();
+  answers["POST /agents/mochi/messages"] = () => sent.promise;
+  store.updateDraft("mochi", { text: "Hello" });
+  const sending = store.send("mochi");
+  store.updateDraft("mochi", { text: "Next" });
+  store.updateDraft("cog", { text: "See attached" });
+  tick(300);
+  store.updateDraft("cog", { files: ["a.png"] });
+  sent.resolve(row("Hello"));
+  await sending;
+  const reopened = restart().store;
+  assert.equal(reopened.useDraft("mochi", "text"), "Next");
+  assert.equal(reopened.useDraft("cog", "text"), "");
+  reopened.clear();
+  assert.equal(restart().store.useDraft("mochi", "text"), "");
+});
+
+test("two failed sends each get a retry decision without replacing the next draft", async (t) => {
+  const { store, answers, calls } = app(t);
+  const failures = [Promise.withResolvers<Message>(), Promise.withResolvers<Message>()];
+  const prompts: string[] = [];
+  const first = Promise.withResolvers<boolean>();
+  const retry = (detail: string) => {
+    prompts.push(detail);
+    return prompts.length === 1 ? first.promise : Promise.resolve(true);
+  };
+  const send = (index: number) => {
+    answers["POST /agents/mochi/messages"] = () => failures[index].promise;
+    store.updateDraft("mochi", { text: `note ${index}`, files: [`file${index}`] });
+    return store.send("mochi", retry);
+  };
+  const a = send(0);
+  const b = send(1);
+  store.updateDraft("mochi", { text: "next" });
+  answers["POST /agents/mochi/messages"] = () => row("received");
+  for (const send of failures) send.reject(new ApiError("Offline", 0));
+  await settle();
+  assert.equal(prompts.length, 1);
+  first.resolve(true);
+  assert.deepEqual(await Promise.all([a, b]), [true, true]);
+  assert.match(prompts[1], /note 1/);
+  for (const i of [0, 1]) assert.deepEqual([...(calls[i].body as FormData)], [...(calls[i + 2].body as FormData)]);
+  assert.equal(store.useDraft("mochi", "text"), "next");
 });

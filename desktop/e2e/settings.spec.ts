@@ -235,7 +235,7 @@ test.describe("Connections", () => {
     await openSettings(page, "connections");
     const row = page.getByTestId("connection-calendar");
     await row.getByRole("button", { name: "Connect Google Calendar" }).click();
-    await expect(row.getByRole("status")).toHaveText("Finish signing in in your browser…");
+    await expect(row.getByRole("status")).toHaveText("Finish signing in to Google…");
     await expect(row.getByRole("button", { name: "Cancel signing in to Google Calendar" })).toBeVisible();
     await expect.poll(async () => (await mainCalls()).opened).toEqual([expect.stringMatching(/^https:\/\/accounts\.google\.com\//)]);
     await finishSignIn();
@@ -255,14 +255,15 @@ test.describe("Connections", () => {
     await expect(row.getByRole("button", { name: "Connect Notion" })).toBeVisible();
   });
 
-  test("a sign-in the person still finishes after Cancel connects the app all the same", async ({ page, mainCalls, finishSignIn }) => {
+  test("a late sign-in after Cancel leaves the account disconnected", async ({ page, mainCalls, finishSignIn }) => {
     await openSettings(page, "connections");
     const row = page.getByTestId("connection-calendar");
     await row.getByRole("button", { name: "Connect Google Calendar" }).click();
-    await row.getByRole("button", { name: "Cancel signing in to Google Calendar" }).click();
     await expect.poll(async () => (await mainCalls()).opened.length).toBe(1);
+    await row.getByRole("button", { name: "Cancel signing in to Google Calendar" }).click();
     await finishSignIn();
-    await expect(row).toContainText("Connected as tester@example.com");
+    await expect(row.getByRole("button", { name: "Connect Google Calendar" })).toBeEnabled();
+    await expect(row).toContainText(CONNECTIONS.calendar.allows);
   });
 
   test("a sign-in that fails says Couldn't connect, with the reason, and the app stays unconnected", async ({ page, server, electronApp, mainCalls }) => {

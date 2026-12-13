@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Job } from "../../server/src/contract.ts";
-import { agenda, jobChanges, jobDraft, nextWords, toggleDay } from "../jobs.ts";
+import { agenda, draftSchedule, jobChanges, jobDraft, nextWords, schedulePreview, startChange, startMonth, toggleDay, zoneNote } from "../jobs.ts";
 
 const NOW = new Date(2026, 10, 16, 9, 30).getTime(); // A Monday.
 const brief: Job = {
@@ -34,18 +34,40 @@ test("a job's row says it is paused, has nothing to come, or when it next runs",
   assert.equal(nextWords({ ...brief, enabled: false }, NOW), "Paused");
   assert.equal(nextWords({ ...brief, next_at: null }, NOW), "Not scheduled");
   assert.match(nextWords(brief, NOW), /^Next Tomorrow /);
+  assert.match(nextWords({ ...brief, gmail_query: "label:receipts" }, NOW), /^Next check Tomorrow /);
+});
+
+test("recurring jobs save a trimmed Gmail search and omit it when unchanged", () => {
+  const query = 'from:billing@example.com subject:"monthly invoice"';
+  const draft = { ...jobDraft(null, NOW), gmailQuery: `  ${query}  ` };
+  assert.equal(jobChanges(draft, null).gmail_query, query);
+  assert.equal(jobChanges({ ...draft, kind: "every" }, null).gmail_query, query);
+  const job = { ...brief, gmail_query: query };
+  const edit = jobDraft(job, NOW);
+  assert.equal(edit.gmailQuery, query);
+  assert.deepEqual(jobChanges({ ...edit, enabled: false }, job), { enabled: false });
+  assert.deepEqual(jobChanges({ ...edit, gmailQuery: "label:receipts" }, job), { gmail_query: "label:receipts" });
+});
+
+test("clearing the search or switching to Once removes a saved condition", () => {
+  const job = { ...brief, gmail_query: "label:receipts" };
+  const draft = jobDraft(job, NOW);
+  assert.equal(jobChanges({ ...draft, gmailQuery: "   " }, job).gmail_query, null);
+  const once = { ...draft, kind: "once" as const };
+  assert.deepEqual(jobChanges(once, job), { schedule: { type: "once", at: draft.at }, gmail_query: null });
+  assert.equal("gmail_query" in jobChanges(once, null), false);
 });
 
 test("a job's form saves its schedule only when it changed, so its next run stays, and keeps its days in their order by number", () => {
   const draft = jobDraft(brief, NOW);
-  assert.deepEqual(jobChanges({ ...draft, title: "Brief" }, brief), { title: "Brief", what: brief.what, enabled: true });
+  assert.deepEqual(jobChanges({ ...draft, title: "Brief" }, brief), { title: "Brief" });
   const withSunday = { ...draft, weekdays: toggleDay(draft, 0) };
   const weekend = { ...withSunday, weekdays: toggleDay(withSunday, 6) };
-  assert.deepEqual(jobChanges(weekend, brief), { title: brief.title, what: brief.what, schedule: { type: "daily", time: "08:00" }, enabled: true });
+  assert.deepEqual(jobChanges(weekend, brief), { schedule: { type: "daily", time: "08:00" } });
   // A job saved with its days in another order, or with all seven named, still has the same schedule.
-  assert.deepEqual(jobChanges({ ...jobDraft({ ...brief, schedule: { type: "daily", time: "08:00", weekdays: [5, 1] } }, NOW), title: "Brief" }, { ...brief, schedule: { type: "daily", time: "08:00", weekdays: [5, 1] } }), { title: "Brief", what: brief.what, enabled: true });
+  assert.deepEqual(jobChanges({ ...jobDraft({ ...brief, schedule: { type: "daily", time: "08:00", weekdays: [5, 1] } }, NOW), title: "Brief" }, { ...brief, schedule: { type: "daily", time: "08:00", weekdays: [5, 1] } }), { title: "Brief" });
   const everyDay = { ...brief, schedule: { type: "daily" as const, time: "08:00", weekdays: [0, 1, 2, 3, 4, 5, 6] } };
-  assert.deepEqual(jobChanges(jobDraft(everyDay, NOW), everyDay), { title: brief.title, what: brief.what, enabled: true });
+  assert.deepEqual(jobChanges(jobDraft(everyDay, NOW), everyDay), {});
   const sundayFirst = { ...draft, weekdays: [0, 1] };
   assert.deepEqual((jobChanges(sundayFirst, brief) as { schedule: unknown }).schedule, { type: "daily", time: "08:00", weekdays: [0, 1] });
 });
@@ -86,4 +108,138 @@ test("agenda groups roll over at local midnight and keep the same date in differ
   assert.equal(groups[0].title, "Tomorrow");
   assert.equal(groups.length, 3);
   assert.equal(agenda(jobs, end + 60_000)[0].title, "Today");
+});
+
+test("Custom starts monthly at nine and previews the nearest weekday to the 24th through April", () => {
+  const now = new Date(2027, 1, 1, 0, 30).getTime();
+  const draft = jobDraft(null, now);
+  draft.kind = "custom";
+  draft.gmailQuery = "label:invoices";
+  draft.custom = { ...draft.custom, day: "24", weekend: "nearest", ends: "until", until: "2027-04-30" };
+  const schedule = { type: "custom", unit: "month", start: "2027-02-01", time: "09:00", interval: 1, on: { day: 24 }, weekend: "nearest", until: "2027-04-30" } as const;
+  assert.deepEqual(jobChanges(draft, null).schedule, schedule);
+  assert.deepEqual(schedulePreview(draft, null, undefined, now), {
+    title: "Upcoming checks", problem: null, dates: ["Wed 2027-02-24 · 09:00", "Wed 2027-03-24 · 09:00", "Fri 2027-04-23 · 09:00"],
+    remaining: "3 checks left, the last on Fri 2027-04-23 · 09:00",
+  });
+  const saved = { ...brief, schedule };
+  assert.deepEqual(draftSchedule(jobDraft(saved, now)), schedule);
+  draft.custom.until = "2027-04-23";
+  assert.deepEqual(schedulePreview(draft, null, undefined, new Date(2027, 3, 1).getTime()).dates, ["Fri 2027-04-23 · 09:00"]);
+});
+
+test("a custom repeat sends only the fields for its unit, day and ending", () => {
+  const draft = jobDraft(null, NOW);
+  draft.kind = "custom";
+  draft.custom = { ...draft.custom, unit: "year", interval: "2", ordinal: -1, weekday: "day", weekend: "previous", ends: "count", count: "5" };
+  const common = { type: "custom", start: "2026-11-16", interval: 2, time: "09:00" };
+  assert.deepEqual(draftSchedule(draft), { ...common, unit: "year", on: { ordinal: -1, weekday: "day" }, weekend: "previous", count: 5 });
+  draft.custom.weekday = 1;
+  draft.custom.ends = "never";
+  assert.deepEqual(draftSchedule(draft), { ...common, unit: "year", on: { ordinal: -1, weekday: 1 } });
+  draft.custom.unit = "week";
+  draft.custom.weekdays = toggleDay(draft.custom, 0);
+  assert.deepEqual(draftSchedule(draft), { ...common, unit: "week", weekdays: [0, 1] });
+  draft.custom.unit = "day";
+  assert.deepEqual(draftSchedule(draft), { ...common, unit: "day" });
+  assert.deepEqual(draftSchedule({ ...draft, kind: "daily" }), { type: "daily", time: "09:00" });
+});
+
+test("only a changed repeat resets the scheduled run count in a preview", () => {
+  const job: Job = {
+    ...brief, run_count: 10, scheduled_runs: 3,
+    schedule: { type: "custom", unit: "week", interval: 1, start: "2026-11-01", weekdays: [5, 1], count: 4, time: "08:30" },
+  };
+  const draft = jobDraft(job, NOW);
+  draft.title = "Updated";
+  draft.custom.weekdays = [1, 5];
+  assert.equal(jobChanges(draft, job).schedule, undefined);
+  assert.deepEqual(schedulePreview(draft, job, undefined, NOW), { title: "Upcoming runs", problem: null, dates: ["Fri 2026-11-20 · 08:30"], remaining: "1 of 4 runs left, the last on Fri 2026-11-20 · 08:30" });
+  const finished = { ...job, scheduled_runs: 4 };
+  assert.deepEqual(schedulePreview(draft, finished, undefined, NOW), { title: "Upcoming runs", dates: [], problem: null, remaining: "All 4 runs done" });
+  assert.ok(schedulePreview(draft, { ...finished, enabled: false }, undefined, NOW).problem);
+  draft.custom.interval = "2";
+  const restarted = schedulePreview(draft, job, undefined, NOW);
+  assert.equal(restarted.dates.length, 3);
+  assert.equal(restarted.remaining, "Saving restarts the count. 4 runs left, the last on Fri 2026-12-11 · 08:30");
+  assert.equal(schedulePreview({ ...draft, gmailQuery: "label:receipts" }, job, undefined, NOW).remaining, "Saving restarts the count. 4 runs left. Only checks that find mail count");
+});
+
+test("a custom repeat with no end says nothing of runs left", () => {
+  const draft = { ...jobDraft(null, NOW), kind: "custom" as const };
+  assert.equal(schedulePreview(draft, null, undefined, NOW).remaining, null);
+});
+
+test("a new start carries the day and weekday it set, and an end date it passes", () => {
+  const custom = jobDraft(null, NOW).custom;
+  assert.deepEqual([custom.day, custom.weekdays, custom.until], ["16", [1], "2027-11-16"]);
+  assert.deepEqual(startChange(custom, "2028-03-24"), { start: "2028-03-24", day: "24", weekdays: [5], until: "2029-03-24" });
+  assert.deepEqual(startChange({ ...custom, day: "1", weekdays: [1, 3] }, "2026-11-24"), { start: "2026-11-24" });
+  assert.equal(startChange({ ...custom, ends: "until" }, "2028-03-24").until, undefined);
+  assert.deepEqual(startChange(custom, ""), { start: "" });
+  assert.equal(startMonth({ ...custom, start: "2027-03-24" }), "March");
+  assert.equal(startMonth({ ...custom, start: "" }), null);
+});
+
+test("incomplete or impossible custom dates have a problem and no preview", () => {
+  const draft = jobDraft(null, NOW);
+  draft.kind = "custom";
+  for (const patch of [{ start: "" }, { time: "" }, { day: "32" }, { interval: "" }, { ends: "count", count: "" }, { ends: "until", until: "2026-11-16" }] as const) {
+    const preview = schedulePreview({ ...draft, custom: { ...draft.custom, ...patch } }, null, undefined, NOW);
+    assert.ok(preview.problem);
+    assert.deepEqual(preview.dates, []);
+  }
+});
+
+test("an edit sends only what changed since the form opened, so a change made elsewhere meanwhile stays", () => {
+  const opened = { ...brief, gmail_query: "label:receipts" };
+  const draft = jobDraft(opened, NOW);
+  assert.deepEqual(jobChanges({ ...draft, what: "Brief Alex, then Sam." }, opened), { what: "Brief Alex, then Sam." });
+  assert.deepEqual(jobChanges({ ...draft, title: "Brief", enabled: false }, opened), { title: "Brief", enabled: false });
+  assert.deepEqual(jobChanges(draft, opened), {});
+});
+
+test("a phone in Auckland previews a Custom schedule by the computer's clock in India", () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "Pacific/Auckland";
+  try {
+    const kolkata = "Asia/Kolkata";
+    // 10:00 on Mon 14 Dec in Auckland is 02:30 that day in India, so a run at nine on the last day is still to come.
+    const now = Date.UTC(2026, 11, 13, 21, 0);
+    const draft = { ...jobDraft(null, now, kolkata), kind: "custom" as const };
+    draft.custom = { ...draft.custom, unit: "day", start: "2026-12-10", ends: "until", until: "2026-12-14" };
+    assert.deepEqual(schedulePreview(draft, null, kolkata, now), {
+      title: "Upcoming runs", problem: null, dates: ["Mon 2026-12-14 · 09:00"], remaining: "1 run left, the last on Mon 2026-12-14 · 09:00",
+    });
+    assert.ok(schedulePreview(draft, null, undefined, now).problem);
+    // 05:00 on the 14th in Auckland is still the 13th in India, where a new schedule starts.
+    const early = Date.UTC(2026, 11, 13, 16, 0);
+    assert.equal(jobDraft(null, early, kolkata).custom.start, "2026-12-13");
+    assert.equal(jobDraft(null, early).custom.start, "2026-12-14");
+    assert.equal(jobDraft(null, now, "Pacific/Auckland").custom.start, jobDraft(null, now).custom.start);
+    assert.equal(jobDraft(null, now, "Not/A_Zone").custom.start, jobDraft(null, now).custom.start);
+    assert.equal(zoneNote(kolkata), "Times are in Asia/Kolkata, your computer's time zone.");
+    assert.equal(zoneNote(undefined), null);
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+});
+
+test("a daylight-saving gap on the phone cannot skip the computer's final run", () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    const now = Date.UTC(2027, 2, 14, 2, 15);
+    const draft = { ...jobDraft(null, now, "UTC"), kind: "custom" as const };
+    draft.custom = { ...draft.custom, unit: "day", time: "03:00", ends: "until", until: "2027-03-14" };
+    assert.deepEqual(schedulePreview(draft, null, "UTC", now).dates, ["Sun 2027-03-14 · 03:00"]);
+    draft.custom.time = "02:30";
+    assert.deepEqual(schedulePreview(draft, null, "UTC", now).dates, ["Sun 2027-03-14 · 02:30"]);
+    process.env.TZ = "UTC";
+    assert.deepEqual(schedulePreview(draft, null, "America/New_York", now).dates, ["Sun 2027-03-14 · 03:30"]);
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
 });

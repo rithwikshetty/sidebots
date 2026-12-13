@@ -4,7 +4,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { app, net, protocol, session } from "electron";
 import { CHANNELS } from "../bridge.ts";
-import { answerWindow, signInReturned, tell } from "./bridge.ts";
+import { answerWindow, tell } from "./bridge.ts";
 import { watchConnection } from "./connection.ts";
 import { createHost } from "./host.ts";
 import { isAt } from "./links.ts";
@@ -25,11 +25,6 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else void start();
 
 async function start(): Promise<void> {
-  // A sign-in in the browser ends on an address the system hands back to the app.
-  app.on("open-url", (event, address) => {
-    event.preventDefault();
-    signInReturned(address);
-  });
   app.on("before-quit", () => {
     quitting = true;
   });
@@ -69,11 +64,7 @@ async function start(): Promise<void> {
   window.webContents.on("render-process-gone", handlers.endEvents);
   window.webContents.on("destroyed", handlers.endEvents);
 
-  // Opening the app again, or clicking it in the Dock, brings its window forward. A system that hands an address back by opening the app again passes it here.
-  app.on("second-instance", (_event, args) => {
-    args.some(signInReturned);
-    show(window);
-  });
+  app.on("second-instance", () => show(window));
   app.on("activate", () => show(window));
   app.on("window-all-closed", () => app.quit());
 

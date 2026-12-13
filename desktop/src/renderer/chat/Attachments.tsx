@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { FolderOpen, Download, Maximize2 } from "lucide-react";
+import { FolderOpen, Download, Maximize2, RotateCw } from "lucide-react";
 import { fileKind, fileMeta, fileName, pageTitle } from "@client/files.ts";
 import { cn } from "../lib/cn.ts";
 import { useOnline } from "../lib/store.ts";
@@ -34,33 +34,58 @@ export function Photos({ agentId, paths, end }: { agentId: string; paths: string
   const lone = paths.length === 1 ? photoFrame(shapes.get(attachmentUrl(agentId, paths[0]))) : null;
   return (
     <div className={cn("flex flex-wrap gap-1", end && "justify-end")} style={{ maxWidth: PHOTO_TILE * 3 + 8 }} data-testid="message-photos">
-      {paths.map((path, index) => {
-        const url = attachmentUrl(agentId, path);
-        return (
-          <button
-            key={path}
-            type="button"
-            onClick={() => openPanel({ kind: "images", agentId, paths, index })}
-            aria-label={`Open ${fileName(path)}`}
-            className="relative shrink-0 overflow-hidden rounded-xl bg-field transition-[filter,scale] duration-150 hover:brightness-95 active:scale-[0.98]"
-            style={{ width: lone?.width ?? PHOTO_TILE, height: lone?.height ?? PHOTO_TILE }}
-          >
-            <img
-              src={url}
-              alt=""
-              draggable={false}
-              decoding="async"
-              className="size-full object-cover"
-              onLoad={({ currentTarget }) => {
-                if (shapes.has(url)) return;
-                shapes.set(url, { width: currentTarget.naturalWidth, height: currentTarget.naturalHeight });
-                if (lone) redraw((n) => n + 1);
-              }}
-            />
-          </button>
-        );
-      })}
+      {paths.map((path, index) => (
+        <Photo
+          key={path}
+          url={attachmentUrl(agentId, path)}
+          name={fileName(path)}
+          frame={lone ?? { width: PHOTO_TILE, height: PHOTO_TILE }}
+          onOpen={() => openPanel({ kind: "images", agentId, paths, index })}
+          onShape={lone ? () => redraw((n) => n + 1) : undefined}
+        />
+      ))}
     </div>
+  );
+}
+
+/** One picture in a message. One that didn't load shows Try again in its place, and a click loads it again. */
+function Photo({ url, name, frame, onOpen, onShape }: { url: string; name: string; frame: { width: number; height: number }; onOpen: () => void; onShape?: () => void }) {
+  const [failed, setFailed] = useState(false);
+  const [tries, setTries] = useState(0);
+  const retry = () => {
+    setFailed(false);
+    setTries((n) => n + 1);
+  };
+  return (
+    <button
+      type="button"
+      onClick={failed ? retry : onOpen}
+      aria-label={failed ? `${name} didn't load. Try again` : `Open ${name}`}
+      className="relative shrink-0 overflow-hidden rounded-xl bg-field transition-[filter,scale] duration-150 hover:brightness-95 active:scale-[0.98]"
+      style={frame}
+    >
+      {failed ? (
+        <span className="flex size-full flex-col items-center justify-center gap-1 text-ink2" data-testid="photo-failed">
+          <RotateCw aria-hidden className="size-4" strokeWidth={2} />
+          <span className="text-xs font-medium">Try again</span>
+        </span>
+      ) : (
+        <img
+          key={tries}
+          src={url}
+          alt=""
+          draggable={false}
+          decoding="async"
+          className="size-full object-cover"
+          onLoad={({ currentTarget }) => {
+            if (shapes.has(url)) return;
+            shapes.set(url, { width: currentTarget.naturalWidth, height: currentTarget.naturalHeight });
+            onShape?.();
+          }}
+          onError={() => setFailed(true)}
+        />
+      )}
+    </button>
   );
 }
 

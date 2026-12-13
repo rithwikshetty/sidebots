@@ -112,7 +112,7 @@ function AgentAbout({ agent, tab, jobId }: { agent: AgentWithLatest; tab: AgentT
             {editing === "opening" ? (
               <LoadingRow />
             ) : tab === "jobs" ? (
-              <JobsSection agentId={agent.id} jobs={about?.jobs} note={failed} onEdit={edit}>
+              <JobsSection jobs={about?.jobs} note={failed} onEdit={edit}>
                 {waiting}
               </JobsSection>
             ) : tab === "work" ? (
@@ -131,7 +131,7 @@ function AgentAbout({ agent, tab, jobId }: { agent: AgentWithLatest; tab: AgentT
       {editing === "agent" ? (
         <EditAgent agent={agent} change={change} onDone={done} />
       ) : editing && editing !== "opening" ? (
-        <JobEditor agentId={agent.id} job={editing === "new" ? null : editing} onDone={done} />
+        <JobEditor agentId={agent.id} job={editing === "new" ? null : editing} zone={about?.timezone} onDone={done} />
       ) : null}
     </>
   );

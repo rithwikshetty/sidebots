@@ -69,25 +69,26 @@ export async function call<T>(caller: Caller, url: string, init: { method?: stri
   const timer = setTimeout(() => controller.abort(), form ? UPLOAD_TIMEOUT_MS : TIMEOUT_MS);
   // The app says which version of the contract it speaks, which the computer checks before it pairs a device.
   const headers = { ...init.headers, [CONTRACT_HEADER]: String(CONTRACT_VERSION) };
-  let response: Response;
   try {
-    response = await fetch(url, {
+    const response = await fetch(url, {
       method: init.method ?? "GET",
       // A form names its own content type, with the boundary between its parts.
       headers: form ? headers : { ...headers, "Content-Type": "application/json" },
       body: form ?? (init.body === undefined ? undefined : JSON.stringify(init.body)),
       signal: controller.signal,
     });
-  } catch {
+    if (NOT_RUNNING.has(response.status)) throw new ApiError(caller.notRunning, 0);
+    const side = behind(response);
+    if (side) throw new ApiError(`${caller.update[side]}.`, 0);
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new ApiError(data?.error ?? `The server answered ${response.status}.`, response.status);
+    }
+    return await response.json() as T;
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
     throw new ApiError(caller.unreachable, 0);
   } finally {
     clearTimeout(timer);
   }
-  if (NOT_RUNNING.has(response.status)) throw new ApiError(caller.notRunning, 0);
-  // Nothing a computer on another version says is used, so it can't be read wrongly. Until one side is updated it is as good as out of reach.
-  const side = behind(response);
-  if (side) throw new ApiError(`${caller.update[side]}.`, 0);
-  const data = await response.json().catch(() => null);
-  if (!response.ok) throw new ApiError(data?.error ?? `The server answered ${response.status}.`, response.status);
-  return data as T;
 }

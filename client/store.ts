@@ -3,9 +3,14 @@
 // instantly and can be read offline. Each app makes one store, and gives it
 // the few things a phone and a desktop do differently.
 
-import { KEEPALIVE_MS, PAGE, WORK_LISTED, isSuggestion } from "../server/src/contract.ts";
+import { KEEPALIVE_MS, PAGE, WORK_LISTED, SIGN_IN_MS, signInState, signInReply, isSuggestion } from "../server/src/contract.ts";
 import type { About, Agent, AgentWithLatest, Avatar, Connected, Connection, Effort, Found, Job, JobFields, Message, Model, Plan, Provider, SignIn, StreamEvent, Usage } from "../server/src/contract.ts";
 import { ApiError, behind, type Behind } from "./api.ts";
+import { preview } from "./messages.ts";
+
+type SavedDraft = { text: string; replyTo: Message | null; sendId?: string };
+type Draft<Picked> = Omit<SavedDraft, "sendId"> & { files: Picked[] };
+export type OutgoingMessage<Picked> = { body: string; files: Picked[]; quote?: string; after: string | undefined };
 
 type State = {
   agents: AgentWithLatest[];
@@ -61,8 +66,10 @@ export type Platform<Picked> = {
   onFront(listener: (dropped: boolean) => void): () => void;
   /** Adds a picked file to the form a message is sent as, under `files`. */
   attach(form: FormData, file: Picked): void;
+  newSendId(): string;
   /** Opens a connection's sign-in at `url`, and resolves to the address it ended on, which starts with `redirect`, or to null when the person closed it. */
   signIn(url: string, redirect: string): Promise<string | null>;
+  cancelSignIn(): void;
   /** Called when the server answers the event stream that it doesn't know this device. The sync has stopped by then. */
   onRefused(): void;
   /** Saves every avatar's spritesheet on the device, in an app that draws avatars before it has fetched them. */
@@ -73,6 +80,7 @@ export type Platform<Picked> = {
 
 // The number changes when the shape of what is saved does.
 const CACHE_KEY = "cache-9";
+const DRAFTS_KEY = "drafts-1";
 const SAVE_DELAY_MS = 300;
 // The computer says something on the stream within every keepalive, and a slow connection may bring it late. A stream quiet for longer than this has dropped.
 const QUIET_MS = KEEPALIVE_MS + 10_000;
@@ -98,17 +106,36 @@ function holesIn(messages: State["messages"], holes: State["holes"]): State["hol
 export function createStore<Picked>(platform: Platform<Picked>) {
   const { request, storage, useSyncExternalStore } = platform;
 
-  function saved(): Partial<State> {
+  function saved<T>(key: string): Partial<T> {
     try {
-      return JSON.parse(storage.getItem(CACHE_KEY) ?? "{}");
+      return JSON.parse(storage.getItem(key) ?? "{}") ?? {};
     } catch {
       return {};
     }
   }
 
-  const copy = { ...EMPTY, ...saved() };
+  const copy = { ...EMPTY, ...saved<State>(CACHE_KEY) };
   let state: State = { ...copy, messages: newestOf(copy.messages, () => false), online: true, behind: null };
   const listeners = new Set<() => void>();
+  const empty: Draft<Picked> = { text: "", files: [], replyTo: null };
+  const drafts = new Map<string, SavedDraft & { files: Picked[] }>();
+  const savedDrafts = new Map<string, SavedDraft>();
+  for (const [id, draft] of Object.entries(saved<Record<string, SavedDraft>>(DRAFTS_KEY))) {
+    if (!draft || typeof draft.text !== "string") continue;
+    savedDrafts.set(id, draft);
+    drafts.set(id, { ...draft, files: [] });
+  }
+  let draftTimer: ReturnType<typeof setTimeout> | undefined;
+  function saveDrafts() {
+    clearTimeout(draftTimer);
+    try {
+      storage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(savedDrafts)));
+    } catch {
+      // A full cache must not prevent a send.
+    }
+  }
+
+  const outgoing = new Map<string, OutgoingMessage<Picked>>();
   // The chats on screen, each with how many parts of the app show it.
   const shown = new Map<string, number>();
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -147,27 +174,29 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   }
 
   const watches = new Map<string, typeof subscribe>();
+  const pages = new Map<string, number>();
 
   /**
    * `subscribe` for a part of the app that shows a chat, which is how the
    * store knows the chat is on screen. When the last part showing it leaves,
    * the chat goes back to its newest page.
    */
-  function watch(agentId: string): typeof subscribe {
-    const made = watches.get(agentId);
+  function watch(agentId: string, counts = shown): typeof subscribe {
+    const key = counts === shown ? agentId : `about/${agentId}`;
+    const made = watches.get(key);
     if (made) return made;
     const watching = (listener: () => void) => {
       const stop = subscribe(listener);
-      shown.set(agentId, (shown.get(agentId) ?? 0) + 1);
+      counts.set(agentId, (counts.get(agentId) ?? 0) + 1);
       return () => {
         stop();
-        const left = shown.get(agentId)! - 1;
-        if (left > 0) return void shown.set(agentId, left);
-        shown.delete(agentId);
-        if ((state.messages[agentId]?.length ?? 0) > PAGE) set({ messages: state.messages });
+        const left = counts.get(agentId)! - 1;
+        if (left > 0) return void counts.set(agentId, left);
+        counts.delete(agentId);
+        if (counts === shown && (state.messages[agentId]?.length ?? 0) > PAGE) set({ messages: state.messages });
       };
     };
-    watches.set(agentId, watching);
+    watches.set(key, watching);
     return watching;
   }
 
@@ -192,7 +221,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   }
 
   function useAbout(agentId: string): About | undefined {
-    return useSyncExternalStore(subscribe, () => state.about[agentId]);
+    return useSyncExternalStore(watch(agentId, pages), () => state.about[agentId]);
   }
 
   function useUsage(): Usage | null {
@@ -276,6 +305,17 @@ export function createStore<Picked>(platform: Platform<Picked>) {
    * over.
    */
   function apply(event: StreamEvent): void {
+    if ("job" in event || "removedJob" in event) {
+      const agentId = "job" in event ? event.job.agent_id : event.agentId;
+      if (!state.about[agentId] && !abouts.has(agentId)) return;
+      if ("job" in event) keepJob(event.job);
+      else changeJobs(agentId, (jobs) => jobs.filter((job) => job.id !== event.removedJob));
+      return;
+    }
+    if ("connections" in event) {
+      connectionsVersion++;
+      return set({ connections: event.connections });
+    }
     if ("plan" in event) {
       const { plan } = event;
       for (const heard of plansHeard) heard.set(plan.provider, plan);
@@ -304,6 +344,10 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   /** Lets go of everything the app kept of an agent that is gone. */
   function forget(agentId: string): void {
+    abouts.delete(agentId);
+    if (savedDrafts.delete(agentId)) saveDrafts();
+    drafts.delete(agentId);
+    outgoing.delete(agentId);
     const { [agentId]: _messages, ...messages } = state.messages;
     const { [agentId]: _caughtUp, ...caughtUp } = state.caughtUp;
     const { [agentId]: _about, ...about } = state.about;
@@ -512,10 +556,21 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     // What the app kept of an agent that is gone, as one deleted on another device, goes with it.
     const kept = new Set(agents.map((agent) => agent.id));
     const ofKept = <T>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([agentId]) => kept.has(agentId)));
+    let removedDraft = false;
+    for (const id of drafts.keys()) {
+      if (kept.has(id)) continue;
+      if (savedDrafts.delete(id)) removedDraft = true;
+      drafts.delete(id);
+      outgoing.delete(id);
+    }
+    if (removedDraft) saveDrafts();
     set({ pending: ofKept(state.pending), messages: ofKept(state.messages), caughtUp: ofKept(state.caughtUp), about: ofKept(state.about) });
     set({ agents: agents.map(withPending), avatars });
     // The apps the agents can use come too, for the logo an ask for one wears. A computer that has none leaves the list as it was.
     void loadConnections().catch(() => undefined);
+    for (const id of pages.keys()) {
+      if (kept.has(id) && state.about[id]) void loadAbout(id).catch(() => undefined);
+    }
     told.forEach((listener) => listener(state.agents));
     platform.keepSheets?.(avatars);
     // Changes made while the server was out of reach go now.
@@ -531,16 +586,86 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   function keep(message: Message): void {
     const known = state.messages[message.agent_id] ?? NO_MESSAGES;
     if (known.some((item) => item.id === message.id)) return;
-    set({ messages: { ...state.messages, [message.agent_id]: [...known, message] } });
+    set({ messages: { ...state.messages, [message.agent_id]: upsert(known, message, state.holes[message.agent_id]) } });
   }
 
+  function useDraft<K extends keyof Draft<Picked>>(agentId: string, field: K): Draft<Picked>[K] {
+    return useSyncExternalStore(subscribe, () => (drafts.get(agentId) ?? empty)[field]);
+  }
+
+  function updateDraft(agentId: string, change: Partial<Draft<Picked>> | ((current: Draft<Picked>) => Partial<Draft<Picked>>)): void {
+    const current = drafts.get(agentId) ?? empty;
+    const { text, files, replyTo } = { ...current, ...(typeof change === "function" ? change(current) : change) };
+    if (text === current.text && replyTo?.id === current.replyTo?.id && files.length === current.files.length && files.every((file, i) => file === current.files[i])) return;
+    drafts.set(agentId, { text, files, replyTo });
+    if (files.length || (!text && !replyTo)) {
+      if (savedDrafts.delete(agentId)) saveDrafts();
+    } else {
+      savedDrafts.set(agentId, { text, replyTo });
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(saveDrafts, SAVE_DELAY_MS);
+    }
+    listeners.forEach((listener) => listener());
+  }
+
+  function useOutgoing(agentId: string): OutgoingMessage<Picked> | null {
+    return useSyncExternalStore(subscribe, () => outgoing.get(agentId) ?? null);
+  }
+
+  let retryPrompt = Promise.resolve();
+
   /** Sends a message, with any files, and the id of the message it answers when it is a reply. */
-  async function send(agentId: string, body: string, files: Picked[] = [], replyTo?: string): Promise<void> {
-    const form = new FormData();
-    form.append("body", body);
-    if (replyTo) form.append("replyTo", replyTo);
-    for (const file of files) platform.attach(form, file);
-    keep(await request<Message>(`/agents/${agentId}/messages`, { method: "POST", body: form }));
+  async function send(agentId: string, retry?: (detail: string) => Promise<boolean>): Promise<boolean> {
+    const draft = drafts.get(agentId);
+    if (!draft) return false;
+    const { files, replyTo } = draft;
+    const body = draft.text.trim();
+    if (!body && !files.length) return false;
+    const sendId = draft.sendId ?? platform.newSendId();
+    const next = { ...empty };
+    const sending = { body, files, quote: replyTo ? preview(replyTo) : undefined, after: state.messages[agentId]?.findLast((message) => message.sender === "person")?.id };
+    if (!files.length) {
+      savedDrafts.set(agentId, { text: draft.text, replyTo, sendId });
+      saveDrafts();
+    }
+    drafts.set(agentId, next);
+    outgoing.set(agentId, sending);
+    listeners.forEach((listener) => listener());
+    try {
+      for (;;) {
+        try {
+          const form = new FormData();
+          form.append("sendId", sendId);
+          form.append("body", body);
+          if (replyTo) form.append("replyTo", replyTo.id);
+          for (const file of files) platform.attach(form, file);
+          const message = await request<Message>(`/agents/${agentId}/messages`, { method: "POST", body: form });
+          if (savedDrafts.get(agentId)?.sendId === sendId) {
+            savedDrafts.delete(agentId);
+            saveDrafts();
+          }
+          if (drafts.has(agentId)) keep(message);
+          return true;
+        } catch (failure) {
+          if (!drafts.has(agentId)) return false;
+          if (drafts.get(agentId) === next) {
+            drafts.set(agentId, { ...draft, sendId });
+            throw failure;
+          }
+          if (!retry) throw failure;
+          const words = body || (files.length === 1 ? "Attachment" : `${files.length} attachments`);
+          const detail = `${failure instanceof Error ? failure.message : "Couldn't confirm delivery."}\n\n${words.length > 150 ? words.slice(0, 150) + "…" : words}`;
+          const decision = retryPrompt.then(() => drafts.has(agentId) && retry(detail));
+          retryPrompt = decision.then(() => undefined, () => undefined);
+          if (!(await decision) || !drafts.has(agentId)) return false;
+        }
+      }
+    } finally {
+      if (outgoing.get(agentId) === sending) {
+        outgoing.delete(agentId);
+        listeners.forEach((listener) => listener());
+      }
+    }
   }
 
   /** Answers an agent's ask: whether it may do what it asked about. It fails when the agent has stopped waiting. */
@@ -640,15 +765,20 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     forget(agentId);
   }
 
-  // How many times each agent's page has been asked for. A page takes only the answer to what it asked for last, so an older one that comes late is dropped.
-  const abouts = new Map<string, number>();
+  const abouts = new Map<string, ((jobs: Job[]) => Job[])[]>();
 
   /** Fetches what an agent's page shows: its instructions, what it remembers, its jobs and the work the person started. */
   async function loadAbout(agentId: string): Promise<void> {
-    const asked = (abouts.get(agentId) ?? 0) + 1;
-    abouts.set(agentId, asked);
-    const about = await request<About>(`/agents/${agentId}/about`);
-    if (abouts.get(agentId) === asked) set({ about: { ...state.about, [agentId]: about } });
+    const edits: ((jobs: Job[]) => Job[])[] = [];
+    abouts.set(agentId, edits);
+    try {
+      const about = await request<About>(`/agents/${agentId}/about`);
+      if (abouts.get(agentId) !== edits) return;
+      for (const edit of edits) about.jobs = edit(about.jobs);
+      set({ about: { ...state.about, [agentId]: about } });
+    } finally {
+      if (abouts.get(agentId) === edits) abouts.delete(agentId);
+    }
   }
 
   // For each fetch of usage on its way, the plans the stream brought meanwhile, which are newer than what the fetch answers with.
@@ -675,13 +805,28 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     }
   }
 
+  let connectionsVersion = 0;
+  let signingIn: { connection: Connection; status: string; cancel?: () => void } | null = null;
+
+  function signing(next: typeof signingIn) {
+    signingIn = next;
+    listeners.forEach((listener) => listener());
+  }
+
+  function useSignIn() {
+    return useSyncExternalStore(subscribe, () => signingIn);
+  }
+
   /** Fetches the apps the person's agents can use as them, and which are connected. */
   async function loadConnections(): Promise<void> {
-    set({ connections: await request<Connected[]>("/connections") });
+    const version = ++connectionsVersion;
+    const connections = await request<Connected[]>("/connections");
+    if (version === connectionsVersion) set({ connections });
   }
 
   /** Keeps a connection as the computer now says it stands, in the list the app has. */
   function keepConnection(now: Connected): void {
+    connectionsVersion++;
     if (state.connections) set({ connections: state.connections.map((each) => (each.connection === now.connection ? now : each)) });
   }
 
@@ -691,9 +836,43 @@ export function createStore<Picked>(platform: Platform<Picked>) {
    * sign-in ends on. A person who closes the sign-in has connected nothing.
    */
   async function connect(connection: Connection): Promise<void> {
-    const { url, redirect } = await request<SignIn>(`/connections/${connection}/sign-in`, { method: "POST" });
-    const ended = await platform.signIn(url, redirect);
-    if (ended !== null) keepConnection(await request<Connected>(`/connections/${connection}`, { method: "PUT", body: { url: ended } }));
+    if (signingIn) throw new Error("Finish the open sign-in before starting another.");
+    const path = `/connections/${connection}`;
+    const start = `${path}/sign-in`;
+    let cancelled = false;
+    let pending: string | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    signing({ connection, status: "Starting sign-in…", cancel: () => { cancelled = true; } });
+    try {
+      const page = await request<SignIn>(start, { method: "POST" });
+      pending = signInState(page, connection);
+      if (cancelled) return;
+      const returned = new Promise<null>((resolve, reject) => {
+        const cancel = () => {
+          cancelled = true;
+          resolve(null);
+          platform.cancelSignIn();
+        };
+        signing({ connection, status: `Finish signing in to ${connection === "notion" ? "Notion" : "Google"}…`, cancel });
+        timer = setTimeout(() => {
+          reject(new Error("Sign-in timed out. Try again."));
+          platform.cancelSignIn();
+        }, SIGN_IN_MS);
+      });
+      const ended = await Promise.race([platform.signIn(page.url, page.redirect), returned]);
+      clearTimeout(timer);
+      if (cancelled || ended === null) return;
+      signInReply(ended, page.redirect, pending);
+      signing({ connection, status: "Finishing sign-in…" });
+      pending = undefined;
+      keepConnection(await request<Connected>(path, { method: "PUT", body: { url: ended } }));
+    } catch (error) {
+      if (!cancelled) throw error;
+    } finally {
+      clearTimeout(timer);
+      if (pending) void request(start, { method: "DELETE", body: { state: pending } }).catch(() => undefined);
+      signing(null);
+    }
   }
 
   /** Removes a connection, so none of the person's agents can use it. */
@@ -702,16 +881,12 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     keepConnection({ ...connected, account: null });
   }
 
-  /**
-   * An agent's page with its jobs as `change` makes them. A fetch of the
-   * page already on its way is older than the change, so its answer is
-   * dropped, and a page the app doesn't hold yet is fetched afresh.
-   */
   function changeJobs(agentId: string, change: (jobs: Job[]) => Job[]): void {
     const about = state.about[agentId];
-    if (!about) return void loadAbout(agentId).catch(() => {});
-    abouts.set(agentId, (abouts.get(agentId) ?? 0) + 1);
-    set({ about: { ...state.about, [agentId]: { ...about, jobs: change(about.jobs) } } });
+    const fetching = abouts.get(agentId);
+    fetching?.push(change);
+    if (about) set({ about: { ...state.about, [agentId]: { ...about, jobs: change(about.jobs) } } });
+    else if (!fetching) void loadAbout(agentId).catch(() => {});
   }
 
   /** Keeps a job as the computer now has it, in the place of the copy the agent's page holds, or last among its jobs when it is new. */
@@ -726,21 +901,23 @@ export function createStore<Picked>(platform: Platform<Picked>) {
    */
   async function saveJob(agentId: string, fields: Partial<JobFields>, jobId?: string): Promise<Job> {
     const before = jobId === undefined ? undefined : state.about[agentId]?.jobs.find((job) => job.id === jobId);
-    if (before) keepJob({ ...before, ...fields });
+    const editing = before && { ...before, ...fields };
+    if (editing) keepJob(editing);
+    const current = (id: string) => state.about[agentId]?.jobs.find((job) => job.id === id);
     try {
       const job = await request<Job>(jobId ? `/agents/${agentId}/jobs/${jobId}` : `/agents/${agentId}/jobs`, { method: jobId ? "PATCH" : "POST", body: fields });
-      keepJob(job);
+      if (current(job.id) === editing) keepJob(job);
       return job;
     } catch (failure) {
-      if (before) keepJob(before);
+      if (before && current(before.id) === editing) keepJob(before);
       throw failure;
     }
   }
 
-  /** Runs one of an agent's jobs now, beside its schedule. Its page shows it running until the page is fetched again. */
+  /** Runs one of an agent's jobs now, beside its schedule. */
   async function runJob(agentId: string, jobId: string): Promise<void> {
     await request(`/agents/${agentId}/jobs/${jobId}/run`, { method: "POST" });
-    changeJobs(agentId, (jobs) => jobs.map((job) => (job.id === jobId ? { ...job, last_run_status: "running", last_run_error: null } : job)));
+    if (!live) void loadAbout(agentId).catch(() => {});
   }
 
   async function removeJob(agentId: string, jobId: string): Promise<void> {
@@ -755,11 +932,15 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   /** Tells the server the person has read everything in this chat so far. */
   function markRead(agentId: string): void {
-    if (!state.agents.find((agent) => agent.id === agentId)?.unread) return;
+    const agent = state.agents.find((agent) => agent.id === agentId);
+    if (!agent?.unread) return;
     const replace = (read: AgentWithLatest) => set({ agents: state.agents.map((agent) => (agent.id === agentId ? withPending(read) : agent)) });
     // The count clears at once. If the server never hears, the next refresh brings it back.
-    replace({ ...state.agents.find((agent) => agent.id === agentId)!, unread: 0 });
-    request<AgentWithLatest>(`/agents/${agentId}/read`, { method: "POST" }).then(replace, () => undefined);
+    const cleared = { ...agent, unread: 0 };
+    set({ agents: state.agents.map((item) => item === agent ? cleared : item) });
+    request<AgentWithLatest>(`/agents/${agentId}/read`, { method: "POST" }).then((read) => {
+      if (state.agents.includes(cleared)) replace(read);
+    }, () => undefined);
   }
 
   let syncing: (() => void) | null = null;
@@ -807,8 +988,11 @@ export function createStore<Picked>(platform: Platform<Picked>) {
       const stream = new AbortController();
       const stop = () => stream.abort();
       signal.addEventListener("abort", stop);
+      let timeout = setTimeout(stop, QUIET_MS);
       try {
         const response = await platform.events(stream.signal);
+        clearTimeout(timeout);
+        if (stream.signal.aborted) throw new Error("Stream closed");
         // A computer on another version of the contract is asked again until one side is updated.
         const side = behind(response);
         if (side !== state.behind) set({ behind: side });
@@ -821,12 +1005,17 @@ export function createStore<Picked>(platform: Platform<Picked>) {
         if (!response.ok || !response.body) throw new Error(`events answered ${response.status}`);
         const opened = (live = { heard: Date.now(), changes: {} });
         await (catchingUp = refresh(opened));
+        if (stream.signal.aborted) throw new Error("Stream closed");
         set({ online: true });
         wait = 1000;
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
-        for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+        for (;;) {
+          timeout = setTimeout(stop, QUIET_MS);
+          const chunk = await reader.read();
+          clearTimeout(timeout);
+          if (chunk.done || stream.signal.aborted) break;
           opened.heard = Date.now();
           buffer += decoder.decode(chunk.value, { stream: true });
           for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
@@ -839,6 +1028,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
         // Falls through to the retry below.
       } finally {
         // A stream the app has stopped reading, as one it couldn't catch up from or one on another version, is closed, not left open.
+        clearTimeout(timeout);
         signal.removeEventListener("abort", stop);
         stream.abort();
       }
@@ -852,6 +1042,13 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   /** Lets go of everything the app kept, as when the device leaves its computer. */
   function clear(): void {
+    signingIn?.cancel?.();
+    connectionsVersion++;
+    abouts.clear();
+    savedDrafts.clear();
+    saveDrafts();
+    drafts.clear();
+    outgoing.clear();
     set({ ...EMPTY, online: true, behind: null });
   }
 
@@ -865,6 +1062,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     useAbout,
     useUsage,
     useConnections,
+    useSignIn,
     useOnline,
     useBehind,
     onAgents,
@@ -872,6 +1070,9 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     newestPage,
     loadOlder,
     backToNewest,
+    useDraft,
+    updateDraft,
+    useOutgoing,
     send,
     answerAsk,
     freshStart,

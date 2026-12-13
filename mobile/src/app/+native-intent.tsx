@@ -7,6 +7,7 @@ import { openChat } from "@/lib/push";
  * goes where it says.
  */
 export function redirectSystemPath({ path, initial }: { path: string; initial: boolean }): string | null {
+  if (/^(?:[a-zA-Z0-9.-]+:)?\/+oauth2redirect(?:[?#]|$)/.test(path)) return null;
   const agentId = /chat\/([^/?#]+)/.exec(path)?.[1];
   if (initial || !agentId) return path;
   openChat(agentId);

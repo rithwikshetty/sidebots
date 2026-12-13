@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
-import { ChevronLeft, ChevronRight, Download, SquareArrowOutUpRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, RotateCw, SquareArrowOutUpRight } from "lucide-react";
 import { fileName } from "@client/files.ts";
 import { attachmentUrl, openFile, saveFile } from "../chat/files.ts";
 import { cn } from "../lib/cn.ts";
 import { openPanel } from "../lib/view.ts";
 import { typing } from "../lib/window.ts";
-import { IconButton } from "../ui/Button.tsx";
+import { Button, IconButton } from "../ui/Button.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Spinner } from "../ui/Spinner.tsx";
 
@@ -105,9 +105,10 @@ function Side({ side, label, disabled, onClick }: { side: "start" | "end"; label
 /** Where a click on a fitted picture was, as a share of its width and height, and of the panel's from its edge, so the picture at its own size keeps that spot under the pointer. */
 type Spot = { x: number; y: number; left: number; top: number };
 
-/** One picture: fitted while it loads and once it has, and at its own size after a click when it is bigger than the room. */
+/** One picture: fitted while it loads and once it has, and at its own size after a click when it is bigger than the room. One that didn't load offers to load it again. */
 function Picture({ agentId, path }: { agentId: string; path: string }) {
   const [state, setState] = useState<"loading" | "shown" | "failed">("loading");
+  const [tries, setTries] = useState(0);
   const [actual, setActual] = useState(false);
   const [zoomable, setZoomable] = useState(false);
   const image = useRef<HTMLImageElement>(null);
@@ -148,9 +149,21 @@ function Picture({ agentId, path }: { agentId: string; path: string }) {
   return (
     <div ref={stage} className={cn("flex size-full", actual ? "overflow-auto" : "items-center justify-center overflow-hidden p-4")}>
       {state === "failed" ? (
-        <EmptyState title="Can't show this picture" note="Open it in the computer's own app instead." />
+        <EmptyState title="Can't show this picture" note="Try again, or open it in the computer's own app.">
+          <Button
+            onClick={() => {
+              setState("loading");
+              setTries((n) => n + 1);
+            }}
+            data-testid="image-retry"
+          >
+            <RotateCw aria-hidden className="size-4" strokeWidth={2} />
+            Try again
+          </Button>
+        </EmptyState>
       ) : (
         <img
+          key={tries}
           ref={image}
           src={attachmentUrl(agentId, path)}
           alt={name}

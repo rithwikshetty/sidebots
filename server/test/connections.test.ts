@@ -286,3 +286,30 @@ test("a turn is handed Notion's own server with a token, once the person has sig
   lasting = 9;
   assert.deepEqual([await connections.servers(person.id), connections.account(person.id, "notion")], [{}, null]);
 });
+
+test("removing an account during exchange discards the reply and a Mac login refreshes with the same client", async () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-test-")));
+  const { id } = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
+  const clients = { googleMac: "mac.apps.googleusercontent.com", google: "phone.apps.googleusercontent.com" };
+  const device = { id: "mac", kind: "desktop" } as const;
+  const swaps: string[] = [];
+  const connections = createConnections(store, clients, async (url, init) => {
+    if (String(url) !== "https://oauth2.googleapis.com/token") return Response.json({ messages: [] });
+    assert.equal(init?.redirect, "error");
+    swaps.push(new URLSearchParams(String(init.body)).get("client_id")!);
+    return Response.json({ access_token: "access", refresh_token: "lasting", expires_in: 120, scope: EVERYTHING });
+  });
+  const finish = () => {
+    const { url, redirect } = connections.signIn(id, "gmail", device);
+    assert.equal(redirect, "com.googleusercontent.apps.mac:/oauth2redirect");
+    return connections.finish(id, "gmail", `${redirect}?code=one-time&state=${new URL(url).searchParams.get("state")}`, device.id);
+  };
+  const old = finish();
+  connections.remove(id, "gmail");
+  await assert.rejects(old, /run out/);
+  assert.equal(connections.account(id, "gmail"), null);
+  await finish();
+  await connections.use(id, "gmail_search", { query: "invoice" });
+  assert.deepEqual(swaps, [clients.googleMac, clients.googleMac, clients.googleMac]);
+  store.close();
+});

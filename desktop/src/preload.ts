@@ -47,6 +47,7 @@ const desktop: Desktop = {
   pairPhone: () => ask(CHANNELS.pairPhone),
   removePhone: (id) => ask(CHANNELS.removePhone, id),
   signIn: (url, redirect) => ask(CHANNELS.signIn, url, redirect),
+  cancelSignIn: () => ipcRenderer.send(CHANNELS.cancelSignIn),
   openExternal: (url) => ask(CHANNELS.openExternal, url),
   openFile: (agentId, path) => ask(CHANNELS.openFile, agentId, path),
   saveFile: (agentId, path) => ask(CHANNELS.saveFile, agentId, path),

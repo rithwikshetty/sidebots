@@ -3,6 +3,7 @@ import { ArrowUpRight, CalendarClock, Copy, Reply } from "lucide-react";
 import { isSuggestion, type Message } from "@server/contract.ts";
 import { fileKind, fileMeta, isImage, isPage } from "@client/files.ts";
 import { preview } from "@client/messages.ts";
+import type { OutgoingMessage } from "@client/store.ts";
 import type { Stacked } from "@client/suggestions.ts";
 import { listTime } from "@client/time.ts";
 import { problem } from "../lib/alerts.ts";
@@ -210,7 +211,7 @@ function Receipt({ message }: { message: Message }) {
  * what it quotes when it is a reply. `after` is the person's newest message
  * when they sent it, so the copy goes once a newer one is in the chat.
  */
-export type Outgoing = { body: string; files: File[]; quote?: string; after: string | undefined };
+export type Outgoing = OutgoingMessage<File>;
 
 /** The person's message as it goes, faded at the chat's end until the server has it. */
 export function OutgoingRow({ outgoing }: { outgoing: Outgoing }) {

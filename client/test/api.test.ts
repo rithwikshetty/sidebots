@@ -66,3 +66,22 @@ test("a pairing link gives its host and code, and anything else gives nothing", 
   assert.equal(readPairingLink("sidebots://pair?host=mac.example.com"), null);
   assert.equal(readPairingLink("https://sidebots.app/pair?host=mac.example.com&code=abc123"), null);
 });
+
+test("a successful status with a truncated reply still fails delivery", async () => {
+  const { caller: made } = caller(() => new Response('{"id":', { headers: { [CONTRACT_HEADER]: String(CONTRACT_VERSION) } }));
+  await assert.rejects(call(made, "https://computer/messages"), { status: 0, message: WORDS.unreachable });
+});
+
+test("the request deadline still applies after the headers arrive", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { caller: made, asked } = caller(() => new Response(new ReadableStream({
+    start(controller) {
+      asked[0].init.signal.addEventListener("abort", () => controller.error(new Error("aborted")));
+    },
+  }), { headers: { [CONTRACT_HEADER]: String(CONTRACT_VERSION) } }));
+  const delivery = call(made, "https://computer/agents");
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(10_000);
+  assert.equal(asked[0].init.signal.aborted, true);
+  await assert.rejects(delivery, { status: 0, message: WORDS.unreachable });
+});

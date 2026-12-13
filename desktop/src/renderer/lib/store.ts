@@ -40,8 +40,10 @@ const store = createStore<File>({
     document.addEventListener("visibilitychange", shown);
     return () => document.removeEventListener("visibilitychange", shown);
   },
+  newSendId: () => crypto.randomUUID(),
   attach: (form, file) => form.append("files", file, file.name),
   signIn: (url, redirect) => window.desktop.signIn(url, redirect),
+  cancelSignIn: () => window.desktop.cancelSignIn(),
   // The main process hears the refusal too and pairs again by itself. The sync starts again once it says it is ready, or, when it stayed ready all along, a little later.
   onRefused: () => setTimeout(() => void window.desktop.connection().then(follow), REFUSED_MS),
   useSyncExternalStore,
@@ -57,12 +59,16 @@ export const {
   useAbout,
   useUsage,
   useConnections,
+  useSignIn,
   useBehind,
   onAgents,
   loadMessages,
   newestPage,
   loadOlder,
   backToNewest,
+  useDraft,
+  updateDraft,
+  useOutgoing,
   send,
   answerAsk,
   freshStart,

@@ -2,22 +2,19 @@ import { useEffect, useRef, useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View, type TextInputInstance } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
-import { Clock3, Repeat2 } from "lucide-react-native";
-import { WEEK, WEEKDAYS, type Job, type Schedule } from "@server/contract";
-import { jobChanges, jobDraft, toggleDay, type JobDraft } from "@client/jobs";
+import { ChevronDown, Clock3, Repeat2 } from "lucide-react-native";
+import { WEEK, WEEKDAYS, type Job } from "@server/contract";
+import { DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, ORDINALS, WEEKENDS, clock, jobChanges, jobDraft, localDate, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, zoneNote, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs";
+import { MessageMenuView } from "../../modules/message-menu/src";
 import { Choices } from "@/components/Choices";
 import { FadingText } from "@/components/FadingText";
 import { SectionTitle } from "@/components/Section";
 import { SheetEdits, TYPING_SCROLL } from "@/components/SheetBar";
 import { TextButton } from "@/components/TextButton";
 import { confirmDeleteJob, problem } from "@/lib/alerts";
-import { follow } from "@/lib/motion";
 import { loadAbout, runJob, saveJob, useAbout } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
-const KINDS: Record<Schedule["type"], string> = { daily: "At a time", once: "Once", every: "Interval" };
-
-const two = (value: number) => String(value).padStart(2, "0");
 /** A time of day as a picker holds it: today at that time. */
 const timeValue = (time: string) => {
   const [hours, minutes] = time.split(":").map(Number);
@@ -29,9 +26,10 @@ const timeValue = (time: string) => {
 /**
  * A job opened from chat or the agent's page, or a new one with no `job`: its
  * name, what the agent does on each run, when it runs and whether it runs.
- * Save keeps it, and leaves a schedule it still has as it was, so its next
- * run stays. A job that is saved can also be run now, beside its schedule,
- * or deleted.
+ * Save sends what changed since the form opened, so a change made elsewhere
+ * meanwhile stays, and leaves a schedule it still has as it was, so its next
+ * run stays. Times of day are the computer's, in its time zone. A job that
+ * is saved can also be run now, beside its schedule, or deleted.
  */
 export default function JobSheet() {
   const { agent, job } = useLocalSearchParams<{ agent: string; job?: string }>();
@@ -42,14 +40,10 @@ function ExistingJob({ agentId, jobId }: { agentId: string; jobId?: string }) {
   const theme = useTheme();
   const job = useAbout(agentId)?.jobs.find((each) => each.id === jobId && each.agent_id === agentId);
   const [state, setState] = useState<"loading" | "failed" | "loaded">(agentId && jobId ? "loading" : "loaded");
-  const running = job?.last_run_status === "running";
   useEffect(() => {
     if (state !== "loading") return;
     loadAbout(agentId).then(() => setState("loaded"), () => setState("failed"));
   }, [agentId, state]);
-  useEffect(() => {
-    if (state === "loaded" && running) return follow(3_000, () => void loadAbout(agentId).catch(() => {}));
-  }, [agentId, running, state]);
   if (state === "loaded" && job) return <JobForm agentId={agentId} job={job} />;
   return (
     <>
@@ -67,18 +61,26 @@ function ExistingJob({ agentId, jobId }: { agentId: string; jobId?: string }) {
 function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
   const theme = useTheme();
   const router = useRouter();
-  const { width } = useWindowDimensions();
   const instructions = useRef<TextInputInstance>(null);
-  const [draft, setDraft] = useState(() => jobDraft(job));
+  const about = useAbout(agentId);
+  const zone = about?.timezone;
+  const [opened] = useState(job);
+  const [draft, setDraft] = useState(() => jobDraft(job, Date.now(), zone));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const change = (patch: Partial<JobDraft>) => setDraft((current) => ({ ...current, ...patch }));
 
+  useEffect(() => {
+    if (!about) loadAbout(agentId).catch(() => {});
+  }, [about, agentId]);
+
+  const preview = draft.kind === "custom" ? schedulePreview(draft, opened, zone) : null;
+  const note = draft.kind === "daily" || draft.kind === "custom" ? zoneNote(zone) : null;
   const save = async () => {
     Keyboard.dismiss();
     setBusy(true);
     try {
-      await saveJob(agentId, jobChanges(draft, job), job?.id);
+      await saveJob(agentId, jobChanges(draft, opened), job?.id);
       router.back();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Couldn't save it.");
@@ -101,10 +103,11 @@ function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
   const running = job?.last_run_status === "running";
   const field = [styles.field, { color: theme.ink, borderBottomColor: theme.line }];
   const title = [styles.title, { color: theme.ink2 }];
+  const action = draft.gmailQuery.trim() ? "Check" : "Run";
   return (
     <>
       <Stack.Title>{job ? "Edit job" : "New job"}</Stack.Title>
-      <SheetEdits busy={busy} onSave={() => void save()} />
+      <SheetEdits busy={busy} canSave={!preview?.problem} onSave={() => void save()} />
       <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.page} {...TYPING_SCROLL}>
         <SectionTitle style={title}>Name</SectionTitle>
         <TextInput
@@ -134,38 +137,22 @@ function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
         />
         <SectionTitle style={title}>Schedule</SectionTitle>
         <Choices options={KINDS} value={draft.kind} onChange={(kind) => change({ kind })} />
-        {draft.kind === "daily" ? (
+        {draft.kind === "custom" ? (
+          <CustomRepeat custom={draft.custom} change={(patch) => change({ custom: { ...draft.custom, ...patch } })} />
+        ) : draft.kind === "daily" ? (
           <>
             <View style={styles.row}>
               <Clock3 size={18} color={theme.ink2} />
-              <Text style={[styles.label, { color: theme.ink }]}>Run at</Text>
+              <Text style={[styles.label, { color: theme.ink }]}>{action} at</Text>
               <DateTimePicker
                 value={timeValue(draft.time)}
                 mode="time"
                 display="compact"
                 accentColor={theme.tint}
-                onValueChange={(_, picked) => change({ time: `${two(picked.getHours())}:${two(picked.getMinutes())}` })}
+                onValueChange={(_, picked) => change({ time: clock(picked) })}
               />
             </View>
-            <View style={[styles.days, width < 352 && styles.narrowDays]} accessibilityRole="toolbar" accessibilityLabel="Days to run">
-              {WEEK.map((day) => {
-                const on = draft.weekdays.includes(day);
-                return (
-                  <Pressable
-                    key={day}
-                    onPress={() => change({ weekdays: toggleDay(draft, day) })}
-                    accessibilityRole="button"
-                    accessibilityLabel={WEEKDAYS[day]}
-                    accessibilityState={{ selected: on }}
-                    style={({ pressed }) => [styles.day, pressed && styles.pressed]}
-                  >
-                    <View style={[styles.dayFill, on && { backgroundColor: theme.tint + (theme.dark ? "44" : "18") }]}>
-                      <Text style={[styles.dayText, { color: on ? theme.tintInk : theme.ink2 }]}>{WEEKDAYS[day]}</Text>
-                    </View>
-                  </Pressable>
-                );
-              })}
-            </View>
+            <Weekdays weekdays={draft.weekdays} onChange={(weekdays) => change({ weekdays })} />
           </>
         ) : draft.kind === "once" ? (
           <View style={styles.row}>
@@ -176,18 +163,39 @@ function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
         ) : (
           <View style={styles.row}>
             <Repeat2 size={18} color={theme.ink2} />
-            <Text style={[styles.label, { color: theme.ink }]}>Run every</Text>
-            <TextInput
-              value={draft.minutes}
-              onChangeText={(minutes) => change({ minutes: minutes.replace(/\D/g, "") })}
-              keyboardType="number-pad"
-              selectionColor={theme.tintInk}
-              accessibilityLabel="Minutes"
-              style={[styles.minutes, { color: theme.ink, backgroundColor: theme.field }]}
-            />
+            <Text style={[styles.label, { color: theme.ink }]}>{action} every</Text>
+            <NumberField label="Minutes" value={draft.minutes} onChange={(minutes) => change({ minutes })} />
             <Text style={[styles.unit, { color: theme.ink2 }]}>{draft.minutes === "1" ? "minute" : "minutes"}</Text>
           </View>
         )}
+        {note ? <Text style={[styles.note, { color: theme.ink2 }]}>{note}</Text> : null}
+        {preview ? (
+          preview.problem ? <Text accessibilityRole="alert" style={[styles.note, { color: theme.danger }]}>{preview.problem}</Text> : (
+            <>
+              <SectionTitle style={title}>{preview.title}</SectionTitle>
+              <Text style={[styles.note, { color: theme.ink2 }]}>{preview.dates.join("\n") || "None remaining"}</Text>
+              {preview.remaining ? <Text style={[styles.note, { color: theme.ink2, marginTop: 6 }]}>{preview.remaining}</Text> : null}
+            </>
+          )
+        ) : null}
+        {draft.kind !== "once" ? (
+          <>
+            <SectionTitle style={title}>Gmail search (optional)</SectionTitle>
+            <TextInput
+              value={draft.gmailQuery}
+              onChangeText={(gmailQuery) => change({ gmailQuery })}
+              placeholder="from:billing@example.com"
+              placeholderTextColor={theme.ink2}
+              selectionColor={theme.tintInk}
+              autoCapitalize="none"
+              autoCorrect={false}
+              clearButtonMode="while-editing"
+              accessibilityLabel="Gmail search (optional)"
+              style={field}
+            />
+            <Text style={[styles.note, { color: theme.ink2, marginTop: 6 }]}>{GMAIL_SEARCH_NOTE}</Text>
+          </>
+        ) : null}
         <View style={styles.row}>
           <Text style={[styles.label, { color: theme.ink }]}>Enabled</Text>
           <Switch value={draft.enabled} onValueChange={(enabled) => change({ enabled })} trackColor={{ true: theme.tint }} accessibilityLabel="Enabled" />
@@ -211,6 +219,120 @@ function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
   );
 }
 
+function Weekdays({ weekdays, onChange }: { weekdays: number[]; onChange: (days: number[]) => void }) {
+  const theme = useTheme();
+  const { width } = useWindowDimensions();
+  return (
+    <View style={[styles.days, width < 352 && styles.narrowDays]} accessibilityRole="toolbar" accessibilityLabel="Days to run">
+      {WEEK.map((day) => {
+        const on = weekdays.includes(day);
+        return (
+          <Pressable
+            key={day}
+            onPress={() => onChange(toggleDay({ weekdays }, day))}
+            accessibilityRole="button"
+            accessibilityLabel={WEEKDAYS[day]}
+            accessibilityState={{ selected: on }}
+            style={({ pressed }) => [styles.day, pressed && styles.pressed]}
+          >
+            <View style={[styles.dayFill, on && { backgroundColor: theme.tint + (theme.dark ? "44" : "18") }]}>
+              <Text style={[styles.dayText, { color: on ? theme.tintInk : theme.ink2 }]}>{WEEKDAYS[day]}</Text>
+            </View>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+function NumberField({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+  const theme = useTheme();
+  return (
+    <TextInput
+      value={value}
+      onChangeText={(text) => onChange(text.replace(/\D/g, ""))}
+      keyboardType="number-pad"
+      selectionColor={theme.tintInk}
+      accessibilityLabel={label}
+      style={[styles.minutes, { color: theme.ink, backgroundColor: theme.field }]}
+    />
+  );
+}
+
+function RepeatMenu<T extends string | number>({ label, options, value, onChange }: RepeatChoice<T>) {
+  const theme = useTheme();
+  const selected = options.find(([id]) => id === value)?.[1];
+  return (
+    <MessageMenuView
+      opensOnTap
+      label={`${label}, ${selected}`}
+      actions={options.map(([id, title]) => ({ id: String(id), title, checked: id === value }))}
+      onAction={({ nativeEvent }) => {
+        const option = options.find(([id]) => String(id) === nativeEvent.id);
+        if (option) onChange(option[0]);
+      }}
+    >
+      <View style={styles.menu} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
+        <Text style={[styles.unit, { color: theme.tintInk }]}>{selected}</Text>
+        <ChevronDown size={15} color={theme.tintInk} />
+      </View>
+    </MessageMenuView>
+  );
+}
+
+function CustomRepeat({ custom, change }: { custom: CustomDraft; change: (patch: Partial<CustomDraft>) => void }) {
+  const theme = useTheme();
+  const label = [styles.label, { color: theme.ink }];
+  return (
+    <>
+      <View style={styles.row}>
+        <Text style={label}>Repeat every</Text>
+        <NumberField label="Repeat interval" value={custom.interval} onChange={(interval) => change({ interval })} />
+        <RepeatMenu label="Repeat unit" options={repeatUnits(custom.interval)} value={custom.unit} onChange={(unit) => change({ unit })} />
+      </View>
+      <View style={styles.row}>
+        <Text style={label}>{custom.unit === "year" ? "Starts (sets the month)" : "Starts"}</Text>
+        <DateTimePicker value={new Date(custom.start + "T12:00")} mode="date" display="compact" accentColor={theme.tint} onValueChange={(_, picked) => change(startChange(custom, localDate(picked)))} />
+      </View>
+      {custom.unit === "week" ? <Weekdays weekdays={custom.weekdays} onChange={(weekdays) => change({ weekdays })} /> : null}
+      {custom.unit === "month" || custom.unit === "year" ? (
+        <View style={styles.row}>
+          <Text style={label}>On</Text>
+          <RepeatMenu label="Day of month" options={ORDINALS} value={custom.ordinal} onChange={(ordinal) => change({ ordinal })} />
+          {custom.ordinal === "date" ? (
+            <NumberField label="Day number" value={custom.day} onChange={(day) => change({ day })} />
+          ) : (
+            <RepeatMenu label="Day" options={DAYS} value={custom.weekday} onChange={(weekday) => change({ weekday })} />
+          )}
+          {custom.unit === "year" && startMonth(custom) ? <Text style={[styles.unit, { color: theme.ink2 }]}>in {startMonth(custom)}</Text> : null}
+        </View>
+      ) : null}
+      {shiftWeekends(custom) ? (
+        <View style={styles.row}>
+          <Text style={label}>On weekends</Text>
+          <RepeatMenu label="On weekends" options={WEEKENDS} value={custom.weekend} onChange={(weekend) => change({ weekend })} />
+        </View>
+      ) : null}
+      <View style={styles.row}>
+        <Text style={label}>Time</Text>
+        <DateTimePicker value={timeValue(custom.time)} mode="time" display="compact" accentColor={theme.tint} onValueChange={(_, picked) => change({ time: clock(picked) })} />
+      </View>
+      <View style={styles.row}>
+        <Text style={label}>Ends</Text>
+        <RepeatMenu label="Ends" options={ENDS} value={custom.ends} onChange={(ends) => change({ ends })} />
+        {custom.ends === "until" ? (
+          <DateTimePicker value={new Date(custom.until + "T12:00")} mode="date" display="compact" minimumDate={new Date(custom.start + "T00:00")} accentColor={theme.tint} onValueChange={(_, picked) => change({ until: localDate(picked) })} />
+        ) : custom.ends === "count" ? (
+          <>
+            <NumberField label="Scheduled runs" value={custom.count} onChange={(count) => change({ count })} />
+            <Text style={[styles.unit, { color: theme.ink2 }]}>{custom.count === "1" ? "run" : "runs"}</Text>
+          </>
+        ) : null}
+      </View>
+    </>
+  );
+}
+
 const styles = StyleSheet.create({
   page: { width: "100%", maxWidth: 680, alignSelf: "center", paddingHorizontal: 22, paddingBottom: 32 },
   message: { paddingTop: 22, gap: 24, alignItems: "flex-start" },
@@ -227,6 +349,7 @@ const styles = StyleSheet.create({
   dayText: { fontSize: 14, fontWeight: "600" },
   minutes: { minWidth: 72, maxWidth: "100%", minHeight: 44, paddingVertical: 6, borderRadius: 10, borderCurve: "continuous", paddingHorizontal: 10, fontSize: 16, textAlign: "right" },
   unit: { fontSize: 16 },
+  menu: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 44, minWidth: 44 },
   note: { fontSize: 14, lineHeight: 19 },
   error: { fontSize: 14, lineHeight: 19, marginTop: 16 },
   actions: { flexDirection: "row", flexWrap: "wrap", columnGap: 20, marginTop: 20 },

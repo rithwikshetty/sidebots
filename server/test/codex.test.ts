@@ -177,12 +177,24 @@ test("an Astra chat starts and resumes on the newest Astra at the chosen effort"
   assert.deepEqual(sent.filter(({ method }) => method === "turn/start").map(({ params }) => params.effort), ["high", "high"]);
 });
 
-test("a thread Codex compacts as the turn runs is told to the runner", async () => {
-  const { driver, turn, replies } = setup();
+test("a child that finishes first cannot answer for its parent or change its token count", async () => {
+  const { driver, turn, seen, replies } = setup();
   let compacted = 0;
-  await driver.runTurn(turn("long", { compacted: () => void compacted++ }));
-  await driver.runTurn(turn("hello", { compacted: () => void compacted++ }));
-  assert.deepEqual([compacted, replies.length], [1, 2]);
+  const result = await driver.runTurn(turn("subagent", { compacted: () => void compacted++ }));
+  assert.deepEqual(seen, ["first"]);
+  assert.deepEqual(replies, [["Hello from the parent.", ["first"]]]);
+  assert.equal(compacted, 0);
+  assert.deepEqual(result, { sessionId: "thread-1", contextTokens: 22907, cost: 0.137068, tokens: 68534 });
+});
+
+test("Codex can report a read, compaction and completion before it answers turn/start", async () => {
+  const { driver, turn, seen, replies } = setup();
+  let compacted = 0;
+  const result = await driver.runTurn(turn("long", { compacted: () => void compacted++ }));
+  assert.deepEqual(seen, ["first"]);
+  assert.deepEqual(replies, [["Read: long", ["first"]]]);
+  assert.equal(compacted, 1);
+  assert.equal(result.tokens, 1_000_000);
 });
 
 test("a fast turn asks Codex for its model's fast tier", async () => {
@@ -292,6 +304,53 @@ test("a stopped turn ends with no reply and keeps its thread", async () => {
   assert.equal(result.sessionId, "thread-1");
   assert.deepEqual(replies, []);
   assert.equal(requests().find((each) => each.method === "turn/interrupt")!.params.turnId, "turn-1");
+});
+
+test("an unanswered start fails after two minutes and withdraws pending questions", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { driver, turn, requests, replies } = setup();
+  const asked = Promise.withResolvers<AbortSignal>();
+  const run = driver.runTurn(turn("silent", {
+    ask: (_, signal) => {
+      asked.resolve(signal);
+      return new Promise(() => {});
+    },
+  }));
+  const signal = await asked.promise;
+  t.mock.timers.tick(119_999);
+  assert.equal(signal.aborted, false);
+  t.mock.timers.tick(1);
+  await assert.rejects(run, /turn\/start within 2 minutes/);
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(replies, []);
+  assert.equal(requests().filter(({ method }) => method === "turn/start").length, 1);
+});
+
+test("an acknowledged turn can work for longer than two minutes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { driver, turn, replies } = setup();
+  await driver.runTurn(turn("command", {
+    ask: async () => {
+      t.mock.timers.tick(180_000);
+      return { allowed: true };
+    },
+  }));
+  assert.deepEqual(replies, [["The command: accept.", ["first"]]]);
+});
+
+test("an unanswered steer is never resent even if the turn completes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { driver, turn, requests, replies, seen } = setup();
+  const reported = Promise.withResolvers<void>();
+  const run = driver.runTurn(turn("hold without acknowledgement", {
+    followUps: arriving([{ id: "second", text: "also this" }], { seen }),
+    limits: () => reported.resolve(),
+  }));
+  await reported.promise;
+  t.mock.timers.tick(120_000);
+  await assert.rejects(run, /turn\/steer within 2 minutes/);
+  assert.deepEqual(requests().map(({ method }) => method).filter((method) => method?.startsWith("turn/")), ["turn/start", "turn/steer"]);
+  assert.deepEqual(replies, []);
 });
 
 test("a turn runs on the person's API key when they have one, handed to Codex to keep in its memory", async () => {

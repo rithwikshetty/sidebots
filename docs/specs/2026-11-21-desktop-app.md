@@ -10,7 +10,7 @@ Sidebots opens as a window on the computer that runs it. The window lists the pe
 - **The desktop app pairs itself.** A window on the same computer is a device like any phone. The desktop app's main process makes a pairing code with the server's own `pair` command and uses it over `127.0.0.1`. It keeps the key in a file only the person's account can read, in the app's own data folder, and never hands it to the window. A key file it can't read holds no key, so the app pairs again. Any program of that account could make itself a key the same way, so the keychain would add nothing. With `SIDEBOTS_HOME` set, the desktop app keeps its data in `desktop` inside that folder, so a copy tried beside the real one shares nothing with it.
 - **The window reaches the server through the main process.** The window loads from `sidebots-desktop://app/`. Requests under `/api/` go to the main process, which adds the key and passes them to the server. The window's code, images, uploads and the event stream all come from one origin, and nothing in the window holds a secret.
 - **A page an agent sends is untrusted.** It is drawn in a sandboxed frame from a scheme of its own, `sidebots-page://`, with no access to the window, the API or the network beyond images.
-- **Nothing in the design is only for the Mac.** Everything the desktop app needs of the computer goes through one module in its main process, `host`. On a Mac that module opens the menu bar app, which runs the server and sets the person up. A Windows build gives it another body that runs the server itself.
+- **The main process handles Mac integration.** The `host` module locates the server and opens the menu bar app. The `signIn` module opens the system sign-in window.
 
 ## The shared client: `client/`
 
@@ -30,6 +30,7 @@ desktop/
     host.ts                  the computer: where Node and the server are, their commands, starting them
     connection.ts            where the app stands with the server, looked at again every few seconds
     pairing.ts               the desktop's own key
+    signIn.ts                the Mac sign-in session
     bridge.ts                what the window may ask of the main process, over IPC
     links.ts                 which addresses go to the system browser, and which files to the system's apps
     menu.ts                  the app's menu
@@ -50,7 +51,7 @@ desktop/
 
 **Files.** A file an agent sent is saved where the person chooses, or opened. A document to look at, such as a picture, a PDF or a page, opens in the computer's own app for it. Any other kind could run something, so it is shown in its folder for the person to open. A person adds files to a message with a button, by dragging them onto the chat, or by pasting.
 
-**Connections.** A sign-in to Gmail, Google Calendar or Notion opens in the system browser. The address it ends on names a scheme the desktop app is registered for, so the browser hands it back, and the main process gives it to the server.
+**Connections.** The window asks the main process to start a sign-in. The main process checks the provider URL, then uses `native/SignIn.m` to attach an `ASWebAuthenticationSession` to the Mac window. It checks the callback address and state and brings the window forward. Cancel dismisses the session. Forge builds the Node module for development and packaging. The Mac build signs it with the desktop app’s other native modules.
 
 **Phones.** Settings lists the paired phones, removes one, and shows the QR code that pairs another, made by the server's `pair` command.
 

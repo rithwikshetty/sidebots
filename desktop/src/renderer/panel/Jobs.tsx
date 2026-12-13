@@ -1,30 +1,22 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { AudioLines, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, Clock3, Pencil, Play, Plus, Repeat2, Trash2 } from "lucide-react";
-import { JOB_RUN, WEEK, WEEKDAYS, plainText, scheduleWords, type Job, type Schedule } from "@server/contract.ts";
-import { agenda, jobChanges, jobDraft, nextWords, toggleDay, type JobDraft } from "@client/jobs.ts";
+import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { AudioLines, ChevronDown, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, Clock3, Pencil, Play, Plus, Repeat2, Trash2 } from "lucide-react";
+import { JOB_RUN, WEEK, WEEKDAYS, plainText, scheduleWords, type Job } from "@server/contract.ts";
+import { DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, ORDINALS, WEEKENDS, agenda, clock, jobChanges, jobDraft, localDate, nextWords, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, zoneNote, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs.ts";
 import { confirmDeleteJob, problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
-import { loadAbout, runJob, saveJob } from "../lib/store.ts";
+import { runJob, saveJob } from "../lib/store.ts";
 import { useToday } from "../lib/window.ts";
 import { Button, IconButton } from "../ui/Button.tsx";
 import { Input } from "../ui/Input.tsx";
+import { Menu } from "../ui/Menu.tsx";
 import { Switch } from "../ui/Switch.tsx";
 import { Choices, EditorBar, Section, SectionTitle } from "./Section.tsx";
 
-// How often an agent's page asks again while one of its jobs runs, so the run's end shows.
-const RUNNING_POLL_MS = 3_000;
+type JobsProps = { jobs: Job[] | undefined; note?: string; children?: ReactNode; onEdit: (job: Job | "new") => void };
 
-type JobsProps = { agentId: string; jobs: Job[] | undefined; note?: string; children?: ReactNode; onEdit: (job: Job | "new") => void };
-
-export function JobsSection({ agentId, jobs, note, children, onEdit }: JobsProps) {
+export function JobsSection({ jobs, note, children, onEdit }: JobsProps) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const today = useToday();
-  const running = jobs?.some((job) => job.last_run_status === "running") ?? false;
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => void loadAbout(agentId).catch(() => {}), RUNNING_POLL_MS);
-    return () => clearInterval(timer);
-  }, [agentId, running]);
   return (
     <Section
       title="Schedule"
@@ -108,6 +100,7 @@ function JobRow({ job, timed, before, after, expanded, onToggle, onEdit }: RowPr
           <span className={cn("text-xs text-ink2", error && job.enabled && "text-danger", !expanded && "line-clamp-2")}>
             {error && job.enabled ? error : timed ? cadence : schedule}
           </span>
+          {job.gmail_query ? <span className={cn("text-xs text-ink2", !expanded && "truncate")}>Gmail · {job.gmail_query}</span> : null}
         </span>
         {running ? <span className="text-xs font-medium text-tint-ink">{JOB_RUN.running}</span> : <Chevron aria-hidden className="size-4 shrink-0 text-ink2" />}
       </button>
@@ -143,30 +136,114 @@ function JobRow({ job, timed, before, after, expanded, onToggle, onEdit }: RowPr
   );
 }
 
-const KINDS: Record<Schedule["type"], string> = { daily: "At a time", once: "Once", every: "Every interval" };
+const SCHEDULES = { ...KINDS, every: "Every interval" };
 
-const two = (value: number) => String(value).padStart(2, "0");
-const clock = (at: Date) => `${two(at.getHours())}:${two(at.getMinutes())}`;
+function Weekdays({ weekdays, onChange }: { weekdays: number[]; onChange: (days: number[]) => void }) {
+  return (
+    <div role="group" aria-label="Days to run" className="flex justify-between gap-1">
+      {WEEK.map((day) => (
+        <button
+          key={day}
+          type="button"
+          aria-pressed={weekdays.includes(day)}
+          onClick={() => onChange(toggleDay({ weekdays }, day))}
+          className="size-9 rounded-full text-xs font-semibold text-ink2 transition-colors hover:bg-hover aria-pressed:bg-tint/12 aria-pressed:text-tint-ink"
+        >
+          {WEEKDAYS[day]}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function RepeatMenu<T extends string | number>({ label, options, value, onChange }: RepeatChoice<T>) {
+  const selected = options.find(([id]) => id === value)?.[1];
+  return (
+    <Menu
+      align="end"
+      trigger={<Button className="rounded-md" aria-label={`${label}, ${selected}`}>{selected}<ChevronDown aria-hidden className="size-3.5 text-ink2" /></Button>}
+      entries={options.map(([id, label]) => ({ label, onSelect: () => onChange(id) }))}
+    />
+  );
+}
+
+function CustomRepeat({ custom, change }: { custom: CustomDraft; change: (patch: Partial<CustomDraft>) => void }) {
+  const row = "flex flex-wrap items-center gap-2 py-1 text-base";
+  return (
+    <>
+      <div className={row}>
+        <span className="mr-auto">Repeat every</span>
+        <Input type="number" min={1} step={1} value={custom.interval} onChange={(event) => change({ interval: event.target.value })} aria-label="Repeat interval" className="w-16" />
+        <RepeatMenu label="Repeat unit" options={repeatUnits(custom.interval)} value={custom.unit} onChange={(unit) => change({ unit })} />
+      </div>
+      <label className={row}>
+        <span className="mr-auto">{custom.unit === "year" ? "Starts (sets the month)" : "Starts"}</span>
+        <Input type="date" value={custom.start} onChange={(event) => change(startChange(custom, event.target.value))} className="w-40" />
+      </label>
+      {custom.unit === "week" ? <Weekdays weekdays={custom.weekdays} onChange={(weekdays) => change({ weekdays })} /> : null}
+      {custom.unit === "month" || custom.unit === "year" ? (
+        <div className={row}>
+          <span className="mr-auto">On</span>
+          <RepeatMenu label="Day of month" options={ORDINALS} value={custom.ordinal} onChange={(ordinal) => change({ ordinal })} />
+          {custom.ordinal === "date" ? (
+            <Input type="number" min={1} max={31} step={1} value={custom.day} onChange={(event) => change({ day: event.target.value })} aria-label="Day number" className="w-16" />
+          ) : (
+            <RepeatMenu label="Day" options={DAYS} value={custom.weekday} onChange={(weekday) => change({ weekday })} />
+          )}
+          {custom.unit === "year" && startMonth(custom) ? <span>in {startMonth(custom)}</span> : null}
+        </div>
+      ) : null}
+      {shiftWeekends(custom) ? (
+        <div className={row}>
+          <span className="mr-auto">On weekends</span>
+          <RepeatMenu label="On weekends" options={WEEKENDS} value={custom.weekend} onChange={(weekend) => change({ weekend })} />
+        </div>
+      ) : null}
+      <label className={row}>
+        <span className="mr-auto">Time</span>
+        <Input type="time" value={custom.time} onChange={(event) => change({ time: event.target.value })} className="w-32" />
+      </label>
+      <div className={row}>
+        <span className="mr-auto">Ends</span>
+        <RepeatMenu label="Ends" options={ENDS} value={custom.ends} onChange={(ends) => change({ ends })} />
+        {custom.ends === "until" ? (
+          <Input type="date" min={custom.start} value={custom.until} onChange={(event) => change({ until: event.target.value })} aria-label="End date (inclusive)" className="w-40" />
+        ) : custom.ends === "count" ? (
+          <>
+            <Input type="number" min={1} step={1} value={custom.count} onChange={(event) => change({ count: event.target.value })} aria-label="Scheduled runs" className="w-16" />
+            <span>{custom.count === "1" ? "run" : "runs"}</span>
+          </>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
 /** A time as a date and time field holds it, by this computer's clock. */
 const localValue = (time: number) => {
   const at = new Date(time);
-  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${clock(at)}`;
+  return `${localDate(at)}T${clock(at)}`;
 };
 
 /**
  * A job's form: its name, what the agent does on each run, when it runs, and
- * whether it runs. Saving a job sends what changed of it, and a schedule it
- * still had the same is left as it was, so its next run stays.
+ * whether it runs. `job` is the job as the form opened on it, and saving
+ * sends what changed of it, so a change made elsewhere meanwhile stays, and
+ * a schedule it still had the same is left as it was, so its next run stays.
+ * Times of day are the computer's, in `zone`.
  */
-export function JobEditor({ agentId, job, onDone }: { agentId: string; job: Job | null; onDone: () => void }) {
-  const [draft, setDraft] = useState(() => jobDraft(job));
+export function JobEditor({ agentId, job, zone, onDone }: { agentId: string; job: Job | null; zone?: string; onDone: () => void }) {
+  const [draft, setDraft] = useState(() => jobDraft(job, Date.now(), zone));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const change = (patch: Partial<JobDraft>) => setDraft((current) => ({ ...current, ...patch }));
 
+  const preview = draft.kind === "custom" ? schedulePreview(draft, job, zone) : null;
+  const note = draft.kind === "daily" || draft.kind === "custom" ? zoneNote(zone) : null;
+
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (saving) return;
+    if (saving || preview?.problem) return;
     setSaving(true);
     try {
       await saveJob(agentId, jobChanges(draft, job), job?.id);
@@ -179,6 +256,7 @@ export function JobEditor({ agentId, job, onDone }: { agentId: string; job: Job 
 
   const field = "w-full border-b border-line bg-transparent pt-1.5 pb-3 outline-none placeholder:text-ink3 focus:border-tint-ink";
   const label = "text-xs font-semibold text-ink2";
+  const action = draft.gmailQuery.trim() ? "Check" : "Run";
   return (
     <form
       onSubmit={save}
@@ -216,43 +294,63 @@ export function JobEditor({ agentId, job, onDone }: { agentId: string; job: Job 
           </label>
           <div className="flex flex-col gap-1.5">
             <SectionTitle>Schedule</SectionTitle>
-            <Choices label="Schedule" options={KINDS} value={draft.kind} onChange={(kind) => change({ kind })} />
-            <div className="flex flex-wrap items-center gap-2 py-2 text-base">
-              {draft.kind === "every" ? (
-                <>
-                  <Repeat2 aria-hidden className="size-4 text-ink2" />
-                  <span className="mr-auto">Run every</span>
-                  <Input type="number" min={1} step={1} value={draft.minutes} onChange={(event) => change({ minutes: event.target.value })} aria-label="Minutes" className="w-20" data-testid="job-minutes-field" />
-                  <span>{draft.minutes === "1" ? "minute" : "minutes"}</span>
-                </>
-              ) : (
-                <>
-                  <Clock3 aria-hidden className="size-4 text-ink2" />
-                  <span className="mr-auto">{draft.kind === "daily" ? "Run at" : "Run on"}</span>
-                  {draft.kind === "daily" ? (
-                    <Input type="time" value={draft.time} onChange={(event) => change({ time: event.target.value })} aria-label="Time of day" className="w-32" data-testid="job-time-field" />
-                  ) : (
-                    <Input type="datetime-local" value={localValue(draft.at)} onChange={(event) => event.target.value && change({ at: new Date(event.target.value).getTime() })} aria-label="Date and time" className="w-56 max-w-full" data-testid="job-at-field" />
-                  )}
-                </>
-              )}
-            </div>
+            <Choices label="Schedule" options={SCHEDULES} value={draft.kind} onChange={(kind) => change({ kind })} />
+            {draft.kind === "custom" ? (
+              <CustomRepeat custom={draft.custom} change={(patch) => change({ custom: { ...draft.custom, ...patch } })} />
+            ) : (
+              <div className="flex flex-wrap items-center gap-2 py-2 text-base">
+                {draft.kind === "every" ? (
+                  <>
+                    <Repeat2 aria-hidden className="size-4 text-ink2" />
+                    <span className="mr-auto">{action} every</span>
+                    <Input type="number" min={1} step={1} value={draft.minutes} onChange={(event) => change({ minutes: event.target.value })} aria-label="Minutes" className="w-20" data-testid="job-minutes-field" />
+                    <span>{draft.minutes === "1" ? "minute" : "minutes"}</span>
+                  </>
+                ) : (
+                  <>
+                    <Clock3 aria-hidden className="size-4 text-ink2" />
+                    <span className="mr-auto">{draft.kind === "daily" ? `${action} at` : "Run on"}</span>
+                    {draft.kind === "daily" ? (
+                      <Input type="time" value={draft.time} onChange={(event) => change({ time: event.target.value })} aria-label="Time of day" className="w-32" data-testid="job-time-field" />
+                    ) : (
+                      <Input type="datetime-local" value={localValue(draft.at)} onChange={(event) => event.target.value && change({ at: new Date(event.target.value).getTime() })} aria-label="Date and time" className="w-56 max-w-full" data-testid="job-at-field" />
+                    )}
+                  </>
+                )}
+              </div>
+            )}
             {draft.kind === "daily" ? (
-              <div role="group" aria-label="Days to run" className="flex justify-between gap-1">
-                {WEEK.map((day) => (
-                  <button
-                    key={day}
-                    type="button"
-                    aria-pressed={draft.weekdays.includes(day)}
-                    onClick={() => change({ weekdays: toggleDay(draft, day) })}
-                    className="size-9 rounded-full text-xs font-semibold text-ink2 transition-colors hover:bg-hover aria-pressed:bg-tint/12 aria-pressed:text-tint-ink"
-                  >
-                    {WEEKDAYS[day]}
-                  </button>
-                ))}
+              <Weekdays weekdays={draft.weekdays} onChange={(weekdays) => change({ weekdays })} />
+            ) : null}
+            {note ? <p className="text-xs text-pretty text-ink2">{note}</p> : null}
+            {preview ? (
+              <div aria-live="polite" className="mt-1 text-xs leading-5 text-ink2 tabular-nums">
+                {preview.problem ? <p className="text-danger">{preview.problem}</p> : (
+                  <>
+                    <SectionTitle>{preview.title}</SectionTitle>
+                    {preview.dates.length ? preview.dates.map((date) => <p key={date}>{date}</p>) : "None remaining"}
+                    {preview.remaining ? <p className="mt-1 text-pretty">{preview.remaining}</p> : null}
+                  </>
+                )}
               </div>
             ) : null}
           </div>
+          {draft.kind !== "once" ? (
+            <div className="flex flex-col gap-1.5">
+              <label className={label} htmlFor="job-gmail-query">Gmail search (optional)</label>
+              <input
+                id="job-gmail-query"
+                className={field}
+                value={draft.gmailQuery}
+                onChange={(event) => change({ gmailQuery: event.target.value })}
+                placeholder="e.g. from:billing@example.com"
+                spellCheck={false}
+                aria-describedby="job-gmail-note"
+                data-testid="job-gmail-field"
+              />
+              <p id="job-gmail-note" className="text-xs text-pretty text-ink2">{GMAIL_SEARCH_NOTE}</p>
+            </div>
+          ) : null}
           <label className="flex items-center justify-between gap-4 py-2">
             <span className="flex flex-col gap-1">
               <span className="text-base font-medium">Enabled</span>
@@ -270,7 +368,7 @@ export function JobEditor({ agentId, job, onDone }: { agentId: string; job: Job 
           </p>
         ) : null}
         <div className="flex gap-2">
-          <Button type="submit" variant="primary" busy={saving} data-testid="save-job">
+          <Button type="submit" variant="primary" busy={saving} disabled={!!preview?.problem} data-testid="save-job">
             {job ? "Save job" : "Create job"}
           </Button>
           <Button variant="ghost" disabled={saving} onClick={onDone}>
