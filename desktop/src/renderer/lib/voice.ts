@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from "react";
 import { VOICE_NOTICE, VoiceCall, waitForIceGathering, type VoiceLeg, type VoiceMedia, type VoiceSnapshot } from "@client/voice.ts";
 import { confirm } from "../ui/Confirm.tsx";
+import { closeToast, showToast } from "../ui/Toast.tsx";
 import { problem } from "./alerts.ts";
 import { request } from "./store.ts";
 
@@ -92,13 +93,20 @@ class WindowMedia implements VoiceMedia {
 /** The window's one voice call. */
 export const voice = new VoiceCall({ request, media: new WindowMedia(), storage: localStorage });
 
-// Each error is told once, in a toast, wherever the person is in the window.
+// Each error is told once, in a toast, wherever the person is in the window. A dropped call's toast offers to call again until the call is let go.
 let told = 0;
+let redialToast: string | null = null;
 voice.subscribe(() => {
-  const { error, errorNonce } = voice.getSnapshot();
+  const { error, errorNonce, redial } = voice.getSnapshot();
+  if (!redial && redialToast) {
+    closeToast(redialToast);
+    redialToast = null;
+  }
   if (errorNonce === told) return;
   told = errorNonce;
-  if (error) problem("Voice call", new Error(error));
+  if (!error) return;
+  if (!redial) return problem("Voice call", new Error(error));
+  redialToast = showToast({ title: "Voice call", description: error, problem: true, action: { label: "Call again", onClick: () => void voice.redial() } });
 });
 // A window that goes away hangs up, so the server isn't left holding the call.
 window.addEventListener("pagehide", () => voice.end());

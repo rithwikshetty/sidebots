@@ -15,9 +15,7 @@ import { haptics } from "./haptics";
 const MICROPHONE_DENIED = "Allow Sidebots to use the microphone in Settings to make a call.";
 
 /** react-native-webrtc, loaded by the first call: it starts its native side as it loads, which nothing needs before then. */
-function webrtc(): typeof import("react-native-webrtc") {
-  return require("react-native-webrtc");
-}
+const webrtc = () => import("react-native-webrtc");
 
 type Peer = InstanceType<typeof RTCPeerConnection>;
 
@@ -33,7 +31,7 @@ class PhoneMedia implements VoiceMedia {
     CallAudio.prepare();
     let stream: MediaStream;
     try {
-      stream = await webrtc().mediaDevices.getUserMedia({ audio: true });
+      stream = await (await webrtc()).mediaDevices.getUserMedia({ audio: true });
     } catch {
       throw new Error("Couldn't open the microphone.");
     }
@@ -46,8 +44,11 @@ class PhoneMedia implements VoiceMedia {
   }
 
   async connect({ channelId, signal, onMessage, onLost }: Parameters<VoiceMedia["connect"]>[0]): Promise<VoiceLeg> {
+    const { RTCPeerConnection } = await webrtc();
+    // A call ended while the module loaded has already closed the leg, so nothing is built for it.
+    if (signal.aborted) throw new Error("The call ended.");
     const stream = this.stream;
-    const peer = new (webrtc().RTCPeerConnection)();
+    const peer = new RTCPeerConnection();
     this.peer = peer;
     for (const track of stream?.getAudioTracks() ?? []) peer.addTrack(track, stream!);
     const channel = peer.createDataChannel("oai-events", { negotiated: true, id: channelId });
@@ -110,7 +111,7 @@ export function onCall(): boolean {
 let told = 0;
 let wasOn = false;
 voice.subscribe(() => {
-  const { status, error, errorNonce } = voice.getSnapshot();
+  const { status, error, errorNonce, redial } = voice.getSnapshot();
   const on = status !== "idle";
   if (on !== wasOn) {
     wasOn = on;
@@ -118,7 +119,12 @@ voice.subscribe(() => {
   }
   if (errorNonce === told) return;
   told = errorNonce;
-  if (error) problem("Voice call", new Error(error));
+  if (!error) return;
+  if (!redial) return problem("Voice call", new Error(error));
+  Alert.alert("Voice call", error, [
+    { text: "Close", style: "cancel" },
+    { text: "Call again", onPress: () => void voice.redial() },
+  ]);
 });
 
 /** Calls the agent, after the notice the first time. */

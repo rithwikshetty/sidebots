@@ -15,11 +15,12 @@ function setup({ answer = () => Promise.resolve({ id: "call-1", sdp: "answer" })
   const muted: boolean[] = [];
   let closed = 0;
   let opened = 0;
+  let signal: AbortSignal | null = null;
   let onMessage: (data: string) => void = () => {};
   let onLost: () => void = () => {};
   let channelOpen = true;
   const media: VoiceMedia = {
-    openMicrophone: () => (opened++, microphone()),
+    openMicrophone: (given) => (opened++, (signal = given), microphone()),
     connect: async (options) => {
       assert.equal(options.channelId, 4);
       onMessage = options.onMessage;
@@ -47,6 +48,7 @@ function setup({ answer = () => Promise.resolve({ id: "call-1", sdp: "answer" })
     muted,
     closed: () => closed,
     opened: () => opened,
+    signal: () => signal,
     event: (event: object) => onMessage(JSON.stringify(event)),
     lose: () => onLost(),
     closeChannel: () => void (channelOpen = false),
@@ -145,6 +147,55 @@ test("a dropped leg ends the call and tells the person", async () => {
   // A late event from the old leg changes nothing.
   fake.event({ type: "session.started" });
   assert.equal(fake.call.getSnapshot().status, "idle");
+});
+
+test("a dropped call is called again only when the person asks, and leaving its chat lets it go", async () => {
+  const fake = setup();
+  await fake.call.start("mochi");
+  fake.event({ type: "session.started" });
+  fake.lose();
+  await settle();
+  assert.equal(fake.call.getSnapshot().redial, "mochi");
+  assert.equal(fake.opened(), 1);
+  assert.equal(fake.asked.filter((asked) => asked.method === "POST").length, 1);
+
+  await fake.call.redial();
+  assert.equal(fake.opened(), 2);
+  assert.deepEqual(fake.asked.at(-1), { path: "/agents/mochi/voice", method: "POST", body: { sdp: "offer", dcid: 4 } });
+  assert.equal(fake.call.getSnapshot().redial, null);
+  assert.equal(fake.call.getSnapshot().status, "connecting");
+
+  fake.event({ type: "session.started" });
+  fake.lose();
+  fake.call.endWith("tofu");
+  assert.equal(fake.call.getSnapshot().redial, "mochi");
+  fake.call.endWith("mochi");
+  assert.equal(fake.call.getSnapshot().redial, null);
+  await fake.call.redial();
+  assert.equal(fake.opened(), 2);
+});
+
+test("a call that never connects offers no redial", async () => {
+  const fake = setup();
+  await fake.call.start("mochi");
+  fake.lose();
+  assert.equal(fake.call.getSnapshot().error, "Couldn't connect the call.");
+  assert.equal(fake.call.getSnapshot().redial, null);
+});
+
+test("a microphone that never opens gives up in time, and makes no call when it opens late", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let open: (value: boolean) => void = () => {};
+  const fake = setup({ microphone: () => new Promise<boolean>((resolve) => (open = resolve)) });
+  const starting = fake.call.start("mochi");
+  t.mock.timers.tick(15_000);
+  assert.equal(fake.call.getSnapshot().status, "idle");
+  assert.equal(fake.call.getSnapshot().error, "The call took too long to connect. Try again.");
+  assert.equal(fake.signal()?.aborted, true);
+  assert.equal(fake.closed(), 1);
+  open(false);
+  await starting;
+  assert.deepEqual(fake.asked, []);
 });
 
 test("hanging up with the channel closed tears down at once", async () => {

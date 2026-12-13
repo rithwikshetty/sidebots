@@ -33,9 +33,11 @@ export type VoiceSnapshot = {
   error: string | null;
   /** Rises with each new error, so the app tells each one once. */
   errorNonce: number;
+  /** The agent whose live call dropped, which `redial` calls again when the person asks. */
+  redial: string | null;
 };
 
-export const IDLE_VOICE: VoiceSnapshot = { status: "idle", agentId: null, muted: false, startedAt: null, turns: [], error: null, errorNonce: 0 };
+export const IDLE_VOICE: VoiceSnapshot = { status: "idle", agentId: null, muted: false, startedAt: null, turns: [], error: null, errorNonce: 0, redial: null };
 
 /** The audio leg the call drives once the platform has built it. */
 export type VoiceLeg = {
@@ -73,7 +75,7 @@ export type VoiceOptions = {
 /** What the person reads before their first call. */
 export const VOICE_NOTICE = {
   title: "Before your first call",
-  message: "While a call is on, your microphone streams to OpenAI, which hears you and speaks the agent's answers. OpenAI bills voice by the minute, so a call costs more than typing the same thing.",
+  message: "While a call is on, your microphone streams live to OpenAI, along with up to six recent messages from this chat. OpenAI bills each call to your API account by how long it lasts, separately from any ChatGPT or Claude plan. Work you ask for runs in this chat and carries on after you hang up.",
   action: "Start call",
 };
 
@@ -173,6 +175,8 @@ export function addToTurns(turns: readonly VoiceTurn[], speaker: VoiceTurn["spea
  * time: `start` does nothing while a call is on. `end` hangs up at any
  * point: a call still connecting stops at once and the server is told to
  * drop it, and a live one sends session.close and waits for session.closed.
+ * A dropped call is never called again by itself, since each call is billed:
+ * `redial` does it when the person asks.
  */
 export class VoiceCall {
   private state: VoiceSnapshot = IDLE_VOICE;
@@ -221,14 +225,15 @@ export class VoiceCall {
     const run = ++this.run;
     const controller = new AbortController();
     this.controller = controller;
-    this.set({ status: "connecting", agentId, muted: false, startedAt: null, turns: [], error: null });
+    this.set({ status: "connecting", agentId, muted: false, startedAt: null, turns: [], error: null, redial: null });
     const stale = () => run !== this.run;
     const { media, request } = this.options;
+    // The wait covers the microphone too, so one that never opens can't hold the call at connecting.
+    this.handshakeTimer = setTimeout(() => this.finish(run, "The call took too long to connect. Try again."), HANDSHAKE_MS);
     try {
       // The microphone first, so a refused prompt never leaves a call on the server.
       if (!(await media.openMicrophone(controller.signal)) || stale()) return;
       media.setMuted(this.state.muted);
-      this.handshakeTimer = setTimeout(() => this.finish(run, "The call took too long to connect. Try again."), HANDSHAKE_MS);
       const leg = await media.connect({
         channelId: VOICE_CHANNEL_ID,
         signal: controller.signal,
@@ -247,6 +252,12 @@ export class VoiceCall {
     }
   }
 
+  /** Calls back the agent whose call dropped, once the person asks. */
+  redial(): Promise<void> {
+    const { status, redial } = this.state;
+    return status === "idle" && redial ? this.start(redial) : Promise.resolve();
+  }
+
   /** Hangs up, whatever the call is doing. */
   end(): void {
     const { status } = this.state;
@@ -262,9 +273,10 @@ export class VoiceCall {
     this.set({ status: "ending" });
   }
 
-  /** Hangs up when the call is with this agent, as when its chat closes. */
+  /** Hangs up when the call is with this agent, as when its chat closes, and lets go of a dropped call with it. */
   endWith(agentId: string): void {
     if (this.state.agentId === agentId) this.end();
+    else if (this.state.redial === agentId) this.set({ redial: null });
   }
 
   setMuted(muted: boolean): void {
@@ -309,11 +321,12 @@ export class VoiceCall {
   private lost(run: number): void {
     if (run !== this.run) return;
     if (this.state.status === "ending") this.finish(run, null);
-    else this.finish(run, this.live ? "The call dropped." : "Couldn't connect the call.");
+    else if (this.live) this.finish(run, "The call dropped.", true);
+    else this.finish(run, "Couldn't connect the call.");
   }
 
-  /** Tears the call down, with words for the person when it ended badly. */
-  private finish(run: number, error: string | null): void {
+  /** Tears the call down, with words for the person when it ended badly, and the agent kept for `redial` when it `dropped`. */
+  private finish(run: number, error: string | null, dropped = false): void {
     if (run !== this.run || this.state.status === "idle") return;
     this.run += 1;
     this.controller?.abort();
@@ -328,7 +341,7 @@ export class VoiceCall {
     const { agentId } = this.state;
     if (agentId && this.callId) this.hangUp(agentId, this.callId);
     this.callId = null;
-    this.set({ ...IDLE_VOICE, error: error ?? this.state.error, errorNonce: error ? this.state.errorNonce + 1 : this.state.errorNonce });
+    this.set({ ...IDLE_VOICE, error: error ?? this.state.error, errorNonce: error ? this.state.errorNonce + 1 : this.state.errorNonce, redial: dropped ? agentId : null });
   }
 
   /** Tells the server the call is over, so it lets go of its side. A failure leaves the server to notice by itself. */

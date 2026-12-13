@@ -49,16 +49,17 @@ export function useDictation(): {
   // Counts cancels, so text made from a cancelled recording is dropped.
   const generation = useRef(0);
 
-  // Leaving the screen while it listens gives the microphone back. The recorder itself goes with the screen.
-  const listening = useRef(false);
-  useEffect(() => {
-    listening.current = state === "listening";
-  }, [state]);
+  // Whether it holds the microphone, from the moment it checks for a call until recording is off again.
+  const holding = useRef(false);
+  // Turns recording off, and only then lets a call have the microphone, so the change can't land in the call's audio.
+  const giveBack = () => {
+    holding.current = false;
+    return setAudioModeAsync({ allowsRecording: false }).finally(() => holdForDictation(false));
+  };
+  // Leaving the screen while it holds the microphone gives it back. The recorder itself goes with the screen.
   useEffect(
     () => () => {
-      if (!listening.current) return;
-      holdForDictation(false);
-      void setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+      if (holding.current) void giveBack().catch(() => {});
     },
     [],
   );
@@ -76,15 +77,20 @@ export function useDictation(): {
 
   // Stops the recorder and gives the microphone back, resolving with the recording.
   const release = async () => {
-    holdForDictation(false);
-    await recorder.stop();
-    await setAudioModeAsync({ allowsRecording: false });
+    try {
+      await recorder.stop();
+    } finally {
+      await giveBack();
+    }
     return recorder.uri;
   };
 
   const start = async () => {
+    if (onCall()) return problem("Couldn't start listening", new Error("Hang up the call to dictate."));
+    // Held from the check on, so a call can't open the microphone while the recorder gets ready.
+    holding.current = true;
+    holdForDictation(true);
     try {
-      if (onCall()) throw new Error("Hang up the call to dictate.");
       const permission = await requestRecordingPermissionsAsync();
       if (!permission.granted) throw new Error("Allow Sidebots to use the microphone in Settings to dictate a message.");
       const preparing = Dictation.prepare();
@@ -94,13 +100,13 @@ export function useDictation(): {
       // iOS records only in the mode that also plays with the ringer off.
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
       await recorder.prepareToRecordAsync();
-      holdForDictation(true);
       recorder.record();
       levels.set(SILENT);
       setSeconds(0);
       setState("listening");
       haptics.listen();
     } catch (failure) {
+      void giveBack().catch(() => {});
       problem("Couldn't start listening", failure);
     }
   };
