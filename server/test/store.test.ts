@@ -374,7 +374,7 @@ test("several that open a new database at once all open it", async () => {
   }
 });
 
-const BEFORE_SENDS = "alter table messages drop column request_id; drop index messages_send; alter table messages drop column send_id;";
+const BEFORE_SENDS = "drop index messages_progress; alter table messages drop column request_id; drop index messages_send; alter table messages drop column send_id;";
 
 test("version 24 keeps chat history and sends, refreshes Codex tools once and retires a started job", () => {
   const { home, store, person, maya } = withAgents();
@@ -385,7 +385,7 @@ test("version 24 keeps chat history and sends, refreshes Codex tools once and re
   const first = store.addMessage(maya.id, "person", "hello", "done");
   store.close();
   const old = new DatabaseSync(join(home, "sidebots.sqlite"));
-  old.exec(`${BEFORE_SENDS} alter table jobs drop column scheduled_runs; alter table jobs drop column gmail_error; alter table jobs drop column gmail_check; alter table jobs drop column gmail_query;
+  old.exec(`${BEFORE_SENDS} alter table jobs drop column scheduled_runs; drop index jobs_failed; alter table jobs drop column gmail_error; alter table jobs drop column gmail_check; alter table jobs drop column gmail_query;
     update jobs set last_run_status = 'running', last_run_at = 21;
     pragma user_version = 24`);
   old.close();
@@ -416,7 +416,7 @@ test("existing jobs keep their history and Codex sessions pick up calendar sched
   store.jobEnded(job.id, null, 10);
   store.close();
   const old = new DatabaseSync(join(home, "sidebots.sqlite"));
-  old.exec("alter table messages drop column request_id; alter table jobs drop column scheduled_runs; pragma user_version = 26");
+  old.exec("drop index messages_progress; alter table messages drop column request_id; alter table jobs drop column scheduled_runs; pragma user_version = 26");
   old.close();
 
   const upgraded = openStore(home);

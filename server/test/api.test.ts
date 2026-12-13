@@ -526,7 +526,7 @@ test("the event stream carries the agents the person adds, changes and deletes o
     .map((line) => JSON.parse(line.slice(6)));
   assert.deepEqual([changed.name, changed.muted, changed.hidden], ["Theodore", true, true]);
   assert.deepEqual(events, [
-    { message: null, agent: { ...added, latest: null, working: false, work: [], unread: 0, waiting_on: null } },
+    { message: null, agent: { ...added, attention: null, result: null, next_job: null, failed_job: null, latest: null, working: false, work: [], unread: 0, waiting_on: null } },
     { message: null, agent: changed },
     { deleted: added.id },
   ]);
@@ -3431,4 +3431,36 @@ test("stopping while reading an answer cancels follow-up questions for that requ
   await queue.kick(mochi.id);
   assert.equal((await rows()).Mochi.waiting_on, null);
   assert.equal((await chat(mochi.id)).at(-1)?.body, "Stopped");
+});
+
+test("a person can continue interrupted background work from its latest update without replay on restart", async () => {
+  const prompts: string[] = [];
+  let at = 100_000;
+  const { store, queue, call } = setup(async (turn) => {
+    prompts.push(turn.prompt.text);
+    at += 61_000;
+    assert.match(turn.sendUpdate!("Checked the last receipt"), /Sent/);
+    return reply("Finished.");
+  }, () => at);
+  const agent = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json;
+  const question: Question = { kind: "work", title: "Suggestion", what: "Prepare receipts", detail: "Match each receipt to the invoice.", facts: [] };
+  const work = store.addMessage(agent.id, "agent", "Receipts", "running", { interim: true, question, ask: "allowed" });
+  store.addMessage(agent.id, "agent", "Matched two", "done", { interim: true, requestId: work.id });
+  store.addMessage(agent.id, "agent", "Matched four", "done", { interim: true, requestId: work.id });
+  store.addMessage(agent.id, "agent", "Unrelated", "done", { interim: true, requestId: "other" });
+  queue.recover();
+  queue.recover();
+  assert.deepEqual(prompts, []);
+  const offers = store.waitingSuggestions(agent.id);
+  assert.equal(offers.length, 1);
+  assert.equal(offers[0].question?.detail, question.detail);
+  assert.equal(queue.answer(agent.id, offers[0].id, true), true);
+  assert.equal(queue.answer(agent.id, offers[0].id, true), false);
+  await queue.kick(agent.id);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /Matched four/);
+  assert.doesNotMatch(prompts[0], /Matched two|Unrelated/);
+  const update = store.messages(agent.id).at(-2)!;
+  assert.deepEqual([update.body, update.interim, update.job_id], ["Checked the last receipt", true, offers[0].id]);
+  assert.equal(store.message(agent.id, offers[0].id)?.status, "done");
 });

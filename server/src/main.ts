@@ -253,6 +253,7 @@ if (process.argv[2] === "status") {
     // How each person's agents sign in to each provider: with the login in their config folder for it, or an API key.
     people: store.people().map((person) => ({
       name: person.name,
+      voice_key: Boolean(store.apiKey(person.id, "voice")),
       accounts: store.accounts(person.id).map((account) => ({
         provider: account.provider,
         name: PROVIDERS[account.provider].name,
@@ -286,7 +287,7 @@ const connections = createConnections(store, {
   notion: "https://sidebots.app/oauth-client.json",
 });
 const queue = createQueue(store, { claude, codex }, connections);
-for (const agentId of store.requeueInterrupted()) void queue.kick(agentId);
+queue.recover();
 queue.startClock();
 
 // The server's input is a pipe from the program that started it, which closes when that program ends however it ends, and the server ends with it.

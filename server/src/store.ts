@@ -238,6 +238,7 @@ create table if not exists settings (
 const INDEXES = `
 -- An agent's own messages in the order they came: the latest, a page of its chat, what was said before a turn.
 create index if not exists messages_agent on messages (agent_id);
+create index if not exists messages_progress on messages (request_id) where interim = 1 and ask is null;
 create index if not exists messages_decision on messages (agent_id) where ask = 'waiting' and interim = 0;
 create index if not exists messages_failure on messages (agent_id, created_at) where sender = 'sidebots' and status = 'failed';
 create index if not exists messages_result on messages (agent_id) where sender = 'agent' and peer_id is null and ask is null and interim = 0 and status = 'done';
@@ -1150,12 +1151,19 @@ export function openStore(home: string) {
       return one(`select ${MESSAGE} from messages where ${FOR_AGENT} and status = 'queued' order by rowid limit 1`, agentId);
     },
 
-    requeueInterrupted(now = Date.now()): string[] {
+    requeueInterrupted(now = Date.now(), offer?: (work: Message, progress?: Message) => void): string[] {
       db.prepare("update messages set status = iif(switched is null, 'queued', 'done') where status = 'running' and sender = 'sidebots'").run();
       db.prepare("update messages set status = 'failed' where status = 'queued' and request_id in (select id from messages where status = 'running')").run();
-      const interrupted = db.prepare("update messages set status = 'failed' where status = 'running' returning agent_id").all();
+      const interrupted = db.prepare("update messages set status = 'failed' where status = 'running' returning agent_id, id, interim, ask").all();
       for (const agentId of new Set(interrupted.map((row) => String(row.agent_id)))) {
         this.addMessage(agentId, "sidebots", "Sidebots stopped during this task. Check what finished before trying again.", "failed");
+      }
+      for (const row of interrupted) {
+        if (!offer || row.interim !== 1 || row.ask !== "allowed") continue;
+        const work = this.message(String(row.agent_id), String(row.id));
+        if (work?.question?.kind !== "work") continue;
+        const progress = one(`select ${MESSAGE} from messages where request_id = ? and interim = 1 and ask is null order by rowid desc limit 1`, work.id);
+        offer(work, progress);
       }
       db.prepare(`update messages set ask = 'unanswered' where ask = 'waiting' and not ${SUGGESTION}`).run();
       for (const row of db.prepare("select * from jobs where last_run_status = 'running'").all() as JobRow[]) {

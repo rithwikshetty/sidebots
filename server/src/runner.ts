@@ -658,6 +658,19 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       stops.set(laneKey(lane, agentId), { stop, id: message?.id ?? jobId, runId });
       // The files the agent has asked to send, which its next message takes.
       const files: Upload[] = [];
+      // Updates while the agent works: none in the first minute, then at most one every few minutes.
+      const started = now();
+      let lastUpdate: number | null = null;
+      const sendUpdate = (update: string) => {
+        const at = now();
+        if (stop.signal.aborted) return "Stopped.";
+        if (!update.trim()) return "Say what the update is.";
+        if (at - started < FIRST_UPDATE_MS) return "Too soon for an update. Carry on, and send one only if the work runs well past a minute.";
+        if (lastUpdate !== null && at - lastUpdate < UPDATE_GAP_MS) return "You sent an update moments ago. Carry on, and tell the rest in your reply.";
+        lastUpdate = at;
+        store.addMessage(agent.id, "agent", update.trim(), "done", { interim: true, files: files.splice(0), jobId, replyTo: work?.id, requestId: parent ?? message?.id ?? runId });
+        return "Sent. Carry on with the work.";
+      };
       // What the agent has offered to do, which goes to the person once its reply has, in the place of the suggestions they haven't answered.
       const offers: Question[] = [];
       const suggestAll = () => {
@@ -823,7 +836,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         let failed: string | null = null;
         try {
           const replies: string[] = [];
-          await turn(work ? workPrompt(work, person) : jobPrompt(job!, person, jobNow !== undefined, mail?.fresh), { kind: "job", seen: () => undefined, replied: (reply) => replies.push(reply) });
+          await turn(work ? workPrompt(work, person) : jobPrompt(job!, person, jobNow !== undefined, mail?.fresh), { kind: "job", sendUpdate: work || jobNow ? sendUpdate : undefined, seen: () => undefined, replied: (reply) => replies.push(reply) });
           const reply = replies.at(-1) ?? "";
           // A run stopped as its reply landed sends nothing, and work the person stopped is over already.
           if (!stop.signal.aborted) {
@@ -903,18 +916,6 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           arrivals.set(agent.id, listener);
           return () => arrivals.delete(agent.id);
         },
-      };
-      // Updates while the agent works: none in the first minute, then at most one every few minutes.
-      const started = now();
-      let lastUpdate: number | null = null;
-      const sendUpdate = (update: string) => {
-        const at = now();
-        if (!update.trim()) return "Say what the update is.";
-        if (at - started < FIRST_UPDATE_MS) return "Too soon for an update. Carry on, and send one only if the work runs well past a minute.";
-        if (lastUpdate !== null && at - lastUpdate < UPDATE_GAP_MS) return "You sent an update moments ago. Carry on, and tell the rest in your reply.";
-        lastUpdate = at;
-        store.addMessage(agent.id, "agent", update.trim(), "done", { interim: true, files: files.splice(0), requestId: parent ?? message.id });
-        return "Sent. Carry on with the work.";
       };
       const recent = agent.session_id ? [] : store.messagesBefore(agent.id, message.id, RECENT_MESSAGES);
       // What the agent's own runs sent that this session hasn't been told of, one more than the turn is shown, which is how it knows there was more. A new session reads the chat so far in its place, and another agent's message comes without it.
@@ -997,6 +998,15 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
 
   return {
     kick,
+    recover(): void {
+      const queued = store.requeueInterrupted(now(), (work, progress) => {
+        const { what, detail } = work.question!;
+        const last = progress ? [progress.body.slice(0, 1500), ...progress.attachments].join("\n") : "No progress was recorded.";
+        const why = `Sidebots stopped during this task. Review what finished and continue only the remaining steps. Check with the person before repeating any uncertain action.\n\nLast progress reported: ${last}`;
+        suggest(store, work.agent_id, suggestion(what, detail, why));
+      });
+      for (const id of queued) void kick(id);
+    },
     saveJob,
     runJobNow,
 
