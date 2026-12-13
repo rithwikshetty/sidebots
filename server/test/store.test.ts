@@ -170,8 +170,8 @@ test("an agent's count of the changes to its chat moves by one with each message
 
   // Reading a chat, a page of it and a change to its agent are no change to its messages.
   assert.deepEqual(moved(() => [store.markRead(maya.id), store.messages(maya.id), store.updateAgent(maya, { name: "Mia", muted: true })]), [0, 0]);
-  // A server that starts again puts back what Theo was reading and closes the ask he left waiting, each a change to a message in both chats.
-  assert.deepEqual(moved(() => store.requeueInterrupted()), [2, 2]);
+  // A server that starts again marks Theo's work interrupted, closes his ask and tells Maya.
+  assert.deepEqual(moved(() => store.requeueInterrupted()), [3, 2]);
 });
 
 test("deleting an agent moves the count of each chat that held what it said", () => {
@@ -234,11 +234,11 @@ test("a suggestion waits quietly until the person answers, and one they start is
   // The one its run is on comes first.
   assert.deepEqual([shown().working, shown().work.map((work) => work.id)], [false, [second.id, first.id]]);
 
-  // A server that stopped part way puts the run back in line, and leaves a suggestion nobody answered waiting.
+  // A server that stopped part way marks the run interrupted, and leaves a suggestion nobody answered waiting.
   const fourth = offer("Water the plants");
   const turnAsk = store.addMessage(maya.id, "agent", "Run a command", "done", { ask: "waiting", question: { kind: "command", title: "Run a command", what: "List", facts: [], detail: "ls" } });
   assert.deepEqual(store.requeueInterrupted(), [maya.id]);
-  assert.deepEqual([store.message(maya.id, second.id)?.status, store.message(maya.id, fourth.id)?.ask, store.message(maya.id, turnAsk.id)?.ask], ["queued", "waiting", "unanswered"]);
+  assert.deepEqual([store.message(maya.id, second.id)?.status, store.message(maya.id, fourth.id)?.ask, store.message(maya.id, turnAsk.id)?.ask], ["failed", "waiting", "unanswered"]);
 
   // Its page lists what was started, newest first, and its next suggestions take the place of the ones left waiting.
   store.setStatus(second.id, "done");
@@ -370,9 +370,66 @@ test("several that open a new database at once all open it", async () => {
   }
 });
 
+const BEFORE_SENDS = "drop index messages_send; alter table messages drop column send_id;";
+
+test("version 24 keeps chat history and sends, refreshes Codex tools once and retires a started job", () => {
+  const { home, store, person, maya } = withAgents();
+  store.addAccount(person.id, "codex", "/tmp/codex");
+  const codex = store.createAgent(person, "Ruby", "cog", "codex");
+  store.setSession(codex.id, "thread-1");
+  const job = store.addJob(maya.id, { title: "Report", what: "Send a report", schedule: { type: "once", at: 20 }, enabled: true }, 20);
+  const first = store.addMessage(maya.id, "person", "hello", "done");
+  store.close();
+  const old = new DatabaseSync(join(home, "sidebots.sqlite"));
+  old.exec(`${BEFORE_SENDS} alter table jobs drop column scheduled_runs; alter table jobs drop column gmail_error; alter table jobs drop column gmail_check; alter table jobs drop column gmail_query;
+    update jobs set last_run_status = 'running', last_run_at = 21;
+    pragma user_version = 24`);
+  old.close();
+
+  const upgraded = openStore(home);
+  assert.deepEqual(upgraded.message(maya.id, first.id), first);
+  assert.deepEqual(upgraded.requeueInterrupted(30), [codex.id]);
+  assert.equal(upgraded.job(maya.id, job.id)?.last_run_status, "failed");
+  assert.equal(upgraded.job(maya.id, job.id)?.next_at, null);
+  const refresh = upgraded.nextQueued(codex.id)!;
+  assert.equal(refresh.body, "Fresh start");
+  upgraded.setStatus(refresh.id, "done");
+  const sent = upgraded.addMessage(maya.id, "person", "hello", "queued", { sendId: "one" });
+  upgraded.close();
+  const reopened = openStore(home);
+  assert.deepEqual(reopened.sentMessage(maya.id, "one"), sent);
+  assert.equal(reopened.nextQueued(codex.id), undefined);
+  reopened.close();
+});
+
+test("existing jobs keep their history and Codex sessions pick up calendar schedules once", () => {
+  const { home, store, person } = withAgents();
+  store.addAccount(person.id, "codex", "/tmp/codex");
+  const agent = store.createAgent(person, "Ruby", "cog", "codex");
+  store.setSession(agent.id, "thread-1");
+  const job = store.addJob(agent.id, { title: "Check", what: "Check.", schedule: { type: "every", minutes: 5 }, enabled: true }, 10);
+  store.jobStarted(job.id, 10, true);
+  store.jobEnded(job.id, null, 10);
+  store.close();
+  const old = new DatabaseSync(join(home, "sidebots.sqlite"));
+  old.exec("alter table jobs drop column scheduled_runs; pragma user_version = 26");
+  old.close();
+
+  const upgraded = openStore(home);
+  const saved = upgraded.job(agent.id, job.id)!;
+  assert.deepEqual([saved.run_count, saved.scheduled_runs, saved.next_at], [1, 0, 10]);
+  const refresh = upgraded.nextQueued(agent.id)!;
+  assert.equal(refresh.body, "Fresh start");
+  upgraded.setStatus(refresh.id, "done");
+  upgraded.close();
+  const reopened = openStore(home);
+  assert.equal(reopened.nextQueued(agent.id), undefined);
+  reopened.close();
+});
+
 // The jobs table as it was before jobs had titles, could be paused, and kept how their last run went.
 const BEFORE_JOB_RUNS =
-  "create table jobs_before (id text primary key, agent_id text not null references agents(id), what text not null, schedule text not null, next_at integer not null, created_at integer not null); insert into jobs_before select id, agent_id, what, schedule, next_at, created_at from jobs; drop table jobs; alter table jobs_before rename to jobs;";
+  `${BEFORE_SENDS} create table jobs_before (id text primary key, agent_id text not null references agents(id), what text not null, schedule text not null, next_at integer not null, created_at integer not null); insert into jobs_before select id, agent_id, what, schedule, next_at, created_at from jobs; drop table jobs; alter table jobs_before rename to jobs;`;
 // Takes a database back to before jobs had titles, to before each agent counted the changes to its chat, to before an agent had a fast mode, and to before `devices.kind`, the change before that.
 const BEFORE_HELD = `${BEFORE_JOB_RUNS} alter table usage drop column session_held;`;
 const BEFORE_COUNT = `${BEFORE_HELD} drop trigger messages_added; drop trigger messages_changed; drop trigger messages_removed; alter table agents drop column chat_changes;`;
@@ -535,9 +592,51 @@ test("a paused job doesn't come due, and a run that a stopped server left runnin
   first.close();
 
   const store = openStore(home);
-  store.requeueInterrupted();
+  store.requeueInterrupted(30);
   const after = store.job(ruby.id, job.id)!;
-  assert.deepEqual([after.last_run_status, after.last_run_error, after.last_run_at, after.run_count], ["failed", "Sidebots stopped while it ran.", 20, 1]);
-  // Its next run was still to be worked out, so it comes due again.
-  assert.equal(store.dueJob(ruby.id, 20)?.id, job.id);
+  assert.deepEqual([after.last_run_status, after.last_run_error, after.last_run_at, after.run_count], ["failed", "Sidebots stopped while it ran. Check what finished before running it again.", 20, 1]);
+  assert.equal(store.dueJob(ruby.id, 30), undefined);
+  assert.equal(after.next_at, 30 + 5 * 60_000);
+});
+
+test("the last scheduled start survives a restart even if the run never finished", () => {
+  const { home, store, maya } = withAgents();
+  const at = new Date(2027, 0, 1, 9).getTime();
+  const job = store.addJob(maya.id, { title: "Check", what: "Check.", schedule: { type: "custom", unit: "day", interval: 1, start: "2027-01-01", time: "09:00", count: 1 }, enabled: true }, at);
+  store.jobStarted(job.id, at);
+  store.close();
+  const reopened = openStore(home);
+  const running = reopened.job(maya.id, job.id)!;
+  assert.deepEqual([running.schedule, running.scheduled_runs, running.run_count], [job.schedule, 1, 0]);
+  reopened.requeueInterrupted(at + 1);
+  const after = reopened.job(maya.id, job.id)!;
+  assert.deepEqual([after.scheduled_runs, after.run_count, after.last_run_status, after.next_at], [1, 1, "failed", null]);
+  reopened.close();
+});
+
+test("a restart keeps unsent work and future schedules but never repeats a started one-off or read chat", () => {
+  const { home, store, maya } = withAgents();
+  const once = (at: number) => store.addJob(maya.id, { title: "Page", what: "Make a page", enabled: true, schedule: { type: "once", at } }, at);
+  const due = once(10);
+  const manual = once(100);
+  const edited = once(10);
+  const waiting = once(12);
+  store.jobStarted(due.id, 20);
+  store.jobStarted(manual.id, 20, true);
+  store.jobStarted(edited.id, 20);
+  store.updateJob(maya.id, edited.id, { ...edited, schedule: { type: "once", at: 200 } }, 200);
+  const sent = store.addMessage(maya.id, "person", "Make another page", "queued");
+  store.markSeen([sent.id]);
+  const unsent = store.addMessage(maya.id, "person", "Anything else?", "queued");
+  store.close();
+  const saved = openStore(home);
+  assert.deepEqual(saved.requeueInterrupted(30), [maya.id]);
+  assert.equal(saved.message(maya.id, sent.id)?.status, "failed");
+  assert.equal(saved.nextQueued(maya.id)?.id, unsent.id);
+  assert.equal(saved.dueJob(maya.id, 30)?.id, waiting.id);
+  assert.deepEqual([due, manual, edited].map((job) => saved.job(maya.id, job.id)?.next_at), [null, 100, 200]);
+  assert.equal(saved.job(maya.id, due.id)?.last_run_status, "failed");
+  saved.requeueInterrupted(40);
+  assert.equal(saved.job(maya.id, due.id)?.run_count, 1);
+  saved.close();
 });

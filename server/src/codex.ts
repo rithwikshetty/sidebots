@@ -25,6 +25,7 @@ description: One line that says what this memory holds
 
 // The longest Codex is given to end a turn it was told to stop, before its process is ended for it.
 const STOP_WAIT_MS = 10_000;
+const REQUEST_WAIT_MS = 2 * 60_000;
 
 /**
  * OpenAI's API prices for each kind of model, in US dollars for a million
@@ -41,7 +42,7 @@ const PRICES: Record<keyof typeof PROVIDERS.codex.models, { input: number; cache
 /** The tokens a session has used, as Codex counts them. It counts the ones read from the cache and written to it among the ones read. */
 type Tokens = { totalTokens: number; inputTokens: number; cachedInputTokens: number; cacheWriteInputTokens: number; outputTokens: number };
 /** Where Codex's count of a thread stands after one of its turns: all the thread has used, and what its last step held. */
-type Count = { turnId: string; tokenUsage: { total: Tokens; last: Tokens } };
+type Count = { threadId: string; turnId: string; tokenUsage: { total: Tokens; last: Tokens } };
 
 /** What tokens cost on a kind of model, in US dollars at OpenAI's API prices. Codex counts tokens and says nothing of money. */
 export function costOf(tokens: Tokens, model: string): number {
@@ -137,7 +138,7 @@ export function question(asked: Asked): Question {
 /** A step of a turn, as Codex tells of it: a message the agent was sent, something it said, a change to files. Each kind has its own parts. */
 type Item = { type: string; id: string; clientId?: string | null; text?: string; phase?: string | null; changes?: Change[] };
 /** How a turn of Codex's ended. */
-type Ended = { status: "completed" | "interrupted" | "failed"; error: { message: string } | null };
+type Ended = { id: string; status: "completed" | "interrupted" | "failed"; error: { message: string } | null };
 
 /** How Codex is started: its command, with what comes before `app-server` on its line, and what it runs with. */
 export type Start = { command: string[]; env: NodeJS.ProcessEnv };
@@ -157,7 +158,7 @@ function connect({ command, env }: Start, configDir: string, keyed = false) {
     env: inFolder("codex", configDir, env),
     stdio: ["pipe", "pipe", "ignore"],
   });
-  const answers = new Map<number, { resolve: (result: never) => void; reject: (error: Error) => void }>();
+  const answers = new Map<number, { resolve: (result: never) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   const heard = new Map<string, (params: never) => void>();
   const served = new Map<string, (params: never, withdrawn: AbortSignal) => unknown>();
   // What Codex has asked and not been answered, each with what tells its answerer that Codex stopped waiting.
@@ -170,8 +171,13 @@ function connect({ command, env }: Start, configDir: string, keyed = false) {
   const end = (error: Error) => {
     if (ended) return;
     ended = error;
-    for (const answer of answers.values()) answer.reject(error);
+    for (const answer of answers.values()) {
+      clearTimeout(answer.timer);
+      answer.reject(error);
+    }
+    answers.clear();
     for (const waiting of asked.values()) waiting.abort();
+    asked.clear();
     lost(error);
   };
   const send = (message: object) => void (ended || child.stdin.write(`${JSON.stringify(message)}\n`));
@@ -179,6 +185,7 @@ function connect({ command, env }: Start, configDir: string, keyed = false) {
   child.on("error", (error) => end(new Error(`Codex couldn't start. ${error.message}`)));
   child.on("exit", () => end(new Error("Codex stopped without a reply")));
   createInterface({ input: child.stdout }).on("line", (line) => {
+    if (ended) return;
     let message: { id?: number | string; method?: string; params?: never; result?: never; error?: { message: string } };
     try {
       message = JSON.parse(line);
@@ -187,8 +194,10 @@ function connect({ command, env }: Start, configDir: string, keyed = false) {
     }
     if (message.method === undefined) {
       const answer = answers.get(message.id as number);
+      if (!answer) return;
+      clearTimeout(answer.timer);
       answers.delete(message.id as number);
-      return message.error ? answer?.reject(new Error(message.error.message)) : answer?.resolve(message.result!);
+      return message.error ? answer.reject(new Error(message.error.message)) : answer.resolve(message.result!);
     }
     if (message.id === undefined) return heard.get(message.method)?.(message.params!);
     // What Codex asks. One with nobody to answer it is refused, so Codex never waits on it.
@@ -210,16 +219,27 @@ function connect({ command, env }: Start, configDir: string, keyed = false) {
   heard.set("serverRequest/resolved", ({ requestId }: { requestId: number | string }) => asked.get(requestId)?.abort());
   return {
     gone,
+    get ended() {
+      return ended;
+    },
     request: <Result = unknown>(method: string, params: object) =>
       new Promise<Result>((resolve, reject) => {
         if (ended) return reject(ended);
-        answers.set(++sent, { resolve, reject });
+        const timer = setTimeout(() => {
+          end(new Error(`Codex did not answer ${method} within 2 minutes.`));
+          child.kill("SIGKILL");
+        }, REQUEST_WAIT_MS);
+        answers.set(++sent, { resolve, reject, timer });
         send({ id: sent, method, params });
       }),
     notify: (method: string) => send({ method }),
     on: <Said>(method: string, hear: (params: Said) => void) => void heard.set(method, hear),
     serve: <Wanted>(method: string, answer: (params: Wanted, withdrawn: AbortSignal) => unknown) => void served.set(method, answer),
-    close: () => void child.kill(),
+    close: () => {
+      if (ended) return;
+      end(new Error("Codex stopped without a reply"));
+      child.kill();
+    },
   };
 }
 type Codex = ReturnType<typeof connect>;
@@ -256,18 +276,15 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
   // The thread the turn runs in, and whether Codex has anything of it to come back to: a new one is kept from its first turn.
   let threadId: string | null = null;
   let kept = sessionId !== null;
-  // Codex counts a thread's tokens from its start, the turns before this run included, and says after which turn each count stands. The first it
-  // says and the latest: as it resumes a thread, the first is where the count stood after a turn before this run.
-  let counted: { first: Count; latest: Count } | undefined;
-  // The turns this run started. The tokens they used are the run's own, and cost what its model does.
-  const mine = new Set<string>();
+  // Codex counts a thread's tokens from its start, the turns before this run included.
+  let before: Tokens | undefined;
+  let counted: Count["tokenUsage"] | undefined;
   const result = (sessionId: string) => {
-    const before = counted && !mine.has(counted.first.turnId) ? counted.first.tokenUsage.total : undefined;
     // What the run added to a count of the thread's tokens.
-    const added = (count: (tokens: Tokens) => number) => (counted ? count(counted.latest.tokenUsage.total) - (before ? count(before) : 0) : 0);
+    const added = (count: (tokens: Tokens) => number) => (counted ? count(counted.total) - (before ? count(before) : 0) : 0);
     return {
       sessionId,
-      contextTokens: counted?.latest.tokenUsage.last.totalTokens ?? 0,
+      contextTokens: counted?.last.totalTokens ?? 0,
       cost: spent.cost + added((tokens) => costOf(tokens, model)),
       tokens: spent.tokens + added((tokens) => tokens.totalTokens),
     };
@@ -309,12 +326,29 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
     // A thread keeps the tools it starts with, so it starts with them all, and `send_update` answers for itself in a turn nobody waits on.
     const tools = toolsFor({ ...turn, sendUpdate: turn.sendUpdate ?? (() => "Nobody is waiting on this turn, so there is nobody to update. Carry on.") });
     const dynamicTools = tools.map((each) => ({ type: "function", name: each.name, description: each.description, inputSchema: z.toJSONSchema(z.object(each.input)) }));
+    let early: (() => void)[] | undefined = [];
+    const onTurn = <Event extends { threadId: string }>(method: string, receive: (event: Event) => void) =>
+      codex.on<Event>(method, (event) => {
+        const deliver = () => {
+          if (event.threadId === threadId && running) receive(event);
+        };
+        if (early) early.push(deliver);
+        else deliver();
+      });
     // Codex says where a thread's count stands straight after it resumes it.
-    codex.on<Count>("thread/tokenUsage/updated", (count) => void (counted = { first: counted?.first ?? count, latest: count }));
-    const { thread } = await (sessionId
-      ? codex.request<{ thread: { id: string } }>("thread/resume", { threadId: sessionId, ...settings })
-      : codex.request<{ thread: { id: string } }>("thread/start", { ...settings, dynamicTools, ephemeral: !keepSession }));
+    onTurn<Count>("thread/tokenUsage/updated", ({ turnId, tokenUsage }) => {
+      if (turnId !== running) {
+        if (!sessionId || counted || (previous ? turnId !== previous : !early)) return;
+        before = tokenUsage.total;
+      }
+      counted = tokenUsage;
+    });
+    const { thread } = await codex.request<{ thread: { id: string; turns?: { id: string }[] } }>(
+      sessionId ? "thread/resume" : "thread/start",
+      sessionId ? { threadId: sessionId, ...settings } : { ...settings, dynamicTools, ephemeral: !keepSession },
+    );
     threadId = thread.id;
+    const previous = thread.turns?.at(-1)?.id;
 
     // A tool that reads runs as it is called, since Codex's sandbox lets an agent read any file on the machine. Codex's reviewer judges only what an agent runs there, so the person is asked before a tool acts as them outside it.
     codex.serve<{ tool: string; arguments: unknown }>("item/tool/call", async ({ tool, arguments: input }, withdrawn) => {
@@ -333,10 +367,15 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
 
     // The files Codex is about to change, by the step that changes them, which its ask names.
     const changes = new Map<string, Change[]>();
-    codex.on<{ item: Item }>("item/started", ({ item }) => void (item.changes && changes.set(item.id, item.changes)));
+    const changeId = (thread: string, turn: string, item: string) => `${thread}:${turn}:${item}`;
+    codex.on<{ threadId: string; turnId: string; item: Item }>("item/started", ({ threadId, turnId, item }) => {
+      if (item.changes) changes.set(changeId(threadId, turnId, item.id), item.changes);
+    });
     const decide = async (asked: Asked, withdrawn: AbortSignal) => ({ decision: (await ask(question(asked), withdrawn)).allowed ? "accept" : "decline" });
     codex.serve<Asked>("item/commandExecution/requestApproval", decide);
-    codex.serve<{ itemId: string; reason?: string | null }>("item/fileChange/requestApproval", ({ itemId, reason }, withdrawn) => decide({ changes: changes.get(itemId) ?? [], reason }, withdrawn));
+    codex.serve<{ threadId: string; turnId: string; itemId: string; reason?: string | null }>("item/fileChange/requestApproval", ({ threadId, turnId, itemId, reason }, withdrawn) =>
+      decide({ changes: changes.get(changeId(threadId, turnId, itemId)) ?? [], reason }, withdrawn),
+    );
 
     codex.on<{ rateLimits: Parameters<typeof limitsIn>[0] }>("account/rateLimits/updated", ({ rateLimits }) => limits(limitsIn(rateLimits, Date.now())));
 
@@ -347,7 +386,8 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
     // The agent's answer in the running turn so far, and what to call when the turn ends.
     let answer = "";
     let finish: (ended: Ended) => void = () => undefined;
-    codex.on<{ item: Item }>("item/completed", ({ item }) => {
+    onTurn<{ threadId: string; turnId: string; item: Item }>("item/completed", ({ turnId, item }) => {
+      if (turnId !== running) return;
       if (item.type === "userMessage" && item.clientId && taken.has(item.clientId) && !read.has(item.clientId)) {
         read.add(item.clientId);
         seen([item.clientId]);
@@ -356,16 +396,25 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
       if (item.type === "agentMessage" && item.phase !== "commentary") answer = item.text ?? "";
       if (item.type === "contextCompaction") compacted();
     });
-    codex.on<{ turn: Ended }>("turn/completed", ({ turn: ended }) => finish(ended));
+    onTurn<{ threadId: string; turn: Ended }>("turn/completed", ({ turn: ended }) => {
+      if (ended.id !== running) return;
+      running = null;
+      finish(ended);
+    });
 
     // Messages go into the running turn one after another. Each counts as taken from when it is sent, since Codex can say the agent read it along with its answer that it took it. One Codex won't take, as the turn is ending, waits for the next.
     let steering = Promise.resolve();
     const steer = (message: Prompt) => {
       steering = steering.then(() => {
+        if (!running) return void next.push(message);
         taken.set(message.id, message);
         return codex.request("turn/steer", { threadId, expectedTurnId: running, clientUserMessageId: message.id, input: text(message.text) }).then(
           () => undefined,
-          () => void (taken.delete(message.id), next.push(message)),
+          () => {
+            if (codex.ended) return;
+            taken.delete(message.id);
+            next.push(message);
+          },
         );
       });
     };
@@ -382,15 +431,17 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
       answer = "";
       taken.set(first.id, first);
       const ended = new Promise<Ended>((resolve) => (finish = resolve));
+      early ??= [];
       const started = await codex.request<{ turn: { id: string } }>("turn/start", { threadId, clientUserMessageId: first.id, input: text(first.text), effort: effortOn(offered, effort), serviceTier: tierOn(offered, fast) });
       running = started.turn.id;
-      mine.add(running);
       kept = true;
+      for (const receive of early) receive();
+      early = undefined;
       if (stop.signal.aborted) interrupt();
       rest.forEach(steer);
       const { status, error } = await Promise.race([ended, codex.gone]);
-      running = null;
       await steering;
+      if (codex.ended) throw codex.ended;
       if (status === "failed") throw new Error(error?.message || "Codex couldn't finish the turn");
       if (status !== "completed") break;
       // The turn answers the message that started it. One Codex took into it that the agent never read gets the next turn.
@@ -462,6 +513,7 @@ const limitsNow = (start: () => Promise<Start>): Driver["limits"] => async (conf
     const { rateLimits, rateLimitsByLimitId } = await codex.request<{ rateLimits: Said; rateLimitsByLimitId: Record<string, Said> | null }>("account/rateLimits/read", {});
     return limitsIn(rateLimitsByLimitId?.codex ?? rateLimits, Date.now());
   } finally {
+    giveUp.removeEventListener("abort", codex.close);
     codex.close();
   }
 };

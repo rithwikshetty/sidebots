@@ -2,15 +2,26 @@
 // unsigned: on a Mac, mac/build.sh puts it inside the menu bar app and signs
 // the two together.
 
+import { execFileSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { FuseV1Options, FuseVersion } from "@electron/fuses";
 import { FusesPlugin } from "@electron-forge/plugin-fuses";
 import { VitePlugin } from "@electron-forge/plugin-vite";
 import type { ForgeConfig } from "@electron-forge/shared-types";
 
-// The client id a person's sign-in to a Google app names, as in server/src/main.ts. Google sends the person back to it turned about.
-const GOOGLE_CLIENT = "161867342001-s22m1k5cbkf1vg7s9qhsb66cqhs12ehh.apps.googleusercontent.com";
+const signIn = resolve("node_modules/.cache/SignIn.node");
 
 const config: ForgeConfig = {
+  hooks: {
+    generateAssets: async (_, platform) => {
+      if (platform !== "darwin") return;
+      mkdirSync(dirname(signIn), { recursive: true });
+      execFileSync("xcrun", ["clang", "-fobjc-arc", "-mmacosx-version-min=26.0", "-bundle", "-undefined", "dynamic_lookup",
+        "-I", resolve(dirname(process.execPath), "../include/node"), "-framework", "AppKit", "-framework", "AuthenticationServices",
+        "native/SignIn.m", "-o", signIn], { stdio: "inherit" });
+    },
+  },
   packagerConfig: {
     name: "Sidebots",
     appBundleId: "app.sidebots.desktop",
@@ -21,8 +32,7 @@ const config: ForgeConfig = {
     appCategoryType: "public.app-category.productivity",
     asar: true,
     extendInfo: { LSMinimumSystemVersion: "26.0" },
-    // The addresses a sign-in to a connection ends on, which the browser hands back to the app.
-    protocols: [{ name: "Sidebots sign-in", schemes: ["app.sidebots", GOOGLE_CLIENT.split(".").reverse().join(".")] }],
+    extraResource: process.platform === "darwin" ? [signIn] : [],
   },
   plugins: [
     new VitePlugin({

@@ -6,7 +6,23 @@
 // before the app's own code (src/main/main.ts): the app shows its window as
 // soon as its first paint is ready, which is sooner than a test can reach it.
 
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, shell } from "electron";
+import { session } from "../src/main/signIn.ts";
+
+let end: ((address: string | null) => void) | undefined;
+session.start = (url, _scheme, reply) => {
+  end = reply;
+  void shell.openExternal(url);
+};
+session.cancel = () => {
+  end?.(null);
+  end = undefined;
+};
+app.on("open-url", (event, address) => {
+  event.preventDefault();
+  end?.(address);
+  end = undefined;
+});
 
 app.setActivationPolicy("accessory");
 const { showInactive } = BrowserWindow.prototype;

@@ -11,7 +11,8 @@ type Message = { id?: number; method?: string; params?: Record<string, never>; r
 if (process.argv[2] === "app-server") {
   const home = process.env.CODEX_HOME!;
   const send = (message: object) => void process.stdout.write(`${JSON.stringify(message)}\n`);
-  const note = (method: string, params: object) => send({ method, params });
+  let threadId = "thread-1";
+  const note = (method: string, params: object) => send({ method, params: { threadId, turnId: method === "turn/completed" ? undefined : turn?.id, ...params } });
   const usage = (tokens: number) => ({ totalTokens: tokens, inputTokens: tokens, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0 });
   // Signed in with the login in the config folder, unless it was started to keep a login in its memory.
   let signedIn = !process.argv.includes('cli_auth_credentials_store="ephemeral"') && existsSync(join(home, "auth.json"));
@@ -25,7 +26,7 @@ if (process.argv[2] === "app-server") {
   let asked = 0;
   const answers = new Map<number, (result: never) => void>();
   /** Asks the driver something, as Codex asks its client. */
-  const ask = (method: string, params: object) => new Promise<never>((resolve) => (answers.set(++asked + 1000, resolve), send({ id: asked + 1000, method, params })));
+  const ask = (method: string, params: object) => new Promise<never>((resolve) => (answers.set(++asked + 1000, resolve), send({ id: asked + 1000, method, params: { threadId, turnId: turn?.id, ...params } })));
   const read = (id: string, words: string) => {
     turn!.read.push(words);
     note("item/completed", { item: { type: "userMessage", id: `user-${id}`, clientId: id, content: [{ type: "text", text: words }] } });
@@ -36,7 +37,7 @@ if (process.argv[2] === "app-server") {
       note("item/completed", { item: { type: "agentMessage", id: "answer", text: answer, phase: "final_answer" } });
     }
     note("thread/tokenUsage/updated", { turnId: turn!.id, tokenUsage: { total: usage(before + 1_000_000 * turns), last: usage(5000), modelContextWindow: 258400 } });
-    note("account/rateLimits/updated", { rateLimits: { limitId: "codex", primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1795111200 }, secondary: null } });
+    send({ method: "account/rateLimits/updated", params: { rateLimits: { limitId: "codex", primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1795111200 }, secondary: null } } });
     note("turn/completed", { turn: { id: turn!.id, status, error: error ? { message: error } : null } });
     turn = null;
   };
@@ -51,11 +52,14 @@ if (process.argv[2] === "app-server") {
       return { rateLimits: { ...weekly, limitId: "codex_other" }, rateLimitsByLimitId: { codex: weekly } };
     },
     "model/list": () => ({ data: ["gpt-6.2-astra", "gpt-6.3-astra", "gpt-6-sol", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna"].map((model) => ({ model, supportedReasoningEfforts: ["low", "medium", "high"].map((reasoningEffort) => ({ reasoningEffort })), serviceTiers: [{ id: "priority", name: "Fast" }] })), nextCursor: null }),
-    "thread/start": () => ({ thread: { id: "thread-1" } }),
-    "thread/resume": ({ threadId }) => {
+    "thread/start": () => ({ thread: { id: threadId } }),
+    "thread/resume": ({ threadId: resumed }) => {
+      threadId = resumed;
       before = 3_000_000;
+      note("thread/tokenUsage/updated", { threadId: "child", turnId: "turn-before", tokenUsage: { total: usage(42), last: usage(42) } });
+      note("thread/tokenUsage/updated", { turnId: "older", tokenUsage: { total: usage(12), last: usage(12) } });
       setImmediate(() => note("thread/tokenUsage/updated", { turnId: "turn-before", tokenUsage: { total: usage(before), last: usage(5000), modelContextWindow: 258400 } }));
-      return { thread: { id: threadId } };
+      return { thread: { id: threadId, turns: [{ id: "older" }, { id: "turn-before" }] } };
     },
     "thread/list": () => ({ data: existsSync(join(home, "deleted")) ? [] : [{ id: "thread-1" }, { id: "thread-2" }] }),
     "thread/delete": () => (appendFileSync(join(home, "deleted"), "x"), {}),
@@ -63,10 +67,37 @@ if (process.argv[2] === "app-server") {
       const words: string = input[0]["text"];
       turn = { id: `turn-${++turns}`, read: [], holding: /^(hold|refuse)/.test(words) };
       const started = { turn: { id: turn.id } };
-      // What the turn does comes after the answer that it has started.
+      if (words === "long") {
+        note("turn/completed", { turn: { id: "turn-before", status: "failed", error: null } });
+        read(clientUserMessageId, words);
+        note("item/completed", { item: { type: "contextCompaction", id: "compaction" } });
+        end("completed", answer());
+        return started;
+      }
+      if (words === "silent") {
+        void ask("item/commandExecution/requestApproval", { command: "pwd" });
+        return new Promise<never>(() => {});
+      }
       setImmediate(async () => {
         read(clientUserMessageId, words);
-        if (words === "long") note("item/completed", { item: { type: "contextCompaction", id: "compaction" } });
+        if (words === "subagent") {
+          const child = { threadId: "01a0d5ff-5f36-77f1-afa9-cc3dd93018dc", turnId: "01a0d5ff-5f66-70b2-b95d-b1332881e91d" };
+          note("thread/tokenUsage/updated", { tokenUsage: { total: usage(22791), last: usage(22791) } });
+          note("item/completed", { ...child, item: { type: "agentMessage", id: "msg_child", text: "Hello from the child.", phase: "final_answer" } });
+          note("thread/tokenUsage/updated", { ...child, tokenUsage: { total: usage(22542), last: usage(22542) } });
+          note("turn/completed", { threadId: child.threadId, turn: { id: child.turnId, status: "completed", error: null } });
+          await ask("item/tool/call", { tool: "search_history", arguments: { text: "hello" } });
+          note("thread/tokenUsage/updated", { tokenUsage: { total: usage(45627), last: usage(22836) } });
+          note("item/completed", { item: { type: "agentMessage", id: "msg_root", text: "Hello from the parent.", phase: "final_answer" } });
+          note("thread/tokenUsage/updated", { tokenUsage: { total: usage(68534), last: usage(22907) } });
+          for (const other of [{ threadId: child.threadId, turnId: turn!.id }, { threadId, turnId: "turn-before" }]) {
+            note("item/completed", { ...other, item: { type: "contextCompaction", id: "compaction" } });
+            note("item/completed", { ...other, item: { type: "agentMessage", id: "other", text: "Wrong turn." } });
+            note("thread/tokenUsage/updated", { ...other, tokenUsage: { total: usage(1), last: usage(1) } });
+            note("turn/completed", { threadId: other.threadId, turn: { id: other.turnId, status: "failed", error: null } });
+          }
+          return note("turn/completed", { turn: { id: turn!.id, status: "completed", error: null } });
+        }
         if (words === "fail") return end("failed", undefined, "You've hit your usage limit. Upgrade to Pro, or try again at 3:37 PM.");
         if (words.startsWith("tool ")) {
           const [, tool, text] = words.split(" ");
@@ -80,6 +111,7 @@ if (process.argv[2] === "app-server") {
         }
         if (words === "patch") {
           note("item/started", { item: { type: "fileChange", id: "patch-1", changes: [{ path: "/work/plan.md", kind: { type: "update" }, diff: "-a\n+b" }] } });
+          note("item/started", { threadId: "child", item: { type: "fileChange", id: "patch-1", changes: [] } });
           const { decision }: { decision: string } = await ask("item/fileChange/requestApproval", { itemId: "patch-1", reason: null });
           return end("completed", `The change: ${decision}.`);
         }
@@ -89,6 +121,10 @@ if (process.argv[2] === "app-server") {
     },
     // A turn that holds takes the message into itself and ends. One that refuses is ending already, and ends once it has said so.
     "turn/steer": ({ clientUserMessageId, input }) => {
+      if (turn?.read[0] === "hold without acknowledgement") {
+        end("completed", answer());
+        return new Promise<never>(() => {});
+      }
       if (!turn || turn.read[0].startsWith("refuse")) {
         if (turn) setImmediate(() => end("completed", answer()));
         throw new Error("no active turn to steer");

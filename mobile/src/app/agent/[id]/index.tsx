@@ -372,6 +372,7 @@ function JobRow({ job, timed, first, last, expanded, onPress, disabled, onRun, o
           {time && stacked ? <Text style={[styles.time, { color: theme.ink2 }]}>{time}</Text> : null}
           <Text numberOfLines={expanded ? undefined : 2} style={[styles.rowTitle, styles.jobTitle, { color: theme.ink }]}>{job.title}</Text>
           <Text numberOfLines={expanded ? undefined : 2} style={[styles.rowNote, { color: failed && job.enabled ? theme.danger : theme.ink2 }]}>{note}</Text>
+          {job.gmail_query ? <Text numberOfLines={expanded ? undefined : 1} style={[styles.rowNote, { color: theme.ink2 }]}>Gmail · {job.gmail_query}</Text> : null}
           {running && stacked ? <Text style={[styles.rowNote, { color: theme.tintInk }]}>{JOB_RUN.running}</Text> : null}
         </View>
         {running && !stacked ? <Text style={[styles.rowNote, { color: theme.tintInk }]}>{JOB_RUN.running}</Text> : <Chevron size={16} color={theme.ink2} />}

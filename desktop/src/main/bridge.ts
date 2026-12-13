@@ -8,28 +8,18 @@ import { type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, Notific
 import { CHANNELS, type Connection, type MenuAction, type Notice, type OpenChat, type Phone, type PhonePairing, type Startup } from "../bridge.ts";
 import type { Watch } from "./connection.ts";
 import type { Host, Status } from "./host.ts";
-import { isDocument, isSecureWeb, isWeb } from "./links.ts";
+import { isDocument, isWeb } from "./links.ts";
 import { attachmentAddress, attachmentName } from "./protocol.ts";
+import { signInReply, signInState } from "../../../server/src/contract.ts";
+import { session } from "./signIn.ts";
 import { show } from "./window.ts";
 
-// How long the person has to come back from a sign-in in the browser.
-const SIGN_IN_MS = 10 * 60_000;
 // How long the computer goes unused before its person counts as away from it, in seconds, and how often the main process looks, in milliseconds.
 const AWAY_AFTER_SECONDS = 2 * 60;
 const LOOK_MS = 1_000;
 
 /** A device as the server's `devices --json` command lists it. */
 type Device = { id: string; name: string; kind: "phone" | "desktop"; paired_at: number };
-
-/** The sign-in the person is in the browser for: the address it ends on, the `state` its page was opened with, and what hears where it ended. */
-let signingIn: { redirect: string; state: string; done: (address: string | null) => void } | undefined;
-
-/** Hands the sign-in that waits the address the browser came back on, when it is that sign-in's own: its redirect, with its `state`. Returns whether it was. */
-export function signInReturned(address: string): boolean {
-  if (!signingIn || address.split(/[?#]/, 1)[0] !== signingIn.redirect || URL.parse(address)?.searchParams.get("state") !== signingIn.state) return false;
-  signingIn.done(address);
-  return true;
-}
 
 /** Tells the window something on a channel. */
 export function tell(window: BrowserWindow, channel: string, value: boolean | Connection | OpenChat | MenuAction): void {
@@ -95,24 +85,19 @@ export function answerWindow({ window, host, watch, key, fetch, userData, welcom
   });
   answer(CHANNELS.removePhone, async (id) => void (await host.command(["remove-device", String(id)])));
 
-  answer(CHANNELS.signIn, (url, redirect) => {
-    if (typeof url !== "string" || typeof redirect !== "string" || !redirect || !isSecureWeb(url)) return null;
-    const state = new URL(url).searchParams.get("state");
-    if (!state) return null;
-    signingIn?.done(null);
-    return new Promise<string | null>((resolve) => {
-      const timer = setTimeout(() => signingIn?.done(null), SIGN_IN_MS);
-      signingIn = {
-        redirect,
-        state,
-        done(address) {
-          clearTimeout(timer);
-          signingIn = undefined;
-          resolve(address);
-        },
-      };
-      void shell.openExternal(url);
-    });
+  hear(CHANNELS.cancelSignIn, () => session.cancel());
+  window.on("closed", () => session.cancel());
+  window.webContents.on("did-start-navigation", (event) => {
+    if (event.isMainFrame && !event.isSameDocument) session.cancel();
+  });
+  answer(CHANNELS.signIn, async (url, redirect) => {
+    if (typeof url !== "string" || typeof redirect !== "string") throw new Error("Invalid sign-in page.");
+    const state = signInState({ url, redirect });
+    const address = await new Promise<string | null>((resolve) => session.start(url, redirect.split(":")[0], resolve));
+    if (!window.isDestroyed()) show(window);
+    if (address === "") throw new Error("Your Mac couldn't open the sign-in window. Try again.");
+    if (address !== null) signInReply(address, redirect, state);
+    return address;
   });
   answer(CHANNELS.openExternal, async (url) => {
     if (typeof url === "string" && isWeb(url)) await shell.openExternal(url);

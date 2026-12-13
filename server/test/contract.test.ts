@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { asksPerson, avatarStateOf, exchanges, isSuggestion, notifies, selectionWords, type AgentWithLatest, type Message, type Selection } from "../src/contract.ts";
+import { asksPerson, avatarStateOf, exchanges, isSuggestion, notifies, nextRun, scheduleProblem, scheduleWords, selectionWords, type AgentWithLatest, type CustomSchedule, type Message, type Selection } from "../src/contract.ts";
 
 /** A message in Mochi's chat, named by what it says. It is Mochi's reply to the person unless `more` says otherwise. */
 const row = (body: string, more: Partial<Message> = {}): Message => ({
@@ -91,4 +91,93 @@ test("a change of what an agent answers with reads as the parts that changed, an
   assert.deepEqual(words({ ...opus, fast: true }, { ...opus, model: "sonnet", fast: true }), ["Claude Opus 5.5 Fast", "Claude Sonnet 5.5 Standard"]);
   assert.deepEqual(words(opus, { provider: "codex", model: "astra", effort: "high", fast: false }), ["Claude Opus 5.5 Medium", "GPT-6.3 Astra High"]);
   assert.deepEqual(words(opus, { provider: "codex", model: "sol", effort: "high", fast: true }), ["Claude Opus 5.5 Medium", "GPT-6.2 Sol High Fast"]);
+});
+
+const at = (day: string, time = "09:00") => new Date(`${day}T${time}`).getTime();
+const daily: CustomSchedule = { type: "custom", unit: "day", interval: 1, start: "2026-12-24", time: "09:00" };
+const monthly: CustomSchedule = { ...daily, unit: "month", on: { day: 24 } };
+
+test("invoices run at 09:00 on the 24th or the nearest weekday from December through April", () => {
+  const invoices: CustomSchedule = { ...monthly, weekend: "nearest", until: "2027-04-30" };
+  let after = at("2026-12-23");
+  assert.equal(scheduleProblem(invoices, after), null);
+  assert.equal(scheduleWords(invoices), "Every month on the 24th (nearest weekday if on a weekend) at 09:00 from 2026-12-24 through 2027-04-30");
+  for (const day of ["2026-12-24", "2027-01-25", "2027-02-24", "2027-03-24", "2027-04-23"]) {
+    assert.equal(nextRun(invoices, after), at(day));
+    after = at(day);
+  }
+  assert.equal(nextRun(invoices, after), null);
+});
+
+test("an interval counts local days from the start, and only completed scheduled runs use up the count", () => {
+  const days: CustomSchedule = { ...daily, start: "2027-03-12", interval: 3, count: 2 };
+  assert.equal(nextRun(days, at("2027-03-12") - 1), at("2027-03-12"));
+  assert.equal(nextRun(days, at("2027-03-12"), 1), at("2027-03-15"));
+  assert.equal(nextRun(days, at("2027-03-25"), 1), at("2027-03-27"));
+  assert.equal(nextRun(days, at("2027-03-25"), 2), null);
+  assert.equal(nextRun(days, at("2027-03-25"), 3), null);
+  assert.equal(nextRun({ ...daily, until: daily.start }, at(daily.start) - 1), at(daily.start));
+  assert.equal(nextRun({ ...daily, until: daily.start }, at(daily.start)), null);
+});
+
+test("every other week starts on Monday even when the schedule starts on Thursday", () => {
+  const weeks: CustomSchedule = { ...daily, unit: "week", interval: 2, weekdays: [0, 1, 5] };
+  assert.equal(scheduleWords(weeks), "Every 2 weeks on Mon, Fri, Sun at 09:00 from 2026-12-24");
+  assert.equal(nextRun(weeks, at("2026-12-20")), at("2026-12-25"));
+  assert.equal(nextRun(weeks, at("2026-12-25")), at("2026-12-27"));
+  assert.equal(nextRun(weeks, at("2026-12-27")), at("2027-01-04"));
+  assert.equal(nextRun(weeks, at("2027-01-04")), at("2027-01-08"));
+});
+
+test("a daily schedule with a single weekday can wait a full week, but an empty selection cannot run", () => {
+  assert.equal(nextRun({ type: "daily", time: "09:00", weekdays: [1] }, at("2027-01-04")), at("2027-01-11"));
+  assert.equal(nextRun({ type: "daily", time: "09:00", weekdays: [] }, at("2027-01-04")), null);
+});
+
+test("the 31st clamps to the last day of short months without shifting later months", () => {
+  const monthEnd: CustomSchedule = { ...monthly, on: { day: 31 } };
+  assert.equal(nextRun(monthEnd, at("2027-01-31")), at("2027-02-28"));
+  assert.equal(nextRun(monthEnd, at("2027-02-28")), at("2027-03-31"));
+  assert.equal(nextRun({ ...monthEnd, interval: 2 }, at("2027-01-01")), at("2027-02-28"));
+  const years: CustomSchedule = { ...monthly, unit: "year", start: "2026-02-10", on: { day: 29 }, interval: 2 };
+  assert.equal(nextRun(years, at("2026-02-28")), at("2028-02-29"));
+  assert.equal(nextRun(years, at("2028-02-29")), at("2030-02-28"));
+  assert.match(scheduleWords(years), /Every 2 years in February on the 29th/);
+});
+
+test("ordinal dates count the requested day, weekday or day of the week within the month", () => {
+  const after = at("2026-12-31");
+  assert.equal(nextRun({ ...monthly, on: { ordinal: 2, weekday: "day" } }, after), at("2027-01-02"));
+  assert.equal(nextRun({ ...monthly, on: { ordinal: 2, weekday: "weekday" } }, after), at("2027-01-04"));
+  assert.equal(nextRun({ ...monthly, on: { ordinal: 4, weekday: 0 } }, after), at("2027-01-24"));
+  assert.equal(nextRun({ ...monthly, on: { ordinal: -1, weekday: 1 } }, after), at("2027-01-25"));
+  assert.equal(nextRun({ ...monthly, on: { ordinal: -1, weekday: "weekday" } }, after), at("2027-01-29"));
+});
+
+test("weekend moves can cross a month boundary and the actual run date must be in range", () => {
+  const last: CustomSchedule = { ...monthly, on: { ordinal: -1, weekday: "day" }, weekend: "next" };
+  assert.equal(nextRun(last, at("2027-02-01", "08:59")), at("2027-02-01"));
+  assert.equal(nextRun({ ...last, until: "2027-01-31" }, at("2027-01-01")), null);
+  const first: CustomSchedule = { ...monthly, on: { day: 1 }, weekend: "previous", until: "2027-04-30" };
+  assert.equal(nextRun(first, at("2027-04-01")), at("2027-04-30"));
+  assert.equal(nextRun({ ...first, start: "2027-05-01", until: undefined }, at("2027-04-01")), at("2027-06-01"));
+  assert.equal(nextRun({ ...monthly, weekend: "previous" }, at("2027-01-01")), at("2027-01-22"));
+  assert.equal(nextRun({ ...monthly, weekend: "next" }, at("2027-04-01")), at("2027-04-26"));
+});
+
+test("bad dates, intervals and incompatible calendar rules fail validation and cannot run", () => {
+  for (const changes of [
+    { unit: "hour" }, { interval: 0 }, { interval: 1.5 }, { start: "2027-02-29" }, { start: "2027-1-02" },
+    { time: "24:00" }, { time: "9:00" }, { until: "2026-12-23" }, { until: "2027-04-31" }, { count: 0 }, { count: 1.5 }, { count: 2, until: "2027-04-30" },
+    { weekdays: [1] }, { unit: "week" }, { unit: "week", weekdays: [] }, { unit: "week", weekdays: [7] },
+    { unit: "month" }, { unit: "year" }, { on: { day: 1 } }, { weekend: "next" },
+    { unit: "month", on: { day: 0 } }, { unit: "month", on: { day: 32 } }, { unit: "month", on: { day: 1, ordinal: 2, weekday: 3 } },
+    { unit: "year", on: { ordinal: 5, weekday: 3 } }, { unit: "year", on: { ordinal: 3, weekday: 7 } },
+    { unit: "month", on: { day: 1 }, weekend: "skip" }, { unit: "month", on: { ordinal: -1, weekday: 0 }, weekend: "next" },
+    { unit: "month", on: { ordinal: 1, weekday: "weekday" }, weekend: "previous" },
+  ]) {
+    const invalid = { ...daily, ...changes } as CustomSchedule;
+    assert.ok(scheduleProblem(invalid, 0), JSON.stringify(changes));
+    assert.equal(nextRun(invalid, 0), null, JSON.stringify(changes));
+  }
 });

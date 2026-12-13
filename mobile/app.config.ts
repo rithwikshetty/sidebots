@@ -1,4 +1,5 @@
 import type { ExpoConfig } from "expo/config";
+import { GOOGLE_CLIENT, SIGN_IN } from "../server/src/contract.ts";
 
 // The Apple team and app identifier are personal, so they come from .env.local.
 // A development build, with APP_VARIANT=development, is an app of its own
@@ -12,7 +13,7 @@ const config: ExpoConfig = {
   name: development ? "Sidebots Dev" : "Sidebots",
   slug: "sidebots",
   version: "1.0.2",
-  scheme: development ? "sidebots-dev" : "sidebots",
+  scheme: [development ? "sidebots-dev" : "sidebots", SIGN_IN.google.redirect(process.env.SIDEBOTS_GOOGLE_CLIENT ?? GOOGLE_CLIENT).split(":")[0], SIGN_IN.notion.redirect().split(":")[0]],
   orientation: "portrait",
   icon: development ? "./assets/icon-dev.png" : "./assets/icon.png",
   userInterfaceStyle: "automatic",

@@ -1,13 +1,14 @@
 import { test, type TestContext } from "node:test";
 import { createDecipheriv, createHash } from "node:crypto";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StatementSync } from "node:sqlite";
+import { z } from "zod";
 import { openStore } from "../src/store.ts";
 import { createConnections } from "../src/connections.ts";
-import { addFirstAgent, createQueue, type Turn, type TurnResult } from "../src/runner.ts";
+import { addFirstAgent, createQueue, toolsFor, type Turn, type TurnResult } from "../src/runner.ts";
 import { claude } from "../src/claude.ts";
 import { codex } from "../src/codex.ts";
 import { createApi } from "../src/api.ts";
@@ -549,6 +550,63 @@ test("after a known message returns only what came later", async () => {
 
   const later = (await call(ME, "GET", `/agents/${agent.id}/messages?after=${first.id}`)).json;
   assert.deepEqual(later.map((m: { body: string }) => m.body), ["re: first"]);
+});
+
+test("retrying an accepted reply returns the same message, writes its files once and starts one turn", async () => {
+  const turns: string[] = [];
+  const { store, app, call, queue, phoneOf } = setup(async (turn) => {
+    turns.push(turn.prompt.id);
+    return reply("ok");
+  });
+  const agent = (await call(ME, "POST", "/agents", { name: "Maya", avatarId: "moss" })).json;
+  const quote = store.addMessage(agent.id, "agent", "Which file?", "done");
+  const post = async (sendId: string) => {
+    const form = new FormData();
+    form.append("sendId", sendId);
+    form.append("body", "These");
+    form.append("replyTo", quote.id);
+    form.append("files", new File(["first"], "one.png"));
+    form.append("files", new File(["second"], "two.pdf"));
+    const response = await app.request(`/agents/${agent.id}/messages`, { method: "POST", headers: phoneOf(ME), body: form });
+    return { status: response.status, message: (await response.json()) as Message };
+  };
+  const both = await Promise.all([post("first"), post("first")]);
+  assert.deepEqual(both.map(({ status }) => status).sort(), [200, 201]);
+  const sent = both[0].message;
+  assert.equal(both[1].message.id, sent.id);
+  assert.equal(sent.reply_to, quote.id);
+  assert.equal(sent.attachments.length, 2);
+  await queue.kick(agent.id);
+  const retry = await post("first");
+  assert.equal(retry.status, 200);
+  assert.deepEqual(retry.message, store.message(agent.id, sent.id));
+  assert.equal(retry.message.status, "done");
+  assert.equal("send_id" in retry.message, false);
+  assert.deepEqual(retry.message.attachments, sent.attachments);
+  assert.deepEqual(readdirSync(join(store.agentHome(agent.id), "attachments")).sort(), sent.attachments.map((path) => path.slice("attachments/".length)).sort());
+  assert.deepEqual(turns, [sent.id]);
+
+  const next = await post("second");
+  await queue.kick(agent.id);
+  assert.equal(next.status, 201);
+  assert.notEqual(next.message.id, sent.id);
+  assert.deepEqual(turns, [sent.id, next.message.id]);
+});
+
+test("a send ID belongs to one agent and only that agent's owner can replay it", async () => {
+  const { call, queue } = setup(async () => reply("ok"));
+  const mine = (await call(ME, "POST", "/agents", { name: "Maya", avatarId: "moss" })).json;
+  const hers = (await call(HER, "POST", "/agents", { name: "Ruby", avatarId: "moss" })).json;
+  const send = (who: string, id: string, sendId?: unknown) => call(who, "POST", `/agents/${id}/messages`, { body: "Hello", sendId });
+  const first = await send(ME, mine.id, "one");
+  assert.equal((await send(HER, mine.id, "one")).status, 404);
+  const other = await send(HER, hers.id, "one");
+  assert.equal(other.status, 201);
+  assert.notEqual(other.json.id, first.json.id);
+  assert.equal((await send(ME, mine.id, "one")).json.id, first.json.id);
+  for (const invalid of ["", "a".repeat(65), ["one"], null]) assert.equal((await send(ME, mine.id, invalid)).status, 400);
+  assert.notEqual((await send(ME, mine.id)).json.id, (await send(ME, mine.id)).json.id);
+  await Promise.all([queue.kick(mine.id), queue.kick(hers.id)]);
 });
 
 test("files sent with a message go into the agent's folder, the agent is told where, only their owner can open them, and HEAD says how big each is", async () => {
@@ -1188,8 +1246,8 @@ test("a plan's limits stand as the provider last said while a turn ran, even one
   assert.deepEqual(await accounts(ME), [{ provider: "claude", apiKey: true, limits: [] }]);
 });
 
-/** Opens the person's event stream, and returns what reads the next plan it brings. */
-async function plansOn(app: ReturnType<typeof setup>["app"], phone: { Authorization: string }, t: TestContext): Promise<() => Promise<unknown>> {
+/** Opens the person's event stream, and returns what reads the next event of the given type. */
+async function eventsOn(app: ReturnType<typeof setup>["app"], phone: { Authorization: string }, t: TestContext, event = "plan"): Promise<() => Promise<unknown>> {
   const reader = (await app.request("/events", { headers: phone })).body!.pipeThrough(new TextDecoderStream()).getReader();
   t.after(() => reader.cancel());
   let text = "";
@@ -1202,7 +1260,7 @@ async function plansOn(app: ReturnType<typeof setup>["app"], phone: { Authorizat
       }
       const frame = text.slice(0, end);
       text = text.slice(end + 2);
-      if (frame.startsWith("event: plan")) return JSON.parse(frame.split("\n").find((line) => line.startsWith("data: "))!.slice(6));
+      if (frame.startsWith(`event: ${event}\n`)) return JSON.parse(frame.split("\n").find((line) => line.startsWith("data: "))!.slice(6));
     }
   };
 }
@@ -1215,8 +1273,8 @@ test("asking for usage answers at once with what the provider last said, and ask
   const fable = (used: number, at: number) => ({ name: "Fable limit", used, resets_at: start + 48 * 60 * 60_000, at });
   plan.limits = async () => [fable(0.02 * ++asked, Date.now())];
   const limits = async (who = ME) => (await call(who, "GET", "/usage")).json.accounts[0].limits;
-  const mine = await plansOn(app, phoneOf(ME), t);
-  const hers = await plansOn(app, phoneOf(HER), t);
+  const mine = await eventsOn(app, phoneOf(ME), t);
+  const hers = await eventsOn(app, phoneOf(HER), t);
 
   // Nothing has been said yet. Two requests at once share the one ask, and its answer comes on the stream.
   assert.deepEqual(await Promise.all([limits(), limits()]), [[], []]);
@@ -1262,7 +1320,7 @@ test("a login that is an API key is billed as one, with no plan, until the provi
   t.mock.timers.enable({ apis: ["Date"], now: start });
   const { call, plan, app, phoneOf } = setup(async () => reply("ok"), () => Date.now());
   const accounts = async () => (await call(ME, "GET", "/usage")).json.accounts;
-  const next = await plansOn(app, phoneOf(ME), t);
+  const next = await eventsOn(app, phoneOf(ME), t);
   const weekly = { name: "Weekly limit", used: 0.1, resets_at: start + 48 * 60 * 60_000, at: start };
   plan.limits = async () => [weekly];
   await accounts();
@@ -1326,7 +1384,7 @@ test("a job runs when its time comes, in a session of its own, and only a run wi
   const { queue, call, say } = setup(async (turn) => {
     if (turn.prompt.text === "watch the price") {
       assert.match(turn.scheduleJob({ title: "Watch", what: "Check the price. Stay silent unless it dropped.", every_minutes: 5 }), /^Saved job \w+, "Watch": Every 5 min, next at 2026-11-16T09:05, never run\. It is now 2026-11-16T09:00\.$/);
-      assert.match(turn.scheduleJob({ title: "Watch", what: "x", every_minutes: 5, daily_at: "08:00" }), /^Give exactly one of every_minutes, daily_at and once_at\./);
+      assert.match(turn.scheduleJob({ title: "Watch", what: "x", every_minutes: 5, daily_at: "08:00" }), /^Give exactly one of every_minutes, daily_at, once_at or custom\./);
       assert.match(turn.scheduleJob({ title: "Watch", what: "x", once_at: "2026-11-16T08:00" }), /^That time has passed/);
       return reply("Watching.");
     }
@@ -1600,6 +1658,79 @@ test("the person makes, changes, pauses and runs a job from the app, and the age
   const once = (await call(ME, "POST", jobs, { title: "Garage", what: "Say it is time to call the garage.", schedule: { type: "once", at: time + 60_000 }, enabled: false })).json;
   time += 2 * 60_000;
   assert.deepEqual((await call(ME, "PATCH", `${jobs}/${once.id}`, { enabled: true })).json, { error: "That time has passed. Pick a time still to come." });
+});
+
+test("the agent schedules and edits monthly invoices and each run gets its date and month-specific instructions", async () => {
+  let time = new Date(2027, 0, 1).getTime();
+  const custom = { unit: "month", interval: 1, start: "2027-01-01", time: "09:00", on: { day: 24 }, weekend: "nearest", until: "2027-04-30" };
+  const what = "Prepare the invoice. In February include the deposit. In April include the final balance.";
+  const runs: string[] = [];
+  let id = "";
+  const { store, queue, call, say } = setup(async (turn) => {
+    if (!turn.keepSession) {
+      runs.push(turn.prompt.text);
+      return reply("SILENT");
+    }
+    const tool = toolsFor(turn).find((tool) => tool.name === "schedule_job")!;
+    const input = z.object(tool.input);
+    const request = id ? { id, custom, what } : { title: "Invoices", what: "Prepare the invoice.", custom: { ...custom, time: "08:00" } };
+    const saved = await tool.run(input.parse(request));
+    return reply(saved + " " + turn.listJobs());
+  }, () => time);
+  const agent = store.createAgent(store.personByName(ME)!, "Ruby", "cog", "claude");
+  await say(ME, agent.id, "Schedule invoices");
+  await queue.kick(agent.id);
+  const [job] = store.jobs(agent.id);
+  id = job.id;
+  assert.equal(job.next_at, new Date(2027, 0, 25, 8).getTime());
+  await say(ME, agent.id, "Move them to nine and add the special instructions");
+  await queue.kick(agent.id);
+  const about = (await call(ME, "GET", `/agents/${agent.id}/about`)).json;
+  assert.deepEqual(about.jobs.map((job: Job) => [job.id, job.schedule, job.what]), [[id, { type: "custom", ...custom }, what]]);
+  const listed = store.messages(agent.id).at(-1)!.body;
+  assert.match(listed, /nearest weekday.*2027-04-30.*next at 2027-01-25T09:00/);
+  assert.ok(listed.includes(what));
+  for (const [month, day] of [25, 24, 24, 23].entries()) {
+    time = new Date(2027, month, day, 9).getTime();
+    assert.equal(store.job(agent.id, id)?.next_at, time);
+    await queue.kick(agent.id);
+    assert.ok(runs[month].includes(what));
+  }
+  assert.match(runs[1], /2027-02-24T09:00/);
+  assert.match(runs[3], /2027-04-23T09:00/);
+  assert.equal(store.job(agent.id, id)?.next_at, null);
+});
+
+test("a run limit counts scheduled starts across pauses and resets only for a changed schedule", async () => {
+  let time = new Date(2027, 0, 4, 8).getTime();
+  const { store, queue, call } = setup(async () => reply("SILENT"), () => time);
+  const agent = store.createAgent(store.personByName(ME)!, "Ruby", "cog", "claude");
+  const jobs = `/agents/${agent.id}/jobs`;
+  const schedule = { type: "custom", unit: "week", interval: 1, start: "2027-01-04", time: "09:00", weekdays: [1, 3], count: 2 };
+  const fields = { title: "Check", what: "Check.", schedule };
+  assert.equal((await call(ME, "POST", jobs, { ...fields, schedule: { ...schedule, weekdays: [] } })).status, 400);
+  assert.equal((await call(ME, "POST", jobs, { ...fields, schedule: { ...schedule, weekdays: [3], until: "2027-01-05" } })).status, 400);
+  const made = await call(ME, "POST", jobs, fields);
+  assert.equal(made.status, 201);
+  const path = `${jobs}/${made.json.id}`;
+  const current = () => store.job(agent.id, made.json.id)!;
+  await call(ME, "POST", path + "/run");
+  await queue.kick(agent.id);
+  assert.deepEqual([current().run_count, current().scheduled_runs], [1, 0]);
+  time = new Date(2027, 0, 4, 9).getTime();
+  await queue.kick(agent.id);
+  assert.deepEqual([current().run_count, current().scheduled_runs], [2, 1]);
+  await call(ME, "PATCH", path, { enabled: false });
+  time = new Date(2027, 0, 7, 8).getTime();
+  const resumed = await call(ME, "PATCH", path, { enabled: true, title: "Weekly check", schedule: { count: 2, weekdays: [3, 1], type: "custom", unit: "week", interval: 1, start: "2027-01-04", time: "09:00" } });
+  assert.deepEqual([resumed.json.scheduled_runs, resumed.json.next_at], [1, new Date(2027, 0, 11, 9).getTime()]);
+  time = resumed.json.next_at;
+  await queue.kick(agent.id);
+  assert.deepEqual([current().run_count, current().scheduled_runs, current().next_at], [3, 2, null]);
+  await call(ME, "PATCH", path, { enabled: false });
+  assert.equal((await call(ME, "PATCH", path, { enabled: true })).status, 400);
+  const changed = await call(ME, "PATCH", path, { enabled: true, schedule: { ...schedule, time: "10:00" } });
+  assert.deepEqual([changed.json.run_count, changed.json.scheduled_runs, changed.json.next_at], [3, 0, new Date(2027, 0, 11, 10).getTime()]);
 });
 
 test("a reply to a message tells the agent which one, and the chat pages back through older messages", async () => {
@@ -2570,6 +2701,119 @@ test("stopping an agent calls off what it asked another that hasn't read it yet,
   }
 });
 
+test("stopping a queued request leaves the other agent's current turn and unread messages alone", async () => {
+  const held = Promise.withResolvers<void>();
+  const turns: Turn[] = [];
+  const { queue, call, say, mochi, cog, chat, rows } = await twoAgents(async (turn, cogs) => {
+    if (!cogs) {
+      turn.askAgent("Cog", "Book the repair.");
+      return reply("I've asked Cog.");
+    }
+    turns.push(turn);
+    await held.promise;
+    return reply("Done.");
+  });
+  await say(ME, cog.id, "check my calendar");
+  await say(ME, mochi.id, "book my bike in");
+  await queue.kick(mochi.id);
+  await say(ME, cog.id, "check my mail too");
+  assert.equal((await chat(cog.id))[1].status, "queued");
+  await call(ME, "POST", `/agents/${mochi.id}/stop`);
+  assert.equal(turns[0].stop.signal.aborted, false);
+  assert.equal((await rows()).Mochi.waiting_on, null);
+  held.resolve();
+  await queue.kick(cog.id);
+  assert.deepEqual(turns.map((turn) => turn.prompt.text), ["check my calendar", "check my mail too"]);
+  assert.deepEqual((await chat(cog.id)).map((message) => message.status), ["done", "failed", "done", "done", "done"]);
+});
+
+test("stopping a nested request spares a separate turn and its request to the same agent", async () => {
+  const held = Promise.withResolvers<void>();
+  const turns: Turn[] = [];
+  const { queue, call, say, mochi, cog, chat, rows } = await twoAgents(async (turn, cogs) => {
+    turns.push(turn);
+    if (turn.prompt.text === "book my bike in") turn.askAgent("Cog", "Book the repair.");
+    else if (cogs && turn.prompt.text.endsWith("Book the repair.")) turn.askAgent("Ruby", "Get a quote.");
+    else if (turn.prompt.text === "plan my trip") turn.askAgent("Ruby", "Check the trains.");
+    if (turn.prompt.text.endsWith("Get a quote.") || turn.prompt.text === "plan my trip") await held.promise;
+    return reply("Done.");
+  });
+  const ruby = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json;
+  await say(ME, mochi.id, "book my bike in");
+  await queue.kick(cog.id);
+  await say(ME, cog.id, "plan my trip");
+  assert.deepEqual((await chat(ruby.id)).map((message) => message.status), ["running", "queued"]);
+  await call(ME, "POST", `/agents/${mochi.id}/stop`);
+  assert.deepEqual(turns.slice(2).map((turn) => turn.stop.signal.aborted), [true, false]);
+  held.resolve();
+  await queue.kick(ruby.id);
+  await queue.kick(cog.id);
+  assert.deepEqual((await chat(ruby.id)).map((message) => [message.body, message.status]), [
+    ["Get a quote.", "failed"],
+    ["Check the trains.", "done"],
+    ["Stopped", "done"],
+    ["Done.", "done"],
+  ]);
+  assert.equal((await rows()).Mochi.waiting_on, null);
+});
+
+test("stopping a request also stops the turn reading a nested answer", async () => {
+  const quote = Promise.withResolvers<void>();
+  const reading = Promise.withResolvers<Turn>();
+  const held = Promise.withResolvers<void>();
+  const { queue, call, say, mochi, cog, chat } = await twoAgents(async (turn, cogs) => {
+    if (turn.prompt.text === "book my bike in") turn.askAgent("Cog", "Book the repair.");
+    else if (turn.prompt.text.endsWith("Book the repair.")) turn.askAgent("Ruby", "Get a quote.");
+    else if (turn.prompt.text.endsWith("Get a quote.")) await quote.promise;
+    else if (cogs) {
+      reading.resolve(turn);
+      await held.promise;
+      return reply("Booked.");
+    }
+    return reply("OK.");
+  });
+  await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" });
+  await say(ME, mochi.id, "book my bike in");
+  await queue.kick(cog.id);
+  quote.resolve();
+  const turn = await reading.promise;
+  assert.equal((await chat(mochi.id))[1].status, "running");
+  await call(ME, "POST", `/agents/${mochi.id}/stop`);
+  assert.equal(turn.stop.signal.aborted, true);
+  held.resolve();
+  await queue.kick(cog.id);
+  assert.equal((await chat(cog.id)).some((message) => message.body === "Booked."), false);
+  assert.equal((await chat(mochi.id))[1].status, "failed");
+});
+
+test("stopping a chain that returns to the first agent ignores a late reply and keeps the other agent's next message", async () => {
+  const held = Promise.withResolvers<void>();
+  const { queue, call, say, mochi, cog, chat, rows } = await twoAgents(async (turn, cogs) => {
+    await Promise.resolve();
+    if (turn.prompt.text === "book my bike in") turn.askAgent("Cog", "Book the repair.");
+    else if (cogs && turn.prompt.text.endsWith("Book the repair.")) turn.askAgent("Mochi", "Which shop?");
+    else if (!cogs && turn.prompt.text.endsWith("Which shop?")) turn.askAgent("Cog", "Try the nearest one.");
+    else if (turn.prompt.text.endsWith("Try the nearest one.")) {
+      await held.promise;
+      return reply("Booked.");
+    }
+    return reply("OK.");
+  });
+  await say(ME, mochi.id, "book my bike in");
+  await queue.kick(mochi.id);
+  await say(ME, cog.id, "check my calendar");
+  assert.deepEqual((await chat(cog.id)).filter((message) => message.peer_id).map((message) => message.status), ["running", "running", "running"]);
+  await call(ME, "POST", `/agents/${mochi.id}/stop`);
+  held.resolve();
+  await queue.kick(cog.id);
+  await queue.kick(mochi.id);
+  const messages = await chat(cog.id);
+  assert.deepEqual(messages.filter((message) => message.peer_id).map((message) => message.status), ["failed", "failed", "failed"]);
+  assert.equal(messages.some((message) => message.body === "Booked."), false);
+  assert.equal(messages.find((message) => message.body === "check my calendar")?.status, "done");
+  assert.equal((await rows()).Cog.waiting_on, null);
+});
+
 test("an agent that can't finish what another asked tells it why, and a deleted agent's side of an exchange goes with it", async () => {
   const prompts: string[] = [];
   const { queue, call, say, mochi, cog, chat, rows } = await twoAgents(async (turn, cogs) => {
@@ -2807,4 +3051,146 @@ test("a connection gets a new token once the one in hand has run out, and is for
   await read();
   assert.equal(told.at(-1), "Gmail is no longer connected. Call `connect` with `gmail`, which asks the person to sign in to it.");
   assert.equal((await call(ME, "GET", "/connections")).json[0].account, null);
+});
+
+test("an emoji at a quote or history cutoff cannot leave half a character in a provider prompt", async () => {
+  const prompts: string[] = [];
+  const { store, queue } = setup(async (turn) => {
+    prompts.push(turn.prompt.text);
+    return reply("OK");
+  });
+  const agent = store.createAgent(store.personByName(ME)!, "Ruby", "cog", "claude");
+  const quote = store.addMessage(agent.id, "agent", "a".repeat(299) + "😀", "done");
+  store.addMessage(agent.id, "agent", "b".repeat(1499) + "😀", "done");
+  store.addMessage(agent.id, "person", "What about this?", "queued", { replyTo: quote.id });
+  await queue.kick(agent.id);
+  assert.match(prompts[0], /Replying to your message/);
+  assert.ok(prompts[0].includes("b".repeat(1499)));
+  assert.ok(prompts[0].isWellFormed());
+});
+
+test("scheduled Gmail checks only start a turn for new matches, manual runs bypass them, and edits reset the search", async () => {
+  let time = Date.now();
+  const runs: string[] = [];
+  const queries: string[] = [];
+  const { store, call, queue, web, say } = setup(async (turn) => {
+    if (turn.prompt.text === "watch mail") {
+      const saved = turn.scheduleJob({ title: "Invoices", what: "Check invoices.", every_minutes: 5, gmail_query: " subject:invoice " });
+      return reply(saved + " " + turn.listJobs());
+    }
+    runs.push(turn.prompt.text);
+    return reply("SILENT");
+  }, () => time);
+  const person = store.personByName(ME)!;
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  store.setConnection(person.id, "gmail", { account: "alex@example.com", token: "refresh" });
+  let matches = ["first"];
+  let refuse = false;
+  web.request = async (url) => {
+    if (url.endsWith("/token")) return Response.json({ access_token: "access", expires_in: 3600, scope: "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send" });
+    queries.push(new URL(url).searchParams.get("q")!);
+    return refuse ? Response.json({ error: { message: "Unavailable" } }, { status: 503 }) : Response.json({ messages: matches.map((id) => ({ id })) });
+  };
+  await say(ME, agent.id, "watch mail");
+  await queue.kick(agent.id);
+  const [job] = store.jobs(agent.id);
+  const path = `/agents/${agent.id}/jobs/${job.id}`;
+  const current = () => store.job(agent.id, job.id)!;
+  const tick = async () => {
+    time = current().next_at!;
+    await queue.kick(agent.id);
+  };
+  assert.equal(job.gmail_query, "subject:invoice");
+  assert.match(store.messages(agent.id).at(-1)!.body, /on new Gmail matches for "subject:invoice"/);
+  await tick();
+  assert.deepEqual(queries, ["subject:invoice"]);
+  assert.match(runs[0], /gmail_read: first/);
+  await tick();
+  matches = [];
+  await tick();
+  assert.equal(runs.length, 1);
+  assert.deepEqual([current().run_count, current().scheduled_runs], [1, 1]);
+  matches = ["second", "first"];
+  await tick();
+  assert.match(queries.at(-1)!, /after:\d+/);
+  assert.match(runs[1], /gmail_read: second\./);
+  const next = current().next_at;
+  await call(ME, "POST", path + "/run");
+  await queue.kick(agent.id);
+  assert.equal(current().next_at, next);
+  assert.equal(queries.length, 4);
+  assert.equal(runs.length, 3);
+  refuse = true;
+  await tick();
+  assert.equal(current().last_run_status, "failed");
+  assert.match(current().last_run_error!, /Unavailable/);
+  assert.equal(runs.length, 3);
+  refuse = false;
+  await tick();
+  assert.equal(current().last_run_status, "succeeded");
+  assert.deepEqual([current().run_count, current().scheduled_runs], [3, 2]);
+  assert.equal(runs.length, 3);
+  await call(ME, "PATCH", path, { gmail_query: "from:anna" });
+  await tick();
+  assert.equal(queries.at(-1), "from:anna");
+  assert.equal(runs.length, 4);
+  assert.equal((await call(ME, "PATCH", path, { schedule: { type: "once", at: time + 60_000 } })).status, 400);
+  await call(ME, "PATCH", path, { gmail_query: null });
+  await tick();
+  assert.equal(runs.length, 5);
+  assert.equal(queries.length, 7);
+});
+
+test("a pause during a Gmail check prevents dispatch and leaves the matching mail for the next check", async () => {
+  const { store, queue, connections } = setup(async () => reply("unexpected turn"));
+  const person = store.personByName(ME)!;
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  const job = store.addJob(agent.id, { title: "News", what: "Look", schedule: { type: "every", minutes: 5 }, enabled: true, gmail_query: "news" }, 1);
+  connections.matchingMail = async () => {
+    queue.saveJob(agent.id, { enabled: false }, job.id);
+    return { check: { account: "me", at: 10, ids: ["one"] }, fresh: ["one"] };
+  };
+  await queue.kick(agent.id);
+  assert.equal(store.job(agent.id, job.id)?.run_count, 0);
+  assert.equal(store.mailCheck(job.id), undefined);
+  assert.deepEqual(store.messages(agent.id), []);
+});
+
+test("only the device that started a sign-in can finish it, and a retry, cancellation or timeout invalidates it", async () => {
+  let now = 100;
+  const { call, pair, web } = setup(async () => reply(""), () => now);
+  const other = pair(ME);
+  const { asked } = google(web, "me@example.com", "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly");
+  const start = async () => {
+    const { json } = await call(ME, "POST", "/connections/calendar/sign-in");
+    const state = new URL(json.url).searchParams.get("state");
+    return { state, url: `${json.redirect}?state=${state}&code=one-time` };
+  };
+  const finish = async (url: string, who: string | typeof other = ME) => (await call(who, "PUT", "/connections/calendar", { url })).status;
+  const first = await start();
+  assert.equal(await finish(first.url, other), 400);
+  assert.equal(await finish(first.url.replace("/oauth2redirect", "/other")), 400);
+  assert.equal(await finish(first.url + "&iss=https://wrong.example"), 400);
+  const second = await start();
+  assert.equal(await finish(first.url), 400);
+  await call(ME, "DELETE", "/connections/calendar/sign-in", { state: second.state });
+  assert.equal(await finish(second.url), 400);
+  const expired = await start();
+  now += 600_001;
+  assert.equal(await finish(expired.url), 400);
+  assert.equal(asked.length, 0);
+  const current = await start();
+  await call(ME, "DELETE", "/connections/calendar/sign-in", { state: first.state });
+  assert.equal(await finish(current.url), 200);
+  assert.equal(await finish(current.url), 400);
+});
+
+test("only the person's devices see connection changes, without tokens", async (t) => {
+  const { store, app, phoneOf, call } = setup(async () => reply(""));
+  const next = await eventsOn(app, phoneOf(ME), t, "connections");
+  store.setConnection(store.personByName(HER)!.id, "gmail", { account: "other@example.com", token: "other" });
+  store.setConnection(store.personByName(ME)!.id, "notion", { account: "Home", token: "private" });
+  assert.deepEqual(await next(), { connections: (await call(ME, "GET", "/connections")).json });
+  await call(ME, "DELETE", "/connections/notion");
+  assert.deepEqual(await next(), { connections: (await call(ME, "GET", "/connections")).json });
 });

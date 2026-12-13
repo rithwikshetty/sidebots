@@ -11,6 +11,7 @@ import { IconButton } from "@/components/IconButton";
 import { canDictate, useDictation } from "@/lib/dictation";
 import type { Picked, PickSource } from "@/lib/files";
 import { EASE, HIDE, MOVE, SHOW } from "@/lib/motion";
+import { updateDraft, useDraft } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
 const FONT_SIZE = 16;
@@ -64,8 +65,7 @@ export function Composer({
   attachDisabled = false,
 }: {
   agent: AgentWithLatest;
-  /** Sends the words with what is attached, and resolves to whether they went. Words that didn't go come back to the field. */
-  onSend: (text: string) => Promise<boolean>;
+  onSend: () => Promise<void>;
   /** Stops the agent's work. Given while the agent works. */
   onStop?: () => void;
   placeholder: string;
@@ -80,11 +80,8 @@ export function Composer({
   const reduceMotion = useReducedMotion();
   const inputRef = useRef<TextInputInstance>(null);
   // What the person has typed, which stays with the agent's chat when they leave it and come back.
-  const [value, keepValue] = useState(() => drafts.get(agent.id) ?? "");
-  const setValue = (text: string) => {
-    drafts.set(agent.id, text);
-    keepValue(text);
-  };
+  const value = useDraft(agent.id, "text");
+  const setValue = (text: string) => updateDraft(agent.id, { text });
   const [typing, setTyping] = useState(false);
   // The tray keeps its room until its last tile has faded out, then the card
   // closes over it with its own transition, so the text never runs under a
@@ -145,12 +142,6 @@ export function Composer({
     if (!words) return;
     const text = latestValue.current;
     setValue(text === "" || /\s$/.test(text) ? text + words : `${text} ${words}`);
-  };
-
-  const send = async () => {
-    const text = value.trim();
-    setValue("");
-    if (!(await onSend(text))) setValue(text);
   };
 
   return (
@@ -236,7 +227,7 @@ export function Composer({
               {open || stops || !canDictate ? (
                 <Animated.View style={sendStyle}>
                   <Pressable
-                    onPress={() => (stops ? onStop() : canSend && void send())}
+                    onPress={() => (stops ? onStop() : canSend && void onSend())}
                     disabled={!canSend && !stops}
                     accessibilityRole="button"
                     accessibilityLabel={stops ? "Stop" : "Send message"}
@@ -263,9 +254,6 @@ export function Composer({
     </Animated.View>
   );
 }
-
-// What the person had typed in each agent's chat, kept while the app runs.
-const drafts = new Map<string, string>();
 
 /** Where a font's capitals sit in its line: the baseline's depth from the line's top, and their height. */
 type LineFont = { ascender: number; capHeight: number };

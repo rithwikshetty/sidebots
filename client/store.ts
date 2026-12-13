@@ -3,9 +3,13 @@
 // instantly and can be read offline. Each app makes one store, and gives it
 // the few things a phone and a desktop do differently.
 
-import { KEEPALIVE_MS, PAGE, WORK_LISTED, isSuggestion } from "../server/src/contract.ts";
+import { KEEPALIVE_MS, PAGE, WORK_LISTED, SIGN_IN_MS, signInState, signInReply, isSuggestion } from "../server/src/contract.ts";
 import type { About, Agent, AgentWithLatest, Avatar, Connected, Connection, Effort, Found, Job, JobFields, Message, Model, Plan, Provider, SignIn, StreamEvent, Usage } from "../server/src/contract.ts";
 import { ApiError, behind, type Behind } from "./api.ts";
+import { preview } from "./messages.ts";
+
+type Draft<Picked> = { text: string; files: Picked[]; replyTo: Message | null };
+export type OutgoingMessage<Picked> = { body: string; files: Picked[]; quote?: string; after: string | undefined };
 
 type State = {
   agents: AgentWithLatest[];
@@ -61,8 +65,10 @@ export type Platform<Picked> = {
   onFront(listener: (dropped: boolean) => void): () => void;
   /** Adds a picked file to the form a message is sent as, under `files`. */
   attach(form: FormData, file: Picked): void;
+  newSendId(): string;
   /** Opens a connection's sign-in at `url`, and resolves to the address it ended on, which starts with `redirect`, or to null when the person closed it. */
   signIn(url: string, redirect: string): Promise<string | null>;
+  cancelSignIn(): void;
   /** Called when the server answers the event stream that it doesn't know this device. The sync has stopped by then. */
   onRefused(): void;
   /** Saves every avatar's spritesheet on the device, in an app that draws avatars before it has fetched them. */
@@ -109,6 +115,9 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   const copy = { ...EMPTY, ...saved() };
   let state: State = { ...copy, messages: newestOf(copy.messages, () => false), online: true, behind: null };
   const listeners = new Set<() => void>();
+  const empty: Draft<Picked> = { text: "", files: [], replyTo: null };
+  const drafts = new Map<string, Draft<Picked> & { sendId?: string }>();
+  const outgoing = new Map<string, OutgoingMessage<Picked>>();
   // The chats on screen, each with how many parts of the app show it.
   const shown = new Map<string, number>();
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -276,6 +285,10 @@ export function createStore<Picked>(platform: Platform<Picked>) {
    * over.
    */
   function apply(event: StreamEvent): void {
+    if ("connections" in event) {
+      connectionsVersion++;
+      return set({ connections: event.connections });
+    }
     if ("plan" in event) {
       const { plan } = event;
       for (const heard of plansHeard) heard.set(plan.provider, plan);
@@ -304,6 +317,8 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   /** Lets go of everything the app kept of an agent that is gone. */
   function forget(agentId: string): void {
+    drafts.delete(agentId);
+    outgoing.delete(agentId);
     const { [agentId]: _messages, ...messages } = state.messages;
     const { [agentId]: _caughtUp, ...caughtUp } = state.caughtUp;
     const { [agentId]: _about, ...about } = state.about;
@@ -512,6 +527,11 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     // What the app kept of an agent that is gone, as one deleted on another device, goes with it.
     const kept = new Set(agents.map((agent) => agent.id));
     const ofKept = <T>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([agentId]) => kept.has(agentId)));
+    for (const id of drafts.keys()) {
+      if (kept.has(id)) continue;
+      drafts.delete(id);
+      outgoing.delete(id);
+    }
     set({ pending: ofKept(state.pending), messages: ofKept(state.messages), caughtUp: ofKept(state.caughtUp), about: ofKept(state.about) });
     set({ agents: agents.map(withPending), avatars });
     // The apps the agents can use come too, for the logo an ask for one wears. A computer that has none leaves the list as it was.
@@ -531,16 +551,67 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   function keep(message: Message): void {
     const known = state.messages[message.agent_id] ?? NO_MESSAGES;
     if (known.some((item) => item.id === message.id)) return;
-    set({ messages: { ...state.messages, [message.agent_id]: [...known, message] } });
+    set({ messages: { ...state.messages, [message.agent_id]: upsert(known, message, state.holes[message.agent_id]) } });
+  }
+
+  function useDraft<K extends keyof Draft<Picked>>(agentId: string, field: K): Draft<Picked>[K] {
+    return useSyncExternalStore(subscribe, () => (drafts.get(agentId) ?? empty)[field]);
+  }
+
+  function updateDraft(agentId: string, change: Partial<Draft<Picked>> | ((current: Draft<Picked>) => Partial<Draft<Picked>>)): void {
+    const current = drafts.get(agentId) ?? empty;
+    const { text, files, replyTo } = { ...current, ...(typeof change === "function" ? change(current) : change) };
+    if (text === current.text && replyTo?.id === current.replyTo?.id && files.length === current.files.length && files.every((file, i) => file === current.files[i])) return;
+    drafts.set(agentId, { text, files, replyTo });
+    listeners.forEach((listener) => listener());
+  }
+
+  function useOutgoing(agentId: string): OutgoingMessage<Picked> | null {
+    return useSyncExternalStore(subscribe, () => outgoing.get(agentId) ?? null);
   }
 
   /** Sends a message, with any files, and the id of the message it answers when it is a reply. */
-  async function send(agentId: string, body: string, files: Picked[] = [], replyTo?: string): Promise<void> {
-    const form = new FormData();
-    form.append("body", body);
-    if (replyTo) form.append("replyTo", replyTo);
-    for (const file of files) platform.attach(form, file);
-    keep(await request<Message>(`/agents/${agentId}/messages`, { method: "POST", body: form }));
+  async function send(agentId: string, retry?: (detail: string) => Promise<boolean>): Promise<boolean> {
+    const draft = drafts.get(agentId);
+    if (!draft) return false;
+    const { files, replyTo } = draft;
+    const body = draft.text.trim();
+    if (!body && !files.length) return false;
+    const sendId = draft.sendId ?? platform.newSendId();
+    const next = { ...empty };
+    const sending = { body, files, quote: replyTo ? preview(replyTo) : undefined, after: state.messages[agentId]?.findLast((message) => message.sender === "person")?.id };
+    drafts.set(agentId, next);
+    outgoing.set(agentId, sending);
+    listeners.forEach((listener) => listener());
+    try {
+      for (;;) {
+        try {
+          const form = new FormData();
+          form.append("sendId", sendId);
+          form.append("body", body);
+          if (replyTo) form.append("replyTo", replyTo.id);
+          for (const file of files) platform.attach(form, file);
+          const message = await request<Message>(`/agents/${agentId}/messages`, { method: "POST", body: form });
+          if (drafts.has(agentId)) keep(message);
+          return true;
+        } catch (failure) {
+          if (!drafts.has(agentId)) return false;
+          if (drafts.get(agentId) === next) {
+            drafts.set(agentId, { ...draft, sendId });
+            throw failure;
+          }
+          if (!retry) throw failure;
+          const words = body || (files.length === 1 ? "Attachment" : `${files.length} attachments`);
+          const detail = `${failure instanceof Error ? failure.message : "Couldn't confirm delivery."}\n\n${words.length > 150 ? words.slice(0, 150) + "…" : words}`;
+          if (!(await retry(detail)) || !drafts.has(agentId)) return false;
+        }
+      }
+    } finally {
+      if (outgoing.get(agentId) === sending) {
+        outgoing.delete(agentId);
+        listeners.forEach((listener) => listener());
+      }
+    }
   }
 
   /** Answers an agent's ask: whether it may do what it asked about. It fails when the agent has stopped waiting. */
@@ -675,13 +746,28 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     }
   }
 
+  let connectionsVersion = 0;
+  let signingIn: { connection: Connection; status: string; cancel?: () => void } | null = null;
+
+  function signing(next: typeof signingIn) {
+    signingIn = next;
+    listeners.forEach((listener) => listener());
+  }
+
+  function useSignIn() {
+    return useSyncExternalStore(subscribe, () => signingIn);
+  }
+
   /** Fetches the apps the person's agents can use as them, and which are connected. */
   async function loadConnections(): Promise<void> {
-    set({ connections: await request<Connected[]>("/connections") });
+    const version = ++connectionsVersion;
+    const connections = await request<Connected[]>("/connections");
+    if (version === connectionsVersion) set({ connections });
   }
 
   /** Keeps a connection as the computer now says it stands, in the list the app has. */
   function keepConnection(now: Connected): void {
+    connectionsVersion++;
     if (state.connections) set({ connections: state.connections.map((each) => (each.connection === now.connection ? now : each)) });
   }
 
@@ -691,9 +777,43 @@ export function createStore<Picked>(platform: Platform<Picked>) {
    * sign-in ends on. A person who closes the sign-in has connected nothing.
    */
   async function connect(connection: Connection): Promise<void> {
-    const { url, redirect } = await request<SignIn>(`/connections/${connection}/sign-in`, { method: "POST" });
-    const ended = await platform.signIn(url, redirect);
-    if (ended !== null) keepConnection(await request<Connected>(`/connections/${connection}`, { method: "PUT", body: { url: ended } }));
+    if (signingIn) throw new Error("Finish the open sign-in before starting another.");
+    const path = `/connections/${connection}`;
+    const start = `${path}/sign-in`;
+    let cancelled = false;
+    let pending: string | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    signing({ connection, status: "Starting sign-in…", cancel: () => { cancelled = true; } });
+    try {
+      const page = await request<SignIn>(start, { method: "POST" });
+      pending = signInState(page, connection);
+      if (cancelled) return;
+      const returned = new Promise<null>((resolve, reject) => {
+        const cancel = () => {
+          cancelled = true;
+          resolve(null);
+          platform.cancelSignIn();
+        };
+        signing({ connection, status: `Finish signing in to ${connection === "notion" ? "Notion" : "Google"}…`, cancel });
+        timer = setTimeout(() => {
+          reject(new Error("Sign-in timed out. Try again."));
+          platform.cancelSignIn();
+        }, SIGN_IN_MS);
+      });
+      const ended = await Promise.race([platform.signIn(page.url, page.redirect), returned]);
+      clearTimeout(timer);
+      if (cancelled || ended === null) return;
+      signInReply(ended, page.redirect, pending);
+      signing({ connection, status: "Finishing sign-in…" });
+      pending = undefined;
+      keepConnection(await request<Connected>(path, { method: "PUT", body: { url: ended } }));
+    } catch (error) {
+      if (!cancelled) throw error;
+    } finally {
+      clearTimeout(timer);
+      if (pending) void request(start, { method: "DELETE", body: { state: pending } }).catch(() => undefined);
+      signing(null);
+    }
   }
 
   /** Removes a connection, so none of the person's agents can use it. */
@@ -852,6 +972,10 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   /** Lets go of everything the app kept, as when the device leaves its computer. */
   function clear(): void {
+    signingIn?.cancel?.();
+    connectionsVersion++;
+    drafts.clear();
+    outgoing.clear();
     set({ ...EMPTY, online: true, behind: null });
   }
 
@@ -865,6 +989,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     useAbout,
     useUsage,
     useConnections,
+    useSignIn,
     useOnline,
     useBehind,
     onAgents,
@@ -872,6 +997,9 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     newestPage,
     loadOlder,
     backToNewest,
+    useDraft,
+    updateDraft,
+    useOutgoing,
     send,
     answerAsk,
     freshStart,

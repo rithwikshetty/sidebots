@@ -12,7 +12,7 @@ const electron = vi.hoisted(() => ({
 }));
 
 vi.mock("electron", () => ({
-  ipcMain: { handle: (channel: string, handler: (event: unknown, ...values: unknown[]) => unknown) => electron.handlers.set(channel, handler), on: () => undefined },
+  ipcMain: { handle: (channel: string, handler: (event: unknown, ...values: unknown[]) => unknown) => electron.handlers.set(channel, handler), on: (channel: string, handler: (event: unknown, ...values: unknown[]) => unknown) => electron.handlers.set(channel, handler) },
   shell: {
     openPath: async (path: string) => {
       electron.opened.push(path);
@@ -31,7 +31,8 @@ vi.mock("electron", () => ({
   session: {},
 }));
 
-const { answerWindow, signInReturned } = await import("../src/main/bridge.ts");
+const { session } = await import("../src/main/signIn.ts");
+const { answerWindow } = await import("../src/main/bridge.ts");
 const { CHANNELS } = await import("../src/bridge.ts");
 
 const mainFrame = {};
@@ -43,7 +44,7 @@ beforeEach(() => {
   electron.opened = [];
   electron.shown = [];
   electron.saveTo = undefined;
-  const window = { isDestroyed: () => false, on: () => undefined, webContents: { mainFrame } };
+  const window = { isDestroyed: () => false, on: () => undefined, webContents: { mainFrame, on: () => undefined }, isMinimized: () => false, show: () => {}, focus: () => {} };
   answerWindow({
     window: window as never,
     host: { port: 4391 } as never,
@@ -93,40 +94,33 @@ test("Save as writes only where the save dialog said, and nothing when it was ca
   expect(existsSync(join(userData, "opened"))).toBe(false);
 });
 
-test("a sign-in ends only on its own address: its redirect, with the state its page was opened with", async () => {
+test("sign-in opens the provider's own session, accepts only its reply and dismisses on cancel", async () => {
   const redirect = "app.sidebots:/oauth2redirect";
-  const page = (state: string) => `https://mcp.notion.com/authorize?client_id=1&redirect_uri=${encodeURIComponent(redirect)}&state=${state}`;
-  let ended: unknown = "waiting";
-  const first = (ask(CHANNELS.signIn, page("first"), redirect) as Promise<string | null>).then((address) => (ended = address));
-  // An address of another sign-in, of another app's, or with the redirect only at its start, ends nothing.
-  for (const address of [
-    `${redirect}?state=second&code=1`,
-    `${redirect}?code=1`,
-    `${redirect}`,
-    `${redirect}/more?state=first&code=1`,
-    `${redirect}.evil?state=first&code=1`,
-    `com.googleusercontent.apps.1:/oauth2redirect?state=first&code=1`,
-    `${redirect}?state=first%20&code=1`,
-    "not an address",
-  ]) {
-    expect(signInReturned(address)).toBe(false);
+  const url = "https://mcp.notion.com/authorize?" + new URLSearchParams({
+    client_id: "https://sidebots.app/oauth-client.json", redirect_uri: redirect, state: "first", response_type: "code", code_challenge_method: "S256", code_challenge: "challenge",
+  });
+  let reply!: (address: string | null) => void;
+  const start = vi.spyOn(session, "start").mockImplementation((_, __, done) => { reply = done; });
+  vi.spyOn(session, "cancel").mockImplementation(() => reply(null));
+  for (const bad of [url.replace("https:", "http:"), url.replace("notion.com", "notion.com.example"), url.replace("state=", "other=")]) {
+    await expect(ask(CHANNELS.signIn, bad, redirect)).rejects.toThrow(/sign-in page/);
   }
-  await Promise.resolve();
-  expect(ended).toBe("waiting");
-  expect(signInReturned(`${redirect}?code=1&state=first`)).toBe(true);
-  expect(await first).toBe(`${redirect}?code=1&state=first`);
-  // Nothing waits once it has ended.
-  expect(signInReturned(`${redirect}?code=1&state=first`)).toBe(false);
-
-  // A newer sign-in ends the one before it with nothing, and the older one's address no longer ends anything.
-  const older = ask(CHANNELS.signIn, page("older"), redirect);
-  const newer = ask(CHANNELS.signIn, page("newer"), redirect);
-  expect(await older).toBeNull();
-  expect(signInReturned(`${redirect}?state=older&code=1`)).toBe(false);
-  expect(signInReturned(`${redirect}?state=newer&error=access_denied`)).toBe(true);
-  expect(await newer).toBe(`${redirect}?state=newer&error=access_denied`);
-
-  // A sign-in page with no state, or not over https, isn't opened.
-  expect(await ask(CHANNELS.signIn, "https://mcp.notion.com/authorize?client_id=1", redirect)).toBeNull();
-  expect(await ask(CHANNELS.signIn, page("plain").replace("https:", "http:"), redirect)).toBeNull();
+  expect(start).not.toHaveBeenCalled();
+  const open = () => ask(CHANNELS.signIn, url, redirect);
+  for (const bad of ["?state=second&code=x", "?state=first&state=second&code=x", "/more?state=first&code=x", "?state=first&error=denied&code=x"]) {
+    const pending = open();
+    reply(redirect + bad);
+    await expect(pending).rejects.toThrow(/doesn't match/);
+  }
+  const success = open();
+  expect(start).toHaveBeenCalledWith(url, "app.sidebots", expect.any(Function));
+  const address = `${redirect}?state=first&code=one`;
+  reply(address);
+  expect(await success).toBe(address);
+  const cancelled = open();
+  ask(CHANNELS.cancelSignIn);
+  expect(await cancelled).toBeNull();
+  const failed = open();
+  reply("");
+  await expect(failed).rejects.toThrow(/couldn't open/);
 });

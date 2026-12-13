@@ -6,7 +6,7 @@ import { basename, join, resolve } from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
-import { COLOR, PAGE, PROVIDERS, RUN, USAGE_DAYS, WORK_LISTED, betweenAgents, readableColor, selectionOf } from "./contract.ts";
+import { COLOR, PAGE, PROVIDERS, RUN, USAGE_DAYS, WORK_LISTED, betweenAgents, nextRun, readableColor, selectionOf } from "./contract.ts";
 import type { About, Agent, AgentWithLatest, Ask, Avatar, Connection, Day, Found, Job, JobFields, Limit, Memory, Message, Plan, Provider, PushToken, Question, Schedule, Selection, Sender, Status, Switched, TurnKind, Usage, Used } from "./contract.ts";
 
 export type Person = { id: string; name: string };
@@ -19,11 +19,11 @@ export type Device = { id: string; person_id: string; name: string; kind: Device
 /** Where Apple delivers a phone's notifications, and the key, in base64, that only that phone can read them with. */
 export type PushTarget = PushToken & { notificationKey: string };
 /** What Sidebots keeps of a connection a person made: the account they signed in to the app with, and the token the app gave for acting as them from then on. */
-export type Kept = { account: string; token: string };
+export type Kept = { account: string; token: string; client?: string };
 /** A file as it arrives with a message. */
 export type Upload = { name: string; bytes: Uint8Array };
 /** What a message can carry besides its text: files, the message it answers, the job that sent it, when it is an ask, where the ask stands and what it asks, the other agent when it is between two, and the change it tells of when it is a notice of one. */
-export type Extras = { files?: Upload[]; replyTo?: string; jobId?: string; interim?: boolean; ask?: Ask; question?: Question; peerId?: string; switched?: Switched };
+export type Extras = { sendId?: string; files?: Upload[]; replyTo?: string; jobId?: string; interim?: boolean; ask?: Ask; question?: Question; peerId?: string; switched?: Switched };
 /** What the person can change about an agent. */
 export type AgentChanges = Partial<Pick<Agent, "name" | "avatar_id" | "provider" | "model" | "effort" | "fast" | "muted" | "hidden" | "color">>;
 /**
@@ -37,7 +37,8 @@ export type Change =
   | { message: Message; agents: AgentWithLatest[] }
   | { agent: AgentWithLatest; deleted: false }
   | { agent: Agent; deleted: true }
-  | { person_id: string; plan: Plan };
+  | { person_id: string; plan: Plan }
+  | { person_id: string; connections: true };
 /** How this server is known to the relay: its signing key, and the id, the address phones reach it at and the token its tunnel runs with, which the relay gives it once it has registered. */
 export type Machine = { privateKey: string; id?: string; address?: string; tunnelToken?: string };
 /**
@@ -65,6 +66,8 @@ const JOB_COLUMNS = `
   last_run_error text,
   run_count   integer not null default 0,
   created_at  integer not null`;
+
+const REFRESH_CODEX_TOOLS = "insert into messages (id, agent_id, sender, body, status, created_at) select lower(hex(randomblob(16))), id, 'sidebots', 'Fresh start', 'queued', cast(unixepoch('subsec') * 1000 as integer) from agents where provider = 'codex' and coalesce(json_extract(ran_on, '$.provider'), provider) = 'codex' and session_id is not null and not exists (select 1 from messages where agent_id = agents.id and sender = 'sidebots' and status in ('queued', 'running'))";
 
 /**
  * The changes made to the tables since the first published version, in order.
@@ -104,7 +107,7 @@ const TABLE_CHANGES: (string | { table: string; change: string })[] = [
   // The brief a person's first agent starts with offers the work it finds with \`suggest\`. A brief the agent has since written in its own words stays as it is.
   `update jobs set what = replace(what, 'then the rest in a few short lines. When you have tools', 'then the rest in a few short lines. When something in it is work you could do for them, offer it with \`suggest\`. When you have tools') where what like 'Brief % on their day. Read today''s calendar, the mail that has come since your last brief and needs an answer from them, and what is due in Notion, from whichever of those you have tools for. Lead with the one or two things that most need them today, then the rest in a few short lines. When you have tools for none of them, tell % once that saying "connect my calendar" or "connect my Gmail" gives you their day to brief them on, note in your memory that you told them, and stay silent on later runs until you have one.'`,
   // A Codex session from before \`suggest\` gets a fresh start too, unless one waits for it already. A session on its way to another provider is replaced as it hands over.
-  "insert into messages (id, agent_id, sender, body, status, created_at) select lower(hex(randomblob(16))), id, 'sidebots', 'Fresh start', 'queued', cast(unixepoch('subsec') * 1000 as integer) from agents where provider = 'codex' and coalesce(json_extract(ran_on, '$.provider'), provider) = 'codex' and session_id is not null and not exists (select 1 from messages where agent_id = agents.id and sender = 'sidebots' and status in ('queued', 'running'))",
+  REFRESH_CODEX_TOOLS,
   { table: "usage", change: "alter table usage add column session_held integer" },
   // A job has a title, can be paused, keeps how its last run went, and stays once it has run its one time, with no next run. Each job is named for what it is for: the brief a person's first agent starts with as "Morning brief", any other by the first sentence of what it does, or "Job" when it has none.
   `create table jobs_next (${JOB_COLUMNS});
@@ -114,7 +117,14 @@ insert into jobs_next (id, agent_id, title, what, schedule, next_at, created_at)
 drop table jobs;
 alter table jobs_next rename to jobs;`,
   // A Codex session from before jobs had titles, could be paused and run now gets a fresh start too, for the tools that do it, unless one waits for it already.
-  "insert into messages (id, agent_id, sender, body, status, created_at) select lower(hex(randomblob(16))), id, 'sidebots', 'Fresh start', 'queued', cast(unixepoch('subsec') * 1000 as integer) from agents where provider = 'codex' and coalesce(json_extract(ran_on, '$.provider'), provider) = 'codex' and session_id is not null and not exists (select 1 from messages where agent_id = agents.id and sender = 'sidebots' and status in ('queued', 'running'))",
+  REFRESH_CODEX_TOOLS,
+  `alter table jobs add column gmail_query text;
+alter table jobs add column gmail_check text;
+alter table jobs add column gmail_error text;
+update jobs set next_at = null where last_run_status = 'running' and next_at <= last_run_at;`,
+  "alter table messages add column send_id text",
+  "alter table jobs add column scheduled_runs integer not null default 0",
+  REFRESH_CODEX_TOOLS,
 ];
 
 const SCHEMA = `
@@ -161,9 +171,10 @@ create table if not exists messages (
   question    text,
   peer_id     text references agents(id),
   switched    text,
+  send_id     text,
   created_at  integer not null
 );
-create table if not exists jobs (${JOB_COLUMNS});
+create table if not exists jobs (${JOB_COLUMNS}, gmail_query text, gmail_check text, gmail_error text, scheduled_runs integer not null default 0);
 create table if not exists devices (
   id          text primary key,
   person_id   text not null references people(id),
@@ -223,6 +234,7 @@ create table if not exists settings (
 const INDEXES = `
 -- An agent's own messages in the order they came: the latest, a page of its chat, what was said before a turn.
 create index if not exists messages_agent on messages (agent_id);
+create unique index if not exists messages_send on messages (agent_id, send_id) where send_id is not null;
 -- An agent's messages by when they came: the ones since the person last read its chat.
 create index if not exists messages_agent_created on messages (agent_id, created_at);
 -- What other agents sent an agent, which is in its chat too. Most messages name no other agent, and it leaves them out.
@@ -294,8 +306,8 @@ const UNTOLD = `agent_id = ?1 and (job_id is not null and seen_at is null) and $
 // The place a new message takes: above every message there is, and above every one there has been. Left to itself SQLite gives a new row the place after the last one there is, which a deleted agent's message had when its messages were the last.
 const NEXT_ORDER = "(select max((select coalesce(max(rowid), 0) from messages), coalesce((select cast(value as integer) from settings where name = 'order'), 0)) + 1)";
 /** A message as SQLite holds it, with its attachments, its question and its change as JSON text and yes and no as 1 and 0. */
-type Row = Omit<Message, "attachments" | "interim" | "question" | "switched"> & { attachments: string; interim: number; question: string | null; switched: string | null };
-const toMessage = (row: Row): Message => ({
+type Row = Omit<Message, "attachments" | "interim" | "question" | "switched"> & { send_id: string | null; attachments: string; interim: number; question: string | null; switched: string | null };
+const toMessage = ({ send_id: _sendId, ...row }: Row): Message => ({
   ...row,
   attachments: JSON.parse(row.attachments) as string[],
   interim: row.interim === 1,
@@ -311,8 +323,14 @@ const toAgent = (row: AgentRow): Agent => ({
   hidden: row.hidden === 1,
   ran_on: row.ran_on === null ? null : (JSON.parse(row.ran_on) as Selection),
 });
-type JobRow = Omit<Job, "schedule" | "enabled"> & { schedule: string; enabled: number };
-const toJob = (row: JobRow): Job => ({ ...row, schedule: JSON.parse(row.schedule) as Schedule, enabled: row.enabled === 1 });
+export type MailCheck = { account: string; at: number; ids: string[] };
+type JobRow = Omit<Job, "schedule" | "enabled"> & { schedule: string; enabled: number; gmail_check: string | null; gmail_error: string | null };
+const toJob = ({ gmail_check, gmail_error, ...row }: JobRow): Job => ({
+  ...row,
+  schedule: JSON.parse(row.schedule) as Schedule,
+  enabled: row.enabled === 1,
+  ...(gmail_error ? { last_run_status: "failed", last_run_error: gmail_error } : {}),
+});
 
 /** A memory file as an agent writes one: a name and a description between `---` lines, then the memory itself. */
 function toMemory(file: string, text: string): Memory {
@@ -548,10 +566,12 @@ export function openStore(home: string) {
     setConnection(personId: string, connection: Connection, kept: Kept | null): void {
       const all = connections();
       const theirs = { ...all[personId] };
+      const previous = theirs[connection]?.account;
       if (kept === null) delete theirs[connection];
       else theirs[connection] = kept;
       all[personId] = theirs;
       swapIn(connectionsPath, all);
+      if (kept?.account !== previous) changed({ person_id: personId, connections: true });
     },
 
     /** What Sidebots keeps of a connection the person made. Nothing for one they haven't. */
@@ -680,13 +700,14 @@ export function openStore(home: string) {
 
     addJob(agentId: string, fields: JobFields, nextAt: number | null): Job {
       const id = randomUUID().slice(0, 8);
-      db.prepare("insert into jobs (id, agent_id, title, what, schedule, enabled, next_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)").run(
+      db.prepare("insert into jobs (id, agent_id, title, what, schedule, enabled, gmail_query, next_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
         id,
         agentId,
         fields.title,
         fields.what,
         JSON.stringify(fields.schedule),
         fields.enabled ? 1 : 0,
+        fields.gmail_query ?? null,
         nextAt,
         Date.now(),
       );
@@ -699,8 +720,8 @@ export function openStore(home: string) {
     /** Changes what is set of one of the agent's jobs and when it next runs. Undefined when the agent has no such job. */
     updateJob(agentId: string, jobId: string, fields: JobFields, nextAt: number | null): Job | undefined {
       const changed = db
-        .prepare("update jobs set title = ?, what = ?, schedule = ?, enabled = ?, next_at = ? where id = ? and agent_id = ?")
-        .run(fields.title, fields.what, JSON.stringify(fields.schedule), fields.enabled ? 1 : 0, nextAt, jobId, agentId).changes;
+        .prepare("update jobs set title = ?1, what = ?2, scheduled_runs = iif(schedule = ?3, scheduled_runs, 0), schedule = ?3, enabled = ?4, next_at = ?5, gmail_check = iif(gmail_query is ?6, gmail_check, null), gmail_error = iif(gmail_query is ?6, gmail_error, null), gmail_query = ?6 where id = ?7 and agent_id = ?8")
+        .run(fields.title, fields.what, JSON.stringify(fields.schedule), fields.enabled ? 1 : 0, nextAt, fields.gmail_query ?? null, jobId, agentId).changes;
       return changed ? jobOf(agentId, jobId) : undefined;
     },
 
@@ -712,9 +733,22 @@ export function openStore(home: string) {
       return db.prepare("delete from jobs where id = ? and agent_id = ?").run(jobId, agentId).changes > 0;
     },
 
-    /** Marks a job's run as started at `at`. */
-    jobStarted(jobId: string, at: number): void {
-      db.prepare("update jobs set last_run_at = ?, last_run_status = 'running', last_run_error = null where id = ?").run(at, jobId);
+    mailCheck(jobId: string): MailCheck | undefined {
+      const row = db.prepare("select gmail_check from jobs where id = ?").get(jobId);
+      return row?.gmail_check ? (JSON.parse(String(row.gmail_check)) as MailCheck) : undefined;
+    },
+
+    skipJob(jobId: string, nextAt: number | null, error: string | null): void {
+      db.prepare("update jobs set next_at = ?, gmail_error = ? where id = ?").run(nextAt, error, jobId);
+    },
+
+    jobStarted(jobId: string, at: number, manual = false, mail?: MailCheck): void {
+      db.prepare("update jobs set last_run_at = ?1, last_run_status = 'running', last_run_error = null, next_at = iif(?2, next_at, null), scheduled_runs = scheduled_runs + iif(?2, 0, 1), gmail_error = null, gmail_check = coalesce(?3, gmail_check) where id = ?4").run(
+        at,
+        manual ? 1 : 0,
+        mail ? JSON.stringify(mail) : null,
+        jobId,
+      );
     },
 
     /** Marks a job's run as ended, failed with `error` or not, with when the job next runs. */
@@ -867,13 +901,17 @@ export function openStore(home: string) {
       db.prepare("update agents set session_id = ? where id = ?").run(sessionId, agentId);
     },
 
+    sentMessage(agentId: string, sendId: string): Message | undefined {
+      return one(`select ${MESSAGE} from messages where agent_id = ? and send_id = ?`, agentId, sendId);
+    },
+
     /**
      * Saves a message, with any files sent with it written into the agent's
      * `attachments/` folder. A reply, an ask or a failure notice brings a hidden
      * agent back to the chat list, unless the agent is muted. An update while
      * the agent works doesn't, and neither does what it says to another agent.
      */
-    addMessage(agentId: string, sender: Sender, body: string, status: Status, { files = [], replyTo, jobId, interim = false, ask, question, peerId, switched }: Extras = {}): Message {
+    addMessage(agentId: string, sender: Sender, body: string, status: Status, { sendId, files = [], replyTo, jobId, interim = false, ask, question, peerId, switched }: Extras = {}): Message {
       const attachments = files.map((file) => {
         // A name keeps its letters, digits, dots and dashes. Anything else becomes a dash, as does a %20 the phone wrote for a space.
         const name = `${randomUUID().slice(0, 8)}-${basename(file.name).replace(/(?:%[0-9a-f]{2}|[^\w.-])+/gi, "-")}`;
@@ -897,7 +935,7 @@ export function openStore(home: string) {
         switched: switched ?? null,
         created_at: Date.now(),
       };
-      const { lastInsertRowid } = db.prepare(`insert into messages (rowid, id, agent_id, sender, body, attachments, status, reply_to, job_id, interim, ask, question, peer_id, switched, created_at) values (${NEXT_ORDER}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      const { lastInsertRowid } = db.prepare(`insert into messages (rowid, id, agent_id, sender, body, attachments, status, reply_to, job_id, interim, ask, question, peer_id, switched, created_at, send_id) values (${NEXT_ORDER}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         said.id,
         said.agent_id,
         said.sender,
@@ -912,6 +950,7 @@ export function openStore(home: string) {
         said.peer_id,
         switched ? JSON.stringify(switched) : null,
         said.created_at,
+        sendId ?? null,
       );
       const message: Message = { ...said, order: Number(lastInsertRowid) };
       if ((sender === "agent" && !interim && !betweenAgents(message)) || (sender === "sidebots" && status === "failed")) {
@@ -1064,19 +1103,18 @@ export function openStore(home: string) {
       return one(`select ${MESSAGE} from messages where ${FOR_AGENT} and status = 'queued' order by rowid limit 1`, agentId);
     },
 
-    /**
-     * Puts turns that a stopped server left running back in the queue, with
-     * the asks they left waiting closed, and lists the agents with queued
-     * turns. A switch notice that was handing over is done with, since the
-     * turn it came before hands over again. A suggestion waits on no turn,
-     * so one the person hasn't answered waits on.
-     */
-    requeueInterrupted(): string[] {
-      db.prepare("update messages set status = 'done' where status = 'running' and switched is not null").run();
-      db.prepare("update messages set status = 'queued' where status = 'running'").run();
+    requeueInterrupted(now = Date.now()): string[] {
+      db.prepare("update messages set status = iif(switched is null, 'queued', 'done') where status = 'running' and sender = 'sidebots'").run();
+      const interrupted = db.prepare("update messages set status = 'failed' where status = 'running' returning agent_id").all();
+      for (const agentId of new Set(interrupted.map((row) => String(row.agent_id)))) {
+        this.addMessage(agentId, "sidebots", "Sidebots stopped during this task. Check what finished before trying again.", "failed");
+      }
       db.prepare(`update messages set ask = 'unanswered' where ask = 'waiting' and not ${SUGGESTION}`).run();
-      // A job's run that a stopped server left running failed. A job whose time had come runs again, as its next run was still to be worked out.
-      db.prepare("update jobs set last_run_status = 'failed', last_run_error = 'Sidebots stopped while it ran.', run_count = run_count + 1 where last_run_status = 'running'").run();
+      for (const row of db.prepare("select * from jobs where last_run_status = 'running'").all() as JobRow[]) {
+        const job = toJob(row);
+        const next = job.next_at ?? nextRun(job.schedule, now, job.scheduled_runs);
+        this.jobEnded(job.id, "Sidebots stopped while it ran. Check what finished before running it again.", next);
+      }
       // A message one agent sent another waits in the other's queue. A suggestion the person started waits in its own agent's.
       const rows = db.prepare("select distinct iif(ask is null, coalesce(peer_id, agent_id), agent_id) as agent_id from messages where status = 'queued'").all() as { agent_id: string }[];
       return rows.map((row) => row.agent_id);

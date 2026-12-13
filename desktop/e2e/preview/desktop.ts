@@ -90,6 +90,7 @@ const desktop: Desktop = {
     await new Promise((resolve) => setTimeout(resolve, 400));
     return `${redirect}?state=${state}&code=preview`;
   },
+  cancelSignIn: () => record("cancelSignIn"),
   openExternal: async (url) => record("openExternal", url),
   openFile: async (agentId, path) => record("openFile", agentId, path),
   saveFile: async (agentId, path) => {

@@ -73,13 +73,8 @@ export type Desktop = {
   pairPhone(): Promise<PhonePairing>;
   removePhone(id: string): Promise<void>;
 
-  /**
-   * Opens a connection's sign-in page in the system browser and resolves to
-   * the address the browser came back on: `redirect`, with the `state` that
-   * `url` carries. Null when `url` carries none, the person hasn't come back
-   * within ten minutes, or another sign-in has started since.
-   */
   signIn(url: string, redirect: string): Promise<string | null>;
+  cancelSignIn(): void;
   /** Opens a web address in the system browser. */
   openExternal(url: string): Promise<void>;
 
@@ -117,6 +112,7 @@ export const CHANNELS = {
   pairPhone: "desktop:pair-phone",
   removePhone: "desktop:remove-phone",
   signIn: "desktop:sign-in",
+  cancelSignIn: "desktop:cancel-sign-in",
   openExternal: "desktop:open-external",
   openFile: "desktop:open-file",
   saveFile: "desktop:save-file",

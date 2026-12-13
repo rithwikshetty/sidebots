@@ -33,11 +33,12 @@ function pushToken({ token, environment, app }: Partial<PushToken>): PushToken |
 }
 const NOT_A_PUSH_TOKEN = "A push token comes with its push service, and the app it is for when the app says.";
 
-/** A job as the person sets it, from a request's body: its title, what it does, its schedule and whether it runs, each left out when the body has none. */
-function jobFields({ title, what, schedule, enabled }: Record<string, unknown>): Partial<JobFields> {
+/** A job as the person sets it, from a request's body: its title, instructions, schedule, Gmail search and enabled state, each left out when the body has none. */
+function jobFields({ title, what, schedule, gmail_query, enabled }: Record<string, unknown>): Partial<JobFields> {
   return {
     ...(typeof title === "string" ? { title } : {}),
     ...(typeof what === "string" ? { what: what.replaceAll("\r\n", "\n") } : {}),
+    ...(gmail_query === null || typeof gmail_query === "string" ? { gmail_query } : {}),
     ...(schedule && typeof schedule === "object" ? { schedule: schedule as Schedule } : {}),
     ...(typeof enabled === "boolean" ? { enabled } : {}),
   };
@@ -232,7 +233,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
 
   /**
    * A message arrives as a form, with `body` for the text, `files` for anything
-   * sent with it, and `replyTo` for the message it answers. Text alone can come as JSON.
+   * sent with it, `replyTo` for the message it answers and `sendId` for retries. Text alone can come as JSON.
    * A browser writes each line break in a form's text as CRLF, and the text
    * is kept with plain newlines whichever app sent it.
    */
@@ -241,12 +242,16 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     if (!agent) return c.json({ error: "No such agent." }, 404);
     const json = c.req.header("Content-Type")?.startsWith("application/json");
     const form = json ? await c.req.json<Record<string, unknown>>() : await c.req.parseBody({ all: true });
+    const { sendId } = form;
+    if (sendId !== undefined && (typeof sendId !== "string" || !/^[\w-]{1,64}$/.test(sendId))) return c.json({ error: "Invalid send ID." }, 400);
     const body = typeof form.body === "string" ? form.body.replaceAll("\r\n", "\n").trim() : "";
     const files = [form.files].flat().filter((file) => file instanceof File);
     if (!body && files.length === 0) return c.json({ error: "A message needs some text or a file." }, 400);
     const uploads = await Promise.all(files.map(async (file) => ({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) })));
+    const sent = sendId && store.sentMessage(agent.id, sendId);
+    if (sent) return c.json(sent);
     const replyTo = typeof form.replyTo === "string" ? store.message(agent.id, form.replyTo)?.id : undefined;
-    const message = store.addMessage(agent.id, "person", body, "queued", { files: uploads, replyTo });
+    const message = store.addMessage(agent.id, "person", body, "queued", { sendId, files: uploads, replyTo });
     void queue.kick(agent.id);
     return c.json(message, 201);
   });
@@ -321,10 +326,18 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     const connection = connectionNamed(c.req.param("id"));
     if (!connection) return c.json({ error: "No such connection." }, 404);
     try {
-      return c.json(connections.signIn(c.var.person.id, connection), 201);
+      return c.json(connections.signIn(c.var.person.id, connection, c.var.device), 201);
     } catch (failure) {
       return c.json({ error: said(failure) }, 501);
     }
+  });
+
+  app.delete("/connections/:id/sign-in", async (c) => {
+    const connection = connectionNamed(c.req.param("id"));
+    if (!connection) return c.json({ error: "No such connection." }, 404);
+    const { state } = await c.req.json<{ state: string }>();
+    connections.cancel(c.var.person.id, connection, c.var.device.id, state);
+    return c.json({});
   });
 
   /**
@@ -338,7 +351,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     const { url } = await c.req.json<{ url?: string }>();
     if (typeof url !== "string") return c.json({ error: "A connection is made from the address its sign-in ended on." }, 400);
     try {
-      const connected = await connections.finish(c.var.person.id, connection, url);
+      const connected = await connections.finish(c.var.person.id, connection, url, c.var.device.id);
       queue.connected(c.var.person.id, connection);
       return c.json(connected);
     } catch (failure) {
@@ -421,6 +434,10 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     return streamSSE(c, async (stream) => {
       const send = (name: string, event: StreamEvent) => void stream.writeSSE({ event: name, data: JSON.stringify(event) });
       const stop = store.onChange((change) => {
+        if ("connections" in change) {
+          if (change.person_id === person.id) send("connections", { connections: connections.list(person.id) });
+          return;
+        }
         if ("plan" in change) {
           if (change.person_id === person.id) send("plan", { plan: change.plan });
           return;

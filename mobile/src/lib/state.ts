@@ -6,6 +6,7 @@
 import { useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import { fetch as streamingFetch } from "expo/fetch";
+import { randomUUID } from "expo-crypto";
 import { File } from "expo-file-system";
 import { Image } from "expo-image";
 import Storage from "expo-sqlite/kv-store";
@@ -20,6 +21,7 @@ export type { AgentChanges } from "@client/store";
 
 const store = createStore<Picked>({
   request,
+  newSendId: randomUUID,
   events(signal) {
     const events = remote("/events");
     return (isDemo(events.uri) ? demoFetch : streamingFetch)(events.uri, { headers: { ...events.headers, Accept: "text/event-stream" }, signal });
@@ -43,6 +45,7 @@ const store = createStore<Picked>({
     const ended = await WebBrowser.openAuthSessionAsync(url, redirect);
     return ended.type === "success" ? ended.url : null;
   },
+  cancelSignIn: () => WebBrowser.dismissAuthSession(),
   // The computer doesn't know this phone, so there is nothing to listen to until it pairs again.
   onRefused: () => unpair(),
   keepSheets,
@@ -59,6 +62,7 @@ export const {
   useAbout,
   useUsage,
   useConnections,
+  useSignIn,
   useOnline,
   useBehind,
   onAgents,
@@ -66,6 +70,9 @@ export const {
   newestPage,
   loadOlder,
   backToNewest,
+  useDraft,
+  updateDraft,
+  useOutgoing,
   send,
   answerAsk,
   freshStart,

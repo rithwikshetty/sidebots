@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { Connected } from "@server/contract.ts";
 import { ApiError } from "@client/api.ts";
 import { confirmRemoveConnection, problem } from "../lib/alerts.ts";
-import { UPDATE, connect, loadConnections, useConnections } from "../lib/store.ts";
+import { UPDATE, connect, loadConnections, useConnections, useSignIn } from "../lib/store.ts";
 import { BrandLogo } from "../ui/BrandLogo.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Spinner } from "../ui/Spinner.tsx";
@@ -45,27 +45,10 @@ export function Connections() {
   );
 }
 
-/**
- * One app: its logo, its name, what connecting it allows or the account it is
- * connected as, and Connect or Remove. While its sign-in is open in the
- * browser, the row says so, and Cancel stops waiting for it. A sign-in the
- * person still finishes after that connects the app all the same.
- */
 export function ConnectionRow({ connected }: { connected: Connected }) {
-  const [waiting, setWaiting] = useState(false);
-  // Each Connect is a new wait, so one that was cancelled says nothing when it ends.
-  const wait = useRef(0);
-  const start = () => {
-    const mine = ++wait.current;
-    setWaiting(true);
-    connect(connected.connection)
-      .catch((reason) => wait.current === mine && problem("Couldn't connect", reason))
-      .finally(() => wait.current === mine && setWaiting(false));
-  };
-  const cancel = () => {
-    wait.current++;
-    setWaiting(false);
-  };
+  const active = useSignIn();
+  const waiting = active?.connection === connected.connection ? active : null;
+  const start = () => void connect(connected.connection).catch((reason) => problem("Couldn't connect", reason));
   return (
     <div className="flex items-center gap-3 px-0.5 py-3" data-testid={`connection-${connected.connection}`}>
       <BrandLogo logo={connected.logo} size={24} />
@@ -74,14 +57,14 @@ export function ConnectionRow({ connected }: { connected: Connected }) {
         {waiting ? (
           <span role="status" className="flex items-center gap-1.5 text-xs text-ink2">
             <Spinner size={12} />
-            Finish signing in in your browser…
+            {waiting.status}
           </span>
         ) : (
           <span className="text-xs text-pretty text-ink2">{connected.account ? `Connected as ${connected.account}` : connected.allows}</span>
         )}
       </div>
       {waiting ? (
-        <Button size="sm" onClick={cancel} aria-label={`Cancel signing in to ${connected.name}`}>
+        <Button size="sm" onClick={waiting.cancel} disabled={!waiting.cancel} aria-label={`Cancel signing in to ${connected.name}`}>
           Cancel
         </Button>
       ) : connected.account ? (
@@ -89,7 +72,7 @@ export function ConnectionRow({ connected }: { connected: Connected }) {
           Remove
         </Button>
       ) : (
-        <Button size="sm" onClick={start} aria-label={`Connect ${connected.name}`}>
+        <Button size="sm" onClick={start} disabled={!!active} aria-label={`Connect ${connected.name}`}>
           Connect
         </Button>
       )}

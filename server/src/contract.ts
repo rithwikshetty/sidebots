@@ -8,7 +8,7 @@
  * its own. The app sends its own in the same header, and the server refuses
  * to pair an app on another version.
  */
-export const CONTRACT_VERSION = 8;
+export const CONTRACT_VERSION = 9;
 export const CONTRACT_HEADER = "Sidebots-Contract";
 
 export type Sender = "person" | "agent" | "sidebots";
@@ -195,12 +195,46 @@ export type Connection = keyof typeof CONNECTIONS;
  * account the person signed in to it with, or null while it isn't connected.
  */
 export type Connected = { connection: Connection; name: string; allows: string; logo: Logo; account: string | null };
-/**
- * Where a phone signs in to a connection: the page it opens, and the address
- * that page goes to once the person has signed in. The phone hands the
- * address it came back with to the server, which makes the connection.
- */
 export type SignIn = { url: string; redirect: string };
+export const GOOGLE_CLIENT = "161867342001-s22m1k5cbkf1vg7s9qhsb66cqhs12ehh.apps.googleusercontent.com";
+export const SIGN_IN_MS = 10 * 60_000;
+export const SIGN_IN = {
+  google: {
+    authorize: "https://accounts.google.com/o/oauth2/v2/auth",
+    redirect: (client: string) => `${client.split(".").reverse().join(".")}:/oauth2redirect`,
+    issuer: "https://accounts.google.com",
+  },
+  notion: {
+    authorize: "https://mcp.notion.com/authorize",
+    redirect: () => "app.sidebots:/oauth2redirect",
+    issuer: "https://mcp.notion.com",
+  },
+};
+
+export function signInState({ url, redirect }: SignIn, connection?: Connection): string {
+  const page = new URL(url);
+  const notion = url.startsWith(`${SIGN_IN.notion.authorize}?`);
+  const provider = notion ? SIGN_IN.notion : SIGN_IN.google;
+  const one = (name: string) => page.searchParams.getAll(name).length === 1 ? page.searchParams.get(name) : null;
+  const client = one("client_id");
+  const state = one("state");
+  if (!url.startsWith(`${provider.authorize}?`) || (connection && (connection === "notion") !== notion) || page.hash ||
+      !client || (!notion && !/^[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(client)) ||
+      redirect !== provider.redirect(client) || one("redirect_uri") !== redirect || !state ||
+      one("response_type") !== "code" || one("code_challenge_method") !== "S256" || !one("code_challenge")) {
+    throw new Error("Sidebots couldn't verify the sign-in page. Start again.");
+  }
+  return state;
+}
+
+export function signInReply(url: string, redirect: string, state: string): URLSearchParams {
+  const back = new URL(url).searchParams;
+  if (!url.startsWith(`${redirect}?`) || url.includes("#") || back.getAll("state").length !== 1 || back.get("state") !== state ||
+      back.getAll("code").length > 1 || back.getAll("error").length > 1 || back.has("code") === back.has("error")) {
+    throw new Error("This reply doesn't match the sign-in you started. Try again.");
+  }
+  return back;
+}
 
 /**
  * `fast` has the agent answer in its provider's fast mode, on a model that
@@ -360,11 +394,19 @@ export function avatarStateOf(agent: AgentWithLatest): AvatarState {
 }
 /** A message found by a search, with the name of the agent whose chat it is in. */
 export type Found = { id: string; agent_id: string; agent: string; sender: Sender; body: string; created_at: number };
-/**
- * When a job runs, by the server's clock: every so many minutes, at a time of
- * day on some weekdays (0 is Sunday) or on all of them, or once.
- */
-export type Schedule = { type: "every"; minutes: number } | { type: "daily"; time: string; weekdays?: number[] } | { type: "once"; at: number };
+export type CustomSchedule = {
+  type: "custom";
+  unit: "day" | "week" | "month" | "year";
+  interval: number;
+  start: string;
+  time: string;
+  weekdays?: number[];
+  on?: { day: number } | { ordinal: 1 | 2 | 3 | 4 | -1; weekday: number | "weekday" | "day" };
+  weekend?: "previous" | "next" | "nearest";
+  until?: string;
+  count?: number;
+};
+export type Schedule = { type: "every"; minutes: number } | { type: "daily"; time: string; weekdays?: number[] } | { type: "once"; at: number } | CustomSchedule;
 /** Where a job's runs stand: it hasn't run, it runs now, or how its last run ended. */
 export type JobRun = "never" | "running" | "succeeded" | "failed";
 /** Where a job's runs stand, in words. */
@@ -382,6 +424,7 @@ export type Job = {
   title: string;
   what: string;
   schedule: Schedule;
+  gmail_query?: string | null;
   enabled: boolean;
   next_at: number | null;
   created_at: number;
@@ -389,9 +432,10 @@ export type Job = {
   last_run_status: JobRun;
   last_run_error: string | null;
   run_count: number;
+  scheduled_runs?: number;
 };
 /** What the person or the agent sets of a job as they make one or change it. */
-export type JobFields = Pick<Job, "title" | "what" | "schedule" | "enabled">;
+export type JobFields = Pick<Job, "title" | "what" | "schedule" | "gmail_query" | "enabled">;
 /** Something an agent has learned, from its memory folder. */
 export type Memory = { name: string; description: string; body: string };
 /** How many of the suggestions the person started an agent's page lists. */
@@ -440,6 +484,10 @@ export const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 /** The days of the week in the order a week is set out, Monday first. */
 export const WEEK = [1, 2, 3, 4, 5, 6, 0];
 
+function weekdayWords(weekdays: number[]): string {
+  return WEEK.filter((day) => weekdays.includes(day)).map((day) => WEEKDAYS[day]).join(", ");
+}
+
 /** A schedule in words, such as "Every 5 min", "Daily at 08:00", "Weekdays at 08:00" or "Mon, Wed at 08:00". */
 export function scheduleWords(schedule: Schedule): string {
   if (schedule.type === "every") return schedule.minutes === 1 ? "Every minute" : `Every ${schedule.minutes} min`;
@@ -447,45 +495,152 @@ export function scheduleWords(schedule: Schedule): string {
     const weekdays = schedule.weekdays ?? [];
     if (weekdays.length === 0 || weekdays.length === 7) return `Daily at ${schedule.time}`;
     if (weekdays.length === 5 && weekdays.every((day) => day >= 1 && day <= 5)) return `Weekdays at ${schedule.time}`;
-    return `${WEEK.filter((day) => weekdays.includes(day))
-      .map((day) => WEEKDAYS[day])
-      .join(", ")} at ${schedule.time}`;
+    return `${weekdayWords(weekdays)} at ${schedule.time}`;
+  }
+  if (schedule.type === "custom") {
+    const { interval, unit, weekdays, on, weekend, start, time, until, count } = schedule;
+    let words = interval === 1 ? `Every ${unit}` : `Every ${interval} ${unit}s`;
+    if (weekdays) words += ` on ${weekdayWords(weekdays)}`;
+    if (unit === "year") words += ` in ${new Date(start + "T12:00").toLocaleString("en", { month: "long" })}`;
+    if (on && "day" in on) {
+      const suffix = [11, 12, 13].includes(on.day) ? "th" : ["th", "st", "nd", "rd"][on.day % 10] ?? "th";
+      words += ` on the ${on.day}${suffix}`;
+    } else if (on) {
+      const ordinal = on.ordinal === -1 ? "last" : ["", "first", "second", "third", "fourth"][on.ordinal];
+      words += ` on the ${ordinal} ${typeof on.weekday === "number" ? WEEKDAYS[on.weekday] : on.weekday}`;
+    }
+    if (weekend) words += ` (${weekend} weekday if on a weekend)`;
+    words += ` at ${time} from ${start}`;
+    if (until) words += ` through ${until}`;
+    if (count) words += `, ${count} ${count === 1 ? "run" : "runs"}`;
+    return words;
   }
   const at = new Date(schedule.at);
   const two = (value: number) => String(value).padStart(2, "0");
   return `Once, ${at.getDate()} ${at.toLocaleString("en", { month: "short" })} at ${two(at.getHours())}:${two(at.getMinutes())}`;
 }
 
+function monthlyDate(month: Date, on: NonNullable<CustomSchedule["on"]>, weekend: CustomSchedule["weekend"]): Date {
+  const date = new Date(month);
+  date.setMonth(date.getMonth() + 1, 0);
+  if ("day" in on) {
+    date.setDate(Math.min(on.day, date.getDate()));
+  } else {
+    const last = on.ordinal === -1;
+    if (!last) date.setDate(1);
+    let remaining = last ? 1 : on.ordinal;
+    while (date.getMonth() === month.getMonth()) {
+      const day = date.getDay();
+      if (on.weekday === "day" || on.weekday === day || (on.weekday === "weekday" && day >= 1 && day <= 5)) remaining--;
+      if (!remaining) break;
+      date.setDate(date.getDate() + (last ? -1 : 1));
+    }
+  }
+  const day = date.getDay();
+  if (weekend && day === 6) date.setDate(date.getDate() + (weekend === "next" ? 2 : -1));
+  if (weekend && day === 0) date.setDate(date.getDate() + (weekend === "previous" ? -2 : 1));
+  return date;
+}
+
+function nextCustom(schedule: CustomSchedule, after: number): number | null {
+  const { unit, interval, on, weekend, weekdays } = schedule;
+  const start = new Date(schedule.start + "T00:00");
+  const end = schedule.until ? new Date(schedule.until + "T23:59:59.999").getTime() : Infinity;
+  if (after >= end) return null;
+  const today = new Date(Math.max(start.getTime(), after));
+  today.setHours(0, 0, 0, 0);
+  const [hours, minutes] = schedule.time.split(":").map(Number);
+  const period = new Date(start);
+  const months = unit === "year" ? 12 * interval : interval;
+  const days = unit === "week" ? 7 * interval : interval;
+  if (on) {
+    const elapsed = (today.getFullYear() - start.getFullYear()) * 12 + today.getMonth() - start.getMonth();
+    period.setMonth(start.getMonth() + Math.max(0, Math.floor(elapsed / months) - 1) * months, 1);
+  } else {
+    if (unit === "week") period.setDate(period.getDate() - WEEK.indexOf(period.getDay()));
+    const elapsed = Math.round((today.getTime() - period.getTime()) / 86_400_000);
+    period.setDate(period.getDate() + Math.floor(elapsed / days) * days);
+  }
+  const offsets = weekdays ? WEEK.filter((day) => weekdays.includes(day)).map((day) => WEEK.indexOf(day)) : [0];
+  if (!offsets.length) return null;
+  while (Number.isFinite(period.getTime())) {
+    for (const offset of offsets) {
+      const date = on ? monthlyDate(period, on, weekend) : new Date(period);
+      if (offset) date.setDate(date.getDate() + offset);
+      const at = date.setHours(hours, minutes, 0, 0);
+      if (at > end) return null;
+      if (at >= start.getTime() && at > after) return at;
+    }
+    if (on) period.setMonth(period.getMonth() + months);
+    else period.setDate(period.getDate() + days);
+  }
+  return null;
+}
+
 /** When a job next runs after `after`. A job that runs once has no run after its time. */
-export function nextRun(schedule: Schedule, after: number): number | null {
+export function nextRun(schedule: Schedule, after: number, runs = 0): number | null {
   if (schedule.type === "every") return after + schedule.minutes * 60_000;
   if (schedule.type === "once") return schedule.at > after ? schedule.at : null;
+  if (schedule.type === "custom" && schedule.count !== undefined && runs >= schedule.count) return null;
+  if (scheduleProblem(schedule, after)) return null;
+  if (schedule.type === "custom") return nextCustom(schedule, after);
   const [hours, minutes] = schedule.time.split(":").map(Number);
   const next = new Date(after);
   next.setHours(hours, minutes, 0, 0);
   // Today if the time is still to come and today is one of its days, or the first of its days after.
-  while (next.getTime() <= after || (schedule.weekdays && !schedule.weekdays.includes(next.getDay()))) next.setDate(next.getDate() + 1);
-  return next.getTime();
+  for (let day = 0; day <= 7; day++) {
+    if (next.getTime() > after && (!schedule.weekdays || schedule.weekdays.includes(next.getDay()))) return next.getTime();
+    next.setDate(next.getDate() + 1);
+  }
+  return null;
+}
+
+function calendarDate(value: string): boolean {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 /**
  * What is wrong with a schedule as a job is saved with it, in words for
- * whoever set it, or null when nothing is. A job runs every whole number of
- * minutes, 1 or more, at a time of day as HH:MM on some of the days of the
- * week or on all of them, or once at a time still to come. Its times are the
- * computer's.
+ * whoever set it, or null when nothing is.
  */
 export function scheduleProblem(schedule: Schedule, now: number): string | null {
   if (schedule?.type === "every") return Number.isInteger(schedule.minutes) && schedule.minutes >= 1 ? null : "Run it every whole number of minutes, 1 or more.";
-  if (schedule?.type === "daily") {
+  if (schedule?.type === "daily" || schedule?.type === "custom") {
     if (typeof schedule.time !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(schedule.time)) return "Give the time of day as HH:MM on a 24-hour clock.";
     const { weekdays } = schedule;
-    if (weekdays === undefined) return null;
-    if (!Array.isArray(weekdays) || weekdays.some((day) => !Number.isInteger(day) || day < 0 || day > 6)) return "Days are numbers from 0, for Sunday, to 6.";
-    return weekdays.length ? null : "Pick at least one day.";
+    if (weekdays !== undefined) {
+      if (!Array.isArray(weekdays) || weekdays.some((day) => !WEEK.includes(day))) return "Days are numbers from 0, for Sunday, to 6.";
+      if (!weekdays.length) return "Pick at least one day.";
+    }
+    if (schedule.type === "daily") return null;
+    const { unit, interval, start, until, count, on, weekend } = schedule;
+    if (!["day", "week", "month", "year"].includes(unit)) return "Pick days, weeks, months or years.";
+    if (!Number.isSafeInteger(interval) || interval < 1) return "Give a whole number of days, weeks, months or years, 1 or more.";
+    if (!calendarDate(start)) return "Give a start date as YYYY-MM-DD.";
+    if (until !== undefined && (!calendarDate(until) || until < start)) return "Give an end date on or after the start date as YYYY-MM-DD.";
+    if (until !== undefined && count !== undefined) return "Choose an end date or a number of runs.";
+    if (count !== undefined && (!Number.isSafeInteger(count) || count < 1)) return "Pick a whole number of runs, 1 or more.";
+    if (unit === "week" && !weekdays) return "Pick at least one day of the week.";
+    if (unit !== "week" && weekdays) return "Pick days of the week only for a weekly schedule.";
+    if (unit === "month" || unit === "year") {
+      if (!on || typeof on !== "object") return "Pick a day of the month.";
+      if ("day" in on) {
+        if ("ordinal" in on || "weekday" in on || !Number.isInteger(on.day) || on.day < 1 || on.day > 31) return "Pick one day from 1 to 31.";
+      } else {
+        if (![1, 2, 3, 4, -1].includes(on.ordinal)) return "Pick the first, second, third, fourth or last.";
+        if (on.weekday !== "day" && on.weekday !== "weekday" && !WEEK.includes(on.weekday)) return "Pick a day, a weekday or a day of the week.";
+      }
+    } else if (on !== undefined) return "Pick a day of the month only for a monthly or yearly schedule.";
+    if (weekend !== undefined) {
+      if (!["previous", "next", "nearest"].includes(weekend)) return "Pick the previous, next or nearest weekday.";
+      if (!on || !("day" in on || on.weekday === "day")) return "Move weekend dates only for a calendar day of the month.";
+    }
+    return null;
   }
   if (schedule?.type === "once") return Number.isFinite(schedule.at) && schedule.at > now ? null : "That time has passed. Pick a time still to come.";
-  return "A schedule runs every so many minutes, daily at a time, or once.";
+  return "Choose how often the job runs or give it a single time.";
 }
 
 /**
@@ -517,7 +672,7 @@ export function oneLine(message: Pick<Message, "body" | "question">): string {
  * provider says where the plan's limits stand or that the login is an API
  * key.
  */
-export type StreamEvent = { message: Message | null; agent: AgentWithLatest } | { deleted: string } | { plan: Plan };
+export type StreamEvent = { message: Message | null; agent: AgentWithLatest } | { deleted: string } | { plan: Plan } | { connections: Connected[] };
 /** How often the computer pings the event stream, in milliseconds, so a device can tell an open stream from one that dropped without a word. */
 export const KEEPALIVE_MS = 25_000;
 /** How many of a chat's messages the computer answers with at a time, which is as many as a device keeps of a chat that isn't on screen. */

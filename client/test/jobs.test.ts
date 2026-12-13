@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Job } from "../../server/src/contract.ts";
-import { agenda, jobChanges, jobDraft, nextWords, toggleDay } from "../jobs.ts";
+import { agenda, draftSchedule, jobChanges, jobDraft, nextWords, schedulePreview, toggleDay } from "../jobs.ts";
 
 const NOW = new Date(2026, 10, 16, 9, 30).getTime(); // A Monday.
 const brief: Job = {
@@ -34,6 +34,28 @@ test("a job's row says it is paused, has nothing to come, or when it next runs",
   assert.equal(nextWords({ ...brief, enabled: false }, NOW), "Paused");
   assert.equal(nextWords({ ...brief, next_at: null }, NOW), "Not scheduled");
   assert.match(nextWords(brief, NOW), /^Next Tomorrow /);
+  assert.match(nextWords({ ...brief, gmail_query: "label:receipts" }, NOW), /^Next check Tomorrow /);
+});
+
+test("recurring jobs save a trimmed Gmail search and omit it when unchanged", () => {
+  const query = 'from:billing@example.com subject:"monthly invoice"';
+  const draft = { ...jobDraft(null, NOW), gmailQuery: `  ${query}  ` };
+  assert.equal(jobChanges(draft, null).gmail_query, query);
+  assert.equal(jobChanges({ ...draft, kind: "every" }, null).gmail_query, query);
+  const job = { ...brief, gmail_query: query };
+  const edit = jobDraft(job, NOW);
+  assert.equal(edit.gmailQuery, query);
+  assert.deepEqual(jobChanges({ ...edit, enabled: false }, job), { title: job.title, what: job.what, enabled: false });
+  assert.deepEqual(jobChanges({ ...edit, gmailQuery: "label:receipts" }, job), { title: job.title, what: job.what, enabled: true, gmail_query: "label:receipts" });
+});
+
+test("clearing the search or switching to Once removes a saved condition", () => {
+  const job = { ...brief, gmail_query: "label:receipts" };
+  const draft = jobDraft(job, NOW);
+  assert.equal(jobChanges({ ...draft, gmailQuery: "   " }, job).gmail_query, null);
+  const once = { ...draft, kind: "once" as const };
+  assert.deepEqual(jobChanges(once, job), { title: job.title, what: job.what, enabled: true, schedule: { type: "once", at: draft.at }, gmail_query: null });
+  assert.equal("gmail_query" in jobChanges(once, null), false);
 });
 
 test("a job's form saves its schedule only when it changed, so its next run stays, and keeps its days in their order by number", () => {
@@ -86,4 +108,65 @@ test("agenda groups roll over at local midnight and keep the same date in differ
   assert.equal(groups[0].title, "Tomorrow");
   assert.equal(groups.length, 3);
   assert.equal(agenda(jobs, end + 60_000)[0].title, "Today");
+});
+
+test("Custom starts monthly at nine and previews the nearest weekday to the 24th through April", () => {
+  const now = new Date(2027, 1, 1, 0, 30).getTime();
+  const draft = jobDraft(null, now);
+  draft.kind = "custom";
+  draft.gmailQuery = "label:invoices";
+  draft.custom = { ...draft.custom, day: "24", weekend: "nearest", ends: "until", until: "2027-04-30" };
+  const schedule = { type: "custom", unit: "month", start: "2027-02-01", time: "09:00", interval: 1, on: { day: 24 }, weekend: "nearest", until: "2027-04-30" } as const;
+  assert.deepEqual(jobChanges(draft, null).schedule, schedule);
+  assert.deepEqual(schedulePreview(draft, null, now), {
+    title: "Upcoming checks", problem: null, dates: ["Wed 2027-02-24 · 09:00", "Wed 2027-03-24 · 09:00", "Fri 2027-04-23 · 09:00"],
+  });
+  const saved = { ...brief, schedule };
+  assert.deepEqual(draftSchedule(jobDraft(saved, now)), schedule);
+  draft.custom.until = "2027-04-23";
+  assert.deepEqual(schedulePreview(draft, null, new Date(2027, 3, 1).getTime()).dates, ["Fri 2027-04-23 · 09:00"]);
+});
+
+test("a custom repeat sends only the fields for its unit, day and ending", () => {
+  const draft = jobDraft(null, NOW);
+  draft.kind = "custom";
+  draft.custom = { ...draft.custom, unit: "year", interval: "2", ordinal: -1, weekday: "day", weekend: "previous", ends: "count", count: "5" };
+  const common = { type: "custom", start: "2026-11-16", interval: 2, time: "09:00" };
+  assert.deepEqual(draftSchedule(draft), { ...common, unit: "year", on: { ordinal: -1, weekday: "day" }, weekend: "previous", count: 5 });
+  draft.custom.weekday = 1;
+  draft.custom.ends = "never";
+  assert.deepEqual(draftSchedule(draft), { ...common, unit: "year", on: { ordinal: -1, weekday: 1 } });
+  draft.custom.unit = "week";
+  draft.custom.weekdays = toggleDay(draft.custom, 0);
+  assert.deepEqual(draftSchedule(draft), { ...common, unit: "week", weekdays: [0, 1] });
+  draft.custom.unit = "day";
+  assert.deepEqual(draftSchedule(draft), { ...common, unit: "day" });
+  assert.deepEqual(draftSchedule({ ...draft, kind: "daily" }), { type: "daily", time: "09:00" });
+});
+
+test("only a changed repeat resets the scheduled run count in a preview", () => {
+  const job: Job = {
+    ...brief, run_count: 10, scheduled_runs: 3,
+    schedule: { type: "custom", unit: "week", interval: 1, start: "2026-11-01", weekdays: [5, 1], count: 4, time: "08:30" },
+  };
+  const draft = jobDraft(job, NOW);
+  draft.title = "Updated";
+  draft.custom.weekdays = [1, 5];
+  assert.equal(jobChanges(draft, job).schedule, undefined);
+  assert.deepEqual(schedulePreview(draft, job, NOW).dates, ["Fri 2026-11-20 · 08:30"]);
+  const finished = { ...job, scheduled_runs: 4 };
+  assert.deepEqual(schedulePreview(draft, finished, NOW), { title: "Upcoming runs", dates: [], problem: null });
+  assert.ok(schedulePreview(draft, { ...finished, enabled: false }, NOW).problem);
+  draft.custom.interval = "2";
+  assert.equal(schedulePreview(draft, job, NOW).dates.length, 3);
+});
+
+test("incomplete or impossible custom dates have a problem and no preview", () => {
+  const draft = jobDraft(null, NOW);
+  draft.kind = "custom";
+  for (const patch of [{ start: "" }, { time: "" }, { day: "32" }, { interval: "" }, { ends: "count", count: "" }, { ends: "until", until: "2026-11-16" }] as const) {
+    const preview = schedulePreview({ ...draft, custom: { ...draft.custom, ...patch } }, null, NOW);
+    assert.ok(preview.problem);
+    assert.deepEqual(preview.dates, []);
+  }
 });
