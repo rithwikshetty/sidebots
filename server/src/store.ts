@@ -342,6 +342,12 @@ const toAgent = (row: AgentRow): Agent => ({
   ran_on: row.ran_on === null ? null : (JSON.parse(row.ran_on) as Selection),
 });
 export const jobRunId = (job: Job) => `${job.id}/${job.run_count}`;
+
+export function nextScheduledRun(job: Job, now: number): number | null {
+  if (!job.meeting_minutes || job.schedule.type !== "every") return nextRun(job.schedule, now, job.scheduled_runs);
+  const due = job.next_at ?? job.last_run_at ?? now;
+  return Math.max(now, due + job.schedule.minutes * 60_000);
+}
 /** What a job's last check for its condition found: the account it looked as, when, and the ids of the mail that matched or of the meetings about to start. */
 export type ConditionCheck = { account: string; at: number; ids: string[] };
 type JobRow = Omit<Job, "schedule" | "enabled"> & { schedule: string; enabled: number; last_check: string | null; check_error: string | null };
@@ -442,6 +448,7 @@ export function openStore(home: string) {
   };
   const many = (sql: string, ...values: (string | number)[]): Message[] => (db.prepare(sql).all(...values) as Row[]).map(toMessage);
 
+  const paired = db.prepare("select 1 from devices where id = ? and person_id = ?");
   const pendingTurn = db.prepare(`select 1 from messages where ${FOR_AGENT} and ${UNFINISHED} limit 1`);
   // What waits to be read: the agent's replies, its asks that still wait, and Sidebots' failure notices. An ask the person answered, which they may have done in another agent's chat, is read.
   const unread = db.prepare(
@@ -1083,9 +1090,9 @@ export function openStore(home: string) {
       return many(`select ${MESSAGE} from messages where agent_id = ? and ${SUGGESTION} and ask = 'waiting' order by rowid`, agentId);
     },
 
-    /** Closes the suggestions an agent has waiting, unanswered, as its next ones take their place. */
+    /** New suggestions replace unanswered offers except interrupted work. */
     closeSuggestions(agentId: string): void {
-      for (const waiting of this.waitingSuggestions(agentId)) this.answerAsk(waiting.id, "unanswered");
+      for (const waiting of this.waitingSuggestions(agentId)) if (!waiting.question?.recovery) this.answerAsk(waiting.id, "unanswered");
     },
 
     /** The suggestion the person started that has waited longest for its run. */
@@ -1200,7 +1207,7 @@ export function openStore(home: string) {
       for (const row of db.prepare("select * from jobs where last_run_status = 'running'").all() as JobRow[]) {
         const job = toJob(row);
         db.prepare("update messages set status = 'failed' where status = 'queued' and request_id = ?").run(jobRunId(job));
-        const next = job.next_at ?? nextRun(job.schedule, now, job.scheduled_runs);
+        const next = job.next_at ?? nextScheduledRun(job, now);
         this.jobEnded(job.id, "Sidebots stopped while it ran. Check what finished before running it again.", next);
       }
       // A message one agent sent another waits in the other's queue. A suggestion the person started waits in its own agent's.
@@ -1249,6 +1256,10 @@ export function openStore(home: string) {
     /** Every paired device, the first to pair first. */
     devices(): Device[] {
       return db.prepare("select id, person_id, name, kind, paired_at from devices order by rowid").all() as Device[];
+    },
+
+    isPaired(device: Device): boolean {
+      return paired.get(device.id, device.person_id) !== undefined;
     },
 
     /** Unpairs a device, which is refused from its next request. Returns the device, or nothing when no device has the id. */

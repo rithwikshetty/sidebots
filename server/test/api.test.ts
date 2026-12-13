@@ -3351,6 +3351,7 @@ test("scheduled meeting checks start a run once for each meeting about to start,
   const said: string[] = [];
   const { store, call, queue, web, say } = setup(async (turn) => {
     if (turn.prompt.text.startsWith("job ")) return reply(turn.scheduleJob(JSON.parse(turn.prompt.text.slice(4))));
+    time += 3 * 60_000;
     runs.push(turn.prompt.text);
     return reply("SILENT");
   }, () => time);
@@ -3387,7 +3388,9 @@ test("scheduled meeting checks start a run once for each meeting about to start,
     await queue.kick(agent.id);
   };
 
+  const start = current().next_at!;
   await tick();
+  assert.equal(current().next_at, start + 10 * 60_000);
   assert.equal(runs.length, 1);
   assert.match(runs[0], /Meetings that start within 15 minutes, which no run has had yet\. Read each with calendar_event: id m1 on calendar alex@example\.com\./);
   events = [...events, meeting("m2", time + 30 * 60_000)];
@@ -3619,6 +3622,8 @@ test("a person can continue interrupted background work from its latest update w
   const offers = store.waitingSuggestions(agent.id);
   assert.equal(offers.length, 1);
   assert.equal(offers[0].question?.detail, question.detail);
+  store.closeSuggestions(agent.id);
+  assert.deepEqual(store.waitingSuggestions(agent.id), offers);
   assert.equal(queue.answer(agent.id, offers[0].id, true), true);
   assert.equal(queue.answer(agent.id, offers[0].id, true), false);
   await queue.kick(agent.id);
@@ -3628,4 +3633,16 @@ test("a person can continue interrupted background work from its latest update w
   const update = store.messages(agent.id).at(-2)!;
   assert.deepEqual([update.body, update.interim, update.job_id], ["Checked the last receipt", true, offers[0].id]);
   assert.equal(store.message(agent.id, offers[0].id)?.status, "done");
+});
+
+
+test("removing a phone from the Mac cuts off an already open memory stream", { timeout: 2000 }, async () => {
+  const { store, app, phoneOf } = setup(async () => reply("ok"));
+  const headers = phoneOf(ME);
+  const reader = (await app.request("/events", { headers })).body!.pipeThrough(new TextDecoderStream()).getReader();
+  assert.match((await reader.read()).value!, /event: ping/);
+  const device = store.deviceByKey(headers.Authorization.slice(7))!;
+  store.removeDevice(device.id);
+  store.setSharedMemory(device.person_id, "Private");
+  assert.equal((await reader.read()).done, true);
 });

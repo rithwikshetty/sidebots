@@ -9,7 +9,7 @@ import { z } from "zod";
 import { CONNECTIONS, JOB_RUN, MESSAGE_BYTES, PROVIDERS, fenced, isSuggestion, nextRun, runsFast, sameSelection, scheduleProblem, scheduleWords, selectionOf, selectionWords } from "./contract.ts";
 import type { Agent, Ask, Connection, CustomSchedule, Effort, Found, Job, JobFields, Limit, Message, Model, Provider, Question, Schedule, Selection, Switched, TurnKind } from "./contract.ts";
 import { CONNECTION_TOOLS, type Connections, type Servers } from "./connections.ts";
-import { jobRunId, type Person, type Store, type Upload } from "./store.ts";
+import { jobRunId, nextScheduledRun, type Person, type Store, type Upload } from "./store.ts";
 
 /**
  * A job as an agent saves one: its title, what to do on each run, one of four
@@ -249,6 +249,7 @@ export function toolsFor(turn: Turn): Tool[] {
     define({ name: "list_agents", description: "List the person's other agents by name. You can ask any of them something with ask_agent.", input: {}, run: () => turn.listAgents() }),
     define({
       name: "ask_agent",
+      checked: "reads",
       description:
         "Ask another of the person's agents something, or hand it a piece of work. Each agent has its own chat, memory and skills, so ask the one that knows the thing or does it. It reads your message in its own session, which hasn't seen this chat, so say everything it needs. Hand it the files the work needs in `files`, which it gets in its own folder, and the files it makes come back with its answer. Its answer comes to you later as a message, in a turn of its own. Don't wait for it: end your reply now, and say in a line that you've asked. Until the answer comes, what you say to the person arrives quietly as an update, and your reply once you have the answer is what tells them you are done. The person can read what you ask and what it answers, and open the files.",
       input: {
@@ -871,7 +872,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           const result = await checking.catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
           if (stop.signal.aborted || !isDeepStrictEqual(store.job(agent.id, job.id), job)) continue;
           if (result instanceof Error || !result.fresh.length) {
-            store.skipJob(job.id, nextRun(job.schedule, now(), job.scheduled_runs), result instanceof Error ? `Couldn't check ${job.gmail_query ? "Gmail" : "Google Calendar"}. ${result.message}` : null);
+            store.skipJob(job.id, nextScheduledRun(job, now()), result instanceof Error ? `Couldn't check ${job.gmail_query ? "Gmail" : "Google Calendar"}. ${result.message}` : null);
             continue;
           }
           checked = result;
@@ -901,9 +902,9 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             if (work) store.setStatus(work.id, "failed");
           }
         }
-        // The next run counts from the end of this one, and a job that ran its one time has none. A run beside the schedule leaves the next run as it was, as does a change to the job made while it ran, which worked out its next run itself.
+        // Manual runs and edits keep their own next date. Meeting checks keep their cadence.
         const current = job && store.job(agent.id, job.id);
-        if (current) store.jobEnded(current.id, failed, jobNow || current.next_at !== null ? current.next_at : nextRun(current.schedule, now(), current.scheduled_runs));
+        if (job && current) store.jobEnded(current.id, failed, jobNow || current.next_at !== null ? current.next_at : nextScheduledRun({ ...current, next_at: job.next_at }, now()));
         continue;
       }
       if (!message) return;
@@ -1049,7 +1050,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         const { what, detail } = work.question!;
         const last = progress ? [progress.body.slice(0, 1500), ...progress.attachments].join("\n") : "No progress was recorded.";
         const why = `Sidebots stopped during this task. Review what finished and continue only the remaining steps. Check with the person before repeating any uncertain action.\n\nLast progress reported: ${last}`;
-        suggest(store, work.agent_id, suggestion(what, detail, why));
+        suggest(store, work.agent_id, { ...suggestion(what, detail, why), recovery: true });
       });
       for (const id of queued) void kick(id);
     },

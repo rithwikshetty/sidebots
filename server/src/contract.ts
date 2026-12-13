@@ -48,6 +48,7 @@ export type Question = {
   facts: [label: string, value: string][];
   detail: string;
   why?: string;
+  recovery?: boolean;
   connection?: Connection;
 };
 
