@@ -325,7 +325,7 @@ export function selectionWords(selection: Selection, other?: Selection): string[
  * each other. `waiting_on` is the agent it asked something and hasn't heard
  * back from, when there is one. `attention` is the oldest open decision or the
  * latest unread failure. `result` is the latest reply to the person.
- * `next_job` and `failed_job` cover enabled jobs.
+ * `next_job` and `failed_job` cover enabled jobs. A paused job may still be running.
  */
 export type AgentWithLatest = Agent & {
   latest: Message | null;
@@ -335,6 +335,7 @@ export type AgentWithLatest = Agent & {
   waiting_on: string | null;
   attention?: Message | null;
   result?: Message | null;
+  has_jobs?: boolean;
   running_job?: Job | null;
   next_job?: Job | null;
   failed_job?: Job | null;

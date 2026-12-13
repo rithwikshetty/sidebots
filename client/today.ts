@@ -136,6 +136,6 @@ export function quickStart(agents: AgentWithLatest[], connections: Connected[] |
   return [
     { id: "agent", title: "Make an agent", note: "Give it a name and an avatar, then tell it what it's for.", done: agents.length > 0 },
     { id: "apps", title: "Connect your apps", note: `Let your agents read ${inWords(apps)}.`, done: connections.some((each) => each.account !== null) },
-    { id: "job", title: "Give an agent a job", note: "Tell it what to do and when, such as every weekday at 8, sum up my inbox.", done: agents.some((agent) => agent.next_job || agent.running_job || agent.failed_job) },
+    { id: "job", title: "Give an agent a job", note: "Tell it what to do and when, such as every weekday at 8, sum up my inbox.", done: agents.some((agent) => agent.has_jobs) },
   ];
 }

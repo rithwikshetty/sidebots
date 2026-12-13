@@ -18,13 +18,17 @@
 <main>
   <article class="policy">
     <h1>Privacy policy</h1>
-    <p class="updated">8 December 2026</p>
+    <p class="updated">13 December 2026</p>
 
     <p>Sidebots has no accounts and no ads. Your agents and everything you send them live on your own computer. This page lists everything that leaves it.</p>
 
     <h2>On your computer</h2>
     <p>Sidebots keeps your agents, their chats, their memory and the files you send them in a folder on your computer. Nobody else has a copy, including us.</p>
     <p>To answer you, an agent sends your messages and whatever it works on to the company behind the program it runs on, under your own login or API key. That program is Claude Code, which sends them to Anthropic, or Codex, which sends them to OpenAI. Anthropic's <a href="https://www.anthropic.com/legal/privacy">privacy policy</a> and OpenAI's <a href="https://openai.com/policies/privacy-policy/">privacy policy</a> cover that.</p>
+
+    <h2>Voice calls</h2>
+    <p>When you start a call, your microphone streams to OpenAI even if your agent uses Claude Code. OpenAI receives your name, the agent’s name, excerpts from up to six recent messages and updates on work you request during the call. Those messages and updates can include information from connected apps. Sidebots asks OpenAI to turn off session storage.</p>
+    <p>Sidebots keeps a transcript of requests sent to your agent as chat messages on your computer. It does not save recordings. Your agent uses its usual provider for the work. If you write shared memory, each of your agents can use it with its provider. Agents that exchange files each keep a copy on your computer.</p>
 
     <h2>Apps you connect</h2>
     <p>You can connect Gmail, Google Calendar, Google Drive and Notion, so that your agents can use them as you. You sign in on the app's own page, and its maker gives your computer a token for what you allowed there: reading and sending your mail, reading and changing your calendars, reading your Drive files, or reading and changing your Notion. Your computer keeps the token in Sidebots' folder and asks Google or Notion itself. We never receive the token, your mail, your calendars, your files or your Notion.</p>
@@ -40,7 +44,7 @@
     <p>Your agents use the rest only to do what you ask of them, or what a job you set up asks. They use the list of your calendars to pick the right calendar for an event and to say which calendar an event is on. They read events to tell you what's on your calendars, and add, change or delete an event when you ask. They search and read mail you ask about, and send a mail only when you ask for it, to the people you name. They search and read Drive files you ask about, or that a job you set up asks for. A job you set up to prepare for meetings looks at your calendars every few minutes for meetings about to start.</p>
     <p>An agent reads Google data only when the work you asked for needs it. Sidebots uses it for nothing else.</p>
     <h2>Who your Google data is shared with</h2>
-    <p>Google data goes to one place besides your computer and your phone: the company behind the program your agent runs on, Anthropic for Claude Code or OpenAI for Codex, as part of the work you asked for and under your own login or API key. Sidebots doesn't share, transfer or disclose your Google data to anyone else. It never reaches a server of Sidebots', so nobody at Sidebots can read it.</p>
+    <p>Your agent sends Google data needed for your request to Anthropic for Claude Code or OpenAI for Codex. When you start a call, recent messages and results containing Google data can also go to OpenAI for voice. Sidebots doesn't share, transfer or disclose your Google data to anyone else. It never reaches a server of Sidebots', so nobody at Sidebots can read it.</p>
     <p>Sidebots' use and transfer of information received from Google APIs to any other app adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. Sidebots doesn't use your Google data to develop, improve or train AI models, doesn't use it for ads, and doesn't sell it.</p>
 
     <h2>How your Google data is protected</h2>
@@ -53,7 +57,7 @@
     <p>What Anthropic or OpenAI keep of an agent's work is covered by Anthropic's <a href="https://www.anthropic.com/legal/privacy">privacy policy</a> and OpenAI's <a href="https://openai.com/policies/privacy-policy/">privacy policy</a>.</p>
 
     <h2>On your phone</h2>
-    <p>The app keeps a copy of your chats on the phone, so they open at once and can be read offline. It keeps the keys that pair it with your computer in the phone's keychain. It uses the camera to scan your computer's code and take photos you send, your photos and files only when you pick them, and the microphone for dictation, which your phone turns into text itself.</p>
+    <p>The app keeps a copy of your chats on the phone, so they open at once and can be read offline. It keeps the keys that pair it with your computer in the phone's keychain. It uses the camera to scan your computer's code and take photos you send, your photos and files only when you pick them, and the microphone for calls and on-device dictation. The phone builds scanned PDFs locally.</p>
 
     <h2>Between your phone and your computer</h2>
     <p>Your phone reaches your computer through Cloudflare's network, at an address made for your computer. The connection is encrypted on the way. Cloudflare handles the traffic as it does for any site it serves, and Sidebots runs no code that reads or keeps it.</p>

@@ -238,6 +238,7 @@ function shown(agent: Agent): AgentWithLatest {
     unread: chat.filter((each) => each.sender === "agent" && each.created_at > agent.read_at).length,
     waiting_on: null,
     result: chat.findLast((each) => each.sender === "agent" && each.status === "done") ?? null,
+    has_jobs: abouts[agent.id].jobs.length > 0,
     next_job: scheduled.sort((a, b) => (a.next_at ?? 0) - (b.next_at ?? 0))[0] ?? null,
   };
 }
@@ -390,6 +391,11 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
     case "POST /agents/:id/read":
       agent!.read_at = Date.now();
       return answer(shown(agent!));
+    case "PUT /shared-memory": {
+      const text = (body as { text: string }).text.trim();
+      for (const about of Object.values(abouts)) about.shared_memory = text;
+      return answer({ text });
+    }
     case "GET /agents/:id/about":
       return answer(abouts[agent!.id]);
     case "PATCH /agents/:id": {

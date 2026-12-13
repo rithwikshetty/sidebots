@@ -760,6 +760,8 @@ test("Today follows changes to the next scheduled job and failures without loadi
   assert.equal(summary.next_job, null);
   assert.equal(summary.running_job?.id, later.id);
   store.jobEnded(later.id, null, null);
-  assert.equal(store.agentsFor(maya.person_id).find((agent) => agent.id === maya.id)?.running_job, null);
+  const finished = store.agentsFor(maya.person_id).find((agent) => agent.id === maya.id)!;
+  assert.equal(finished.running_job, null);
+  assert.equal(finished.has_jobs, true);
   store.close();
 });

@@ -249,6 +249,7 @@ create index if not exists messages_progress on messages (request_id) where inte
 create index if not exists messages_decision on messages (agent_id) where ask = 'waiting' and interim = 0;
 create index if not exists messages_failure on messages (agent_id, created_at) where sender = 'sidebots' and status = 'failed';
 create index if not exists messages_result on messages (agent_id) where sender = 'agent' and peer_id is null and ask is null and interim = 0 and status = 'done';
+create index if not exists jobs_agent on jobs (agent_id);
 create index if not exists jobs_running on jobs (agent_id) where last_run_status = 'running';
 create index if not exists jobs_next on jobs (agent_id, next_at) where enabled = 1 and next_at is not null;
 create index if not exists jobs_due on jobs (next_at, agent_id) where enabled = 1 and next_at is not null;
@@ -474,6 +475,7 @@ export function openStore(home: string) {
   const decision = db.prepare(`select ${MESSAGE} from messages where agent_id = ? and ask = 'waiting' and interim = 0 order by rowid limit 1`);
   const failure = db.prepare(`select ${MESSAGE} from messages indexed by messages_failure where agent_id = ? and sender = 'sidebots' and status = 'failed' and created_at > ? order by created_at desc, rowid desc limit 1`);
   const result = db.prepare(`select ${MESSAGE} from messages where agent_id = ? and sender = 'agent' and peer_id is null and ask is null and interim = 0 and status = 'done' order by rowid desc limit 1`);
+  const anyJob = db.prepare("select 1 from jobs where agent_id = ? limit 1");
   const runningJob = db.prepare("select * from jobs where agent_id = ? and last_run_status = 'running' order by last_run_at desc limit 1");
   const nextJob = db.prepare("select * from jobs where agent_id = ? and enabled = 1 and next_at is not null order by next_at limit 1");
   const failedJob = db.prepare("select * from jobs where agent_id = ? and enabled = 1 and (last_run_status = 'failed' or check_error is not null) order by last_run_at desc limit 1");
@@ -487,6 +489,7 @@ export function openStore(home: string) {
       ...agent,
       attention: attention ? toMessage(attention as Row) : null,
       result: reply ? toMessage(reply as Row) : null,
+      has_jobs: !!(next || running || failed || anyJob.get(agent.id)),
       running_job: running ? toJob(running as JobRow) : null,
       next_job: next ? toJob(next as JobRow) : null,
       failed_job: failed ? toJob(failed as JobRow) : null,

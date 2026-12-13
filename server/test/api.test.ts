@@ -529,7 +529,7 @@ test("the event stream carries the agents the person adds, changes and deletes o
   assert.deepEqual([changed.name, changed.muted, changed.hidden], ["Theodore", true, true]);
   assert.deepEqual(events, [
     { shared_memory: "Our notes" },
-    { message: null, agent: { ...added, attention: null, result: null, running_job: null, next_job: null, failed_job: null, latest: null, working: false, work: [], unread: 0, waiting_on: null } },
+    { message: null, agent: { ...added, attention: null, result: null, has_jobs: false, running_job: null, next_job: null, failed_job: null, latest: null, working: false, work: [], unread: 0, waiting_on: null } },
     { message: null, agent: changed },
     { deleted: added.id },
   ]);

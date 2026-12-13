@@ -171,7 +171,7 @@ test("getting started waits for the connections, then marks the steps the person
   const fresh = quickStart([], [gmail, notion]);
   assert.deepEqual(fresh.map((step) => [step.id, step.done]), [["agent", false], ["apps", false], ["job", false]]);
   assert.equal(fresh[1].note, "Let your agents read Gmail and Notion.");
-  const going = quickStart([agent("ruby", { next_job: job("digest") })], [{ ...gmail, account: "me@example.com" }]);
+  const going = quickStart([agent("ruby", { has_jobs: true, next_job: job("digest") })], [{ ...gmail, account: "me@example.com" }]);
   assert.deepEqual(going.map((step) => step.done), [true, true, true]);
-  assert.equal(quickStart([agent("ruby", { running_job: job("once", { next_at: null, last_run_status: "running" }) })], [gmail])[2].done, true);
+  assert.equal(quickStart([agent("ruby", { has_jobs: true })], [gmail])[2].done, true);
 });
