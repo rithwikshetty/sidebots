@@ -429,8 +429,13 @@ export function openStore(home: string) {
     writeFileSync(written, JSON.stringify(contents), { mode: 0o600 });
     renameSync(written, path);
   };
-  const listeners = new Set<(change: Change) => void>();
-  const changed = (change: Change) => listeners.forEach((listener) => listener(change));
+  type Listener = (change: Change, paired: ReadonlySet<string>) => void;
+  const listeners = new Set<Listener>();
+  const deviceIds = db.prepare("select id from devices");
+  const changed = (change: Change) => {
+    const ids = new Set(deviceIds.all().map((row) => String(row.id)));
+    listeners.forEach((listener) => listener(change, ids));
+  };
   // The logins a provider last said are API keys since the server started, each as the person and the provider.
   const keyLogins = new Set<string>();
   const limitsOf = db.prepare(
@@ -520,7 +525,7 @@ export function openStore(home: string) {
     agentHome,
 
     /** Calls `listener` with every message that is added, changes status or has its ask closed, and every agent that is added, changed or deleted. Returns a function that stops it. */
-    onChange(listener: (change: Change) => void): () => void {
+    onChange(listener: Listener): () => void {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },

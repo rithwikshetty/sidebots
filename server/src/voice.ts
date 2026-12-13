@@ -195,7 +195,8 @@ export function createVoice(store: Store, queue: Queue, open = connect) {
       if (calls.get(person.id) === call) timer = setTimeout(close, START_MS);
       if (await connected.promise && calls.get(person.id) === call) {
         pairing = setInterval(() => { if (!paired()) close(); }, 2000).unref();
-        unsubscribe = store.onChange((change) => {
+        unsubscribe = store.onChange((change, devices) => {
+          if (!devices.has(device.id)) return close();
           if ("deleted" in change && change.deleted && change.agent.id === agent.id) return close();
           if (!("message" in change)) return;
           const m = change.message;
@@ -203,7 +204,6 @@ export function createVoice(store: Store, queue: Queue, open = connect) {
           const owner = store.requestOf(m.id);
           const id = owner && requests.get(owner);
           if (!id) return;
-          if (!paired()) return close();
           if (m.ask === "waiting") send("session.commentary.append", "A decision is waiting in chat. Ask the caller to review it on screen.", id);
           else if (!m.ask && (m.status === "done" || m.status === "failed")) {
             const text = m.status === "failed" ? "The request failed. See the chat for details." : m.body.slice(0, 900);

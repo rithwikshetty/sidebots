@@ -466,10 +466,10 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     return streamSSE(c, async (stream) => {
       const done = Promise.withResolvers<void>();
       const send = (name: string, event?: StreamEvent) => {
-        if (!store.isPaired(c.var.device)) return done.resolve();
         void stream.writeSSE({ event: name, data: event ? JSON.stringify(event) : "" });
       };
-      const stop = store.onChange((change) => {
+      const stop = store.onChange((change, paired) => {
+        if (!paired.has(c.var.device.id)) return done.resolve();
         if ("shared_memory" in change) {
           if (change.person_id === person.id) send("memory", { shared_memory: change.shared_memory });
           return;
@@ -498,7 +498,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
         }
       });
       stream.onAbort(done.resolve);
-      const ping = setInterval(() => send("ping"), KEEPALIVE_MS);
+      const ping = setInterval(() => store.isPaired(c.var.device) ? send("ping") : done.resolve(), KEEPALIVE_MS);
       send("ping");
       await done.promise;
       clearInterval(ping);
