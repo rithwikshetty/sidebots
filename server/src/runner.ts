@@ -16,7 +16,7 @@ import { jobRunId, type Person, type Store, type Upload } from "./store.ts";
  * ways to say when, and whether it runs. With `id` it changes that job, and
  * what it leaves out stays as it was.
  */
-export type JobRequest = { id?: string; title?: string; what?: string; every_minutes?: number; daily_at?: string; weekdays?: number[]; once_at?: string; custom?: Omit<CustomSchedule, "type">; gmail_query?: string; enabled?: boolean };
+export type JobRequest = { id?: string; title?: string; what?: string; every_minutes?: number; daily_at?: string; weekdays?: number[]; once_at?: string; custom?: Omit<CustomSchedule, "type">; gmail_query?: string; meeting_minutes?: number; enabled?: boolean };
 
 /** Work an agent offers to do: what the card names it, why it is worth doing now, and what the agent will do once the person starts it. */
 export type Offer = { title: string; why: string; what: string };
@@ -196,6 +196,7 @@ export function toolsFor(turn: Turn): Tool[] {
         title: z.string().optional().describe("A few words the person knows the job by, such as Morning brief"),
         what: z.string().optional().describe("What to do on each run, written to yourself"),
         gmail_query: z.string().optional().describe("For a recurring job that watches Gmail, run only on new matches for this Gmail search, such as from:anna subject:invoice. The first check includes existing matches. Give an empty string to clear it."),
+        meeting_minutes: z.number().optional().describe("For a recurring job that prepares for meetings, run only when a meeting on the person's ticked Google calendars starts within this many minutes, such as 30, and once for each meeting. The run is told which meetings to read with calendar_event. Check at least this often. Give 0 to clear it. A job has this or gmail_query, not both."),
         every_minutes: z.number().optional().describe("Run every this many minutes"),
         daily_at: z.string().optional().describe("Run at this time of day, as HH:MM on a 24-hour clock"),
         weekdays: z.array(z.number()).optional().describe("With daily_at, the days it runs on, where 0 is Sunday. Leave out for every day."),
@@ -215,7 +216,7 @@ export function toolsFor(turn: Turn): Tool[] {
           ]).optional().describe("Required only for months and years."),
           weekend: z.enum(["previous", "next", "nearest"]).optional().describe("Shift a weekend date to the previous, next or nearest weekday. Use only with on.day or on.weekday set to day."),
           until: z.string().optional().describe("Last eligible date as YYYY-MM-DD, inclusive. Choose until or count, or omit both."),
-          count: z.int().positive().optional().describe("Stop after this many scheduled runs. Manual runs and skipped Gmail checks do not count."),
+          count: z.int().positive().optional().describe("Stop after this many scheduled runs. Manual runs and skipped Gmail or meeting checks do not count."),
         }).optional(),
         enabled: z.boolean().optional().describe("False pauses the job, and true runs it again. A new job runs unless this is false."),
       },
@@ -230,7 +231,7 @@ export function toolsFor(turn: Turn): Tool[] {
     }),
     define({
       name: "run_job_now",
-      description: "Run one of your jobs now, in a session of its own as on its schedule, which it keeps. Skip any Gmail condition.",
+      description: "Run one of your jobs now, in a session of its own as on its schedule, which it keeps. Skip any Gmail or meeting condition.",
       input: { id: z.string().describe("The job's id, as list_jobs gives it") },
       run: ({ id }) => turn.runJobNow(id),
     }),
@@ -315,6 +316,8 @@ const SUGGESTIONS = 3;
 // How long what a provider said of a plan's limits stands before it is asked again, and how long it is given to answer.
 const LIMITS_FRESH_MS = 60_000;
 const LIMITS_WAIT_MS = 5_000;
+// The furthest ahead of a meeting a job can prepare for it: a day.
+const MEETING_MINUTES = 24 * 60;
 /** What a job's run replies when it has nothing to tell the person. */
 const SILENT = "SILENT";
 const cut = (text: string, length: number) => text.slice(0, length).replace(/[\ud800-\udbff]$/, "");
@@ -433,14 +436,16 @@ function jobWords(job: Job): string {
     ? job.last_run_error ?? JOB_RUN.never.toLowerCase()
     : `last run at ${clock(job.last_run_at)}, ${JOB_RUN[job.last_run_status].toLowerCase()}${job.last_run_error ? `: ${job.last_run_error}` : ""}`;
   const runs = job.schedule.type === "custom" && job.schedule.count ? `, ${job.schedule.count - (job.scheduled_runs ?? 0)} left` : "";
-  return `${scheduleWords(job.schedule)}${runs}${job.gmail_query ? `, on new Gmail matches for "${job.gmail_query}"` : ""}, ${next}, ${last}`;
+  const condition = job.gmail_query ? `, on new Gmail matches for "${job.gmail_query}"` : job.meeting_minutes ? `, for each meeting ${job.meeting_minutes} minutes before it starts` : "";
+  return `${scheduleWords(job.schedule)}${runs}${condition}, ${next}, ${last}`;
 }
 
-/** What the agent is asked on a run of one of its jobs: one its schedule started, or one run now, beside its schedule. */
-function jobPrompt(job: Job, person: Person, now: boolean, mail?: string[]): string {
+/** What the agent is asked on a run of one of its jobs: one its schedule started, or one run now, beside its schedule. `fresh` is what the check of its condition found that is new: mail's ids, or meetings' events. */
+function jobPrompt(job: Job, person: Person, now: boolean, fresh?: string[]): string {
+  const condition = fresh && (job.gmail_query ? `New Gmail matches for "${job.gmail_query}". Read these message IDs with gmail_read: ${fresh.join(", ")}.` : `Meetings that start within ${job.meeting_minutes} minutes, which no run has had yet. Read each with calendar_event: ${fresh.join("; ")}.`);
   return `This is a run of one of your jobs, "${job.title}" (${scheduleWords(job.schedule)}), started ${now ? "now, beside its schedule" : `by Sidebots' clock for ${clock(job.next_at!)}`}. ${person.name} hasn't sent anything. What you saved for it:
 
-${job.what}${mail ? `\n\nNew Gmail matches for "${job.gmail_query}". Read these message IDs with gmail_read: ${mail.join(", ")}.` : ""}
+${job.what}${condition ? `\n\n${condition}` : ""}
 
 Do it now. This run is a session of its own. It remembers no earlier run and nothing from the chat, so keep what the next run needs in your memory, such as what you have already told ${person.name}.
 
@@ -565,11 +570,17 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
     if (jobId !== undefined && !before) return "No such job.";
     let schedule = changes.schedule ?? before?.schedule;
     const gmail_query = (changes.gmail_query === undefined ? before?.gmail_query : changes.gmail_query)?.trim() || null;
-    const fields = { gmail_query, title: (changes.title ?? before?.title ?? "").trim(), what: (changes.what ?? before?.what ?? "").trim(), enabled: changes.enabled ?? before?.enabled ?? true };
+    const meeting_minutes = (changes.meeting_minutes === undefined ? before?.meeting_minutes : changes.meeting_minutes) ?? null;
+    const fields = { gmail_query, meeting_minutes, title: (changes.title ?? before?.title ?? "").trim(), what: (changes.what ?? before?.what ?? "").trim(), enabled: changes.enabled ?? before?.enabled ?? true };
     if (!fields.title) return "Give the job a name.";
     if (!fields.what) return "Say what the agent does on each run.";
     if (!schedule) return "Give the job a schedule.";
+    if (gmail_query && meeting_minutes !== null) return "A job waits for new mail or for meetings, not both. Clear one of them.";
+    if (meeting_minutes !== null && !(Number.isInteger(meeting_minutes) && meeting_minutes >= 1 && meeting_minutes <= MEETING_MINUTES)) return `Give the minutes before a meeting as a whole number from 1 to ${MEETING_MINUTES}.`;
     if (gmail_query && schedule.type === "once") return "Use a Gmail search with a repeating job.";
+    if (meeting_minutes !== null && schedule.type === "once") return "Prepare for meetings with a repeating job.";
+    // A check further apart than the minutes ahead would let a meeting start between two checks unseen.
+    if (meeting_minutes !== null && schedule.type === "every" && schedule.minutes > meeting_minutes) return `Check at least every ${meeting_minutes} minutes, or some meetings start before a check sees them.`;
     const time = now();
     if (schedule.type === "custom" && Array.isArray(schedule.weekdays) && schedule.weekdays.every(Number.isInteger)) {
       schedule = { ...schedule, weekdays: [...new Set(schedule.weekdays)].sort((a, b) => a - b) };
@@ -761,7 +772,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           searchHistory: (search) => found(store.searchMessages(person.id, search)),
           scheduleJob: (request) => {
             const schedule = toSchedule(request);
-            const saved = typeof schedule === "string" ? schedule : saveJob(agent.id, { title: request.title, what: request.what, schedule, gmail_query: request.gmail_query, enabled: request.enabled }, request.id);
+            const saved = typeof schedule === "string" ? schedule : saveJob(agent.id, { title: request.title, what: request.what, schedule, gmail_query: request.gmail_query, meeting_minutes: request.meeting_minutes === 0 ? null : request.meeting_minutes, enabled: request.enabled }, request.id);
             if (typeof saved === "string") return `${saved} It is now ${clock(now())}.`;
             return `Saved job ${saved.id}, "${saved.title}": ${jobWords(saved)}. It is now ${clock(now())}.`;
           },
@@ -859,24 +870,27 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
 
       if (work || job) {
         if (work) store.setStatus(work.id, "running");
-        let mail: Awaited<ReturnType<Connections["matchingMail"]>> | undefined;
-        if (job?.gmail_query && !jobNow) {
-          const result = await connections
-            .matchingMail(person.id, job.gmail_query, store.mailCheck(job.id), stop.signal)
-            .catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
+        // A scheduled run of a job with a condition starts only when its check finds something new.
+        let checked: Awaited<ReturnType<Connections["matchingMail"]>> | undefined;
+        const checking = !job || jobNow ? undefined
+          : job.gmail_query ? connections.matchingMail(person.id, job.gmail_query, store.lastCheck(job.id), stop.signal)
+          : job.meeting_minutes ? connections.approachingMeetings(person.id, job.meeting_minutes, store.lastCheck(job.id), stop.signal)
+          : undefined;
+        if (job && checking) {
+          const result = await checking.catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
           if (stop.signal.aborted || !isDeepStrictEqual(store.job(agent.id, job.id), job)) continue;
           if (result instanceof Error || !result.fresh.length) {
-            store.skipJob(job.id, nextRun(job.schedule, now(), job.scheduled_runs), result instanceof Error ? `Couldn't check Gmail. ${result.message}` : null);
+            store.skipJob(job.id, nextRun(job.schedule, now(), job.scheduled_runs), result instanceof Error ? `Couldn't check ${job.gmail_query ? "Gmail" : "Google Calendar"}. ${result.message}` : null);
             continue;
           }
-          mail = result;
+          checked = result;
         }
-        if (job) store.jobStarted(job.id, now(), !!jobNow, mail?.check);
+        if (job) store.jobStarted(job.id, now(), !!jobNow, checked?.check);
         // Why the job's run failed, when it did.
         let failed: string | null = null;
         try {
           const replies: string[] = [];
-          await turn(work ? workPrompt(work, person) : jobPrompt(job!, person, jobNow !== undefined, mail?.fresh), { kind: "job", shares: true, sendUpdate: work || jobNow ? sendUpdate : undefined, seen: () => undefined, replied: (reply) => replies.push(reply) });
+          await turn(work ? workPrompt(work, person) : jobPrompt(job!, person, jobNow !== undefined, checked?.fresh), { kind: "job", shares: true, sendUpdate: work || jobNow ? sendUpdate : undefined, seen: () => undefined, replied: (reply) => replies.push(reply) });
           const reply = replies.at(-1) ?? "";
           // A run stopped as its reply landed sends nothing, and work the person stopped is over already.
           if (!stop.signal.aborted) {

@@ -8,7 +8,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { CONNECTIONS, SIGN_IN, SIGN_IN_MS, signInReply, type Connected, type Connection, type SignIn } from "./contract.ts";
-import type { Store, MailCheck, Device } from "./store.ts";
+import type { Store, ConditionCheck, Device } from "./store.ts";
 
 /** What a maker's token address answers when it grants: a token that works for `expires_in` seconds, the one that outlasts it, what they let their holder do, and who signed in: to Google, in `id_token`, and to Notion, the workspace they chose. */
 type Granted = { access_token: string; expires_in: number; refresh_token?: string; scope?: string; id_token?: string; workspace_name?: string };
@@ -74,8 +74,27 @@ type Maker = keyof typeof MAKERS;
 /** Something a tool can't do, in words the agent reads. */
 class Told extends Error {}
 
-/** Asks an app something as the person, and answers what the app said. */
-type Call = <Said>(url: string, request?: { method?: string; body?: unknown }) => Promise<Said>;
+/** Asks an app something as the person, and answers what the app said. With `text`, it answers what the app sent as `Read`, its words and not its JSON. */
+type Call = <Said>(url: string, request?: { method?: string; body?: unknown; text?: true }) => Promise<Said>;
+/** What a file says, as far as Sidebots reads it, and whether the file goes on past that. */
+type Read = { words: string; cut: boolean };
+// The most of a file Sidebots downloads, which is the most Google exports of one of its own.
+const READ_BYTES = 10 * 1024 * 1024;
+/** The words an answer carries, up to READ_BYTES of them, reading no further. */
+async function wordsIn(response: Response): Promise<Read> {
+  const chunks: Uint8Array[] = [];
+  let had = 0;
+  const reader = response.body?.getReader();
+  while (reader && had <= READ_BYTES) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    had += value.length;
+  }
+  await reader?.cancel().catch(() => undefined);
+  // A cut can split a character, which then reads as one that can't be shown.
+  return { words: new TextDecoder().decode(Buffer.concat(chunks).subarray(0, READ_BYTES)).replace(/\uFFFD$/, ""), cut: had > READ_BYTES };
+}
 
 /**
  * A tool an app gives the agents: its name, what the agent is told it does,
@@ -220,6 +239,40 @@ const eventLines = (event: Event, calendar: Calendar, notes = NOTES_CHARS) => {
     .join("\n");
 };
 
+/**
+ * The events between two instants, as ISO times, on the one calendar named or
+ * on every calendar the person has ticked, earliest first and each once, up to
+ * EVENTS_MOST of them: with whether there are more, the calendars that
+ * couldn't be looked at and why, and the names of those left unticked.
+ */
+async function eventsBetween(call: Call, since: string, until: string, text?: string, calendar?: string) {
+  const asked = new URLSearchParams({ timeMin: since, timeMax: until, timeZone: zone(), singleEvents: "true", orderBy: "startTime", maxResults: String(EVENTS_MOST), ...(text && { q: text }) });
+  const named = calendar?.trim() ? await calendarNamed(call, calendar) : undefined;
+  const calendars = named ? [named] : await calendarsOf(call);
+  const looked = named ? calendars : calendars.filter((each) => each.selected);
+  // A calendar that can't be looked at, as one whose owner took it back, is left out and said, and the rest are still looked at.
+  const answers = await Promise.allSettled(looked.map((on) => call<{ items?: Event[]; nextPageToken?: string }>(`${eventsOf(on)}?${asked}`)));
+  const failed = answers.flatMap((answer, at) => (answer.status === "rejected" ? [{ on: looked[at], why: answer.reason as unknown }] : []));
+  // When none can be looked at, the look itself is what failed.
+  if (failed.length && failed.length === looked.length) throw failed[0].why;
+  const found = answers.flatMap((answer, at) => (answer.status === "fulfilled" ? [{ on: looked[at], ...answer.value }] : []));
+  const told = new Set<string>();
+  const events = found
+    .sort((one, other) => Number(other.on.primary ?? false) - Number(one.on.primary ?? false))
+    .flatMap(({ on, items = [] }) => items.map((event) => ({ event, on })))
+    // Google reads a whole day by the clock of the calendar it is on, so one from the day before the look or the day after it by this machine's clock can come too.
+    .filter(({ event }) => !event.start?.date || (starts(event) < Date.parse(until) && Date.parse(`${event.end?.date}T00:00`) > Date.parse(since)))
+    // An event the person is a guest of is on their own calendar as well as its host's, so one that two calendars have is told once, as theirs.
+    .filter(({ event }) => {
+      const one = `${event.iCalUID ?? event.id} ${starts(event)}`;
+      return !told.has(one) && told.add(one);
+    })
+    .sort((one, other) => starts(one.event) - starts(other.event));
+  // Google can answer part of what a calendar has, and even none of it, with more to come.
+  const more = events.length > EVENTS_MOST || found.some((look) => look.nextPageToken);
+  return { events: events.slice(0, EVENTS_MOST), more, failed, unticked: calendars.filter((each) => !looked.includes(each)).map(nameOf) };
+}
+
 const EVENT_PARTS = {
   place: z.string().optional().describe("Where it is"),
   notes: z.string().optional().describe("What the event says about itself"),
@@ -227,6 +280,41 @@ const EVENT_PARTS = {
 };
 const WHEN = "as YYYY-MM-DDTHH:MM by this machine's clock, or as YYYY-MM-DD for an event that takes whole days";
 const ON = { calendar: z.string().optional().describe("The calendar the event is on: its id or its name, as calendar_events and calendar_list give them. Leave it out for the person's own calendar.") };
+
+const DRIVE = "https://www.googleapis.com/drive/v3";
+// The most of a file's words one read gives an agent.
+const FILE_CHARS = 40_000;
+type DriveFile = { id: string; name?: string; mimeType?: string; modifiedTime?: string; webViewLink?: string; owners?: { displayName?: string; emailAddress?: string }[]; shortcutDetails?: { targetId?: string } };
+const FILE_FIELDS = "id,name,mimeType,modifiedTime,webViewLink,owners(displayName,emailAddress),shortcutDetails(targetId)";
+// Every drive the person can reach: their own, and the shared drives they are in.
+const EVERY_DRIVE = { supportsAllDrives: "true" };
+const GOOGLE_TYPE = "application/vnd.google-apps.";
+/** The kinds of file a search can keep to, each by the name an agent gives it, with the name an agent reads and the type Drive knows it by. */
+const KINDS = {
+  doc: ["Google Doc", `${GOOGLE_TYPE}document`],
+  sheet: ["Google Sheet", `${GOOGLE_TYPE}spreadsheet`],
+  slides: ["Google Slides", `${GOOGLE_TYPE}presentation`],
+  pdf: ["PDF", "application/pdf"],
+  folder: ["Folder", `${GOOGLE_TYPE}folder`],
+} as const;
+/** What Google's own kinds of file are read as: a document as Markdown, which keeps its headings, lists and tables, a sheet's first tab as CSV, and a deck's words as plain text. */
+const EXPORTS: Record<string, string> = { [KINDS.doc[1]]: "text/markdown", [KINDS.sheet[1]]: "text/csv", [KINDS.slides[1]]: "text/plain" };
+/** Whether a file of this type is words as it is stored, as a text file, a CSV or JSON is. */
+const isText = (type = "") => type.startsWith("text/") || /^application\/(json|xml|x-yaml|yaml|javascript|x-sh)$/.test(type);
+/** Text as one string a Drive search takes, between single quotes. */
+const quoted = (text: string) => `'${text.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+/** A file as an agent reads it in a list. */
+const fileLines = (file: DriveFile) =>
+  [
+    `id ${file.id}`,
+    file.name ?? "(No name)",
+    Object.values(KINDS).find(([, type]) => type === file.mimeType)?.[0] ?? file.mimeType,
+    file.modifiedTime && `Changed ${file.modifiedTime}`,
+    file.owners?.length && `Owned by ${file.owners.map((owner) => owner.emailAddress ?? owner.displayName).join(", ")}`,
+    file.webViewLink,
+  ]
+    .filter(Boolean)
+    .join("\n");
 
 /**
  * What Sidebots knows of each connection: whose app it is, what its sign-in
@@ -315,35 +403,10 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
           calendar: z.string().optional().describe("The one calendar to look at, ticked or not: its id or its name. Leave it out for every calendar the person has ticked."),
         },
         run: async ({ from, to, text, calendar }, call) => {
-          const [since, until] = [instant(from, "from"), instant(to, "to")];
-          const asked = new URLSearchParams({ timeMin: since, timeMax: until, timeZone: zone(), singleEvents: "true", orderBy: "startTime", maxResults: String(EVENTS_MOST), ...(text && { q: text }) });
-          const named = calendar?.trim() ? await calendarNamed(call, calendar) : undefined;
-          const calendars = named ? [named] : await calendarsOf(call);
-          const looked = named ? calendars : calendars.filter((each) => each.selected);
-          // A calendar that can't be looked at, as one whose owner took it back, is left out and said, and the rest are still looked at.
-          const answers = await Promise.allSettled(looked.map((on) => call<{ items?: Event[]; nextPageToken?: string }>(`${eventsOf(on)}?${asked}`)));
-          const failed = answers.flatMap((answer, at) => (answer.status === "rejected" ? [{ on: looked[at], why: answer.reason as unknown }] : []));
-          // When none can be looked at, the look itself is what failed.
-          if (failed.length && failed.length === looked.length) throw failed[0].why;
-          const found = answers.flatMap((answer, at) => (answer.status === "fulfilled" ? [{ on: looked[at], ...answer.value }] : []));
-          const told = new Set<string>();
-          const events = found
-            .sort((one, other) => Number(other.on.primary ?? false) - Number(one.on.primary ?? false))
-            .flatMap(({ on, items = [] }) => items.map((event) => ({ event, on })))
-            // Google reads a whole day by the clock of the calendar it is on, so one from the day before the look or the day after it by this machine's clock can come too.
-            .filter(({ event }) => !event.start?.date || (starts(event) < Date.parse(until) && Date.parse(`${event.end?.date}T00:00`) > Date.parse(since)))
-            // An event the person is a guest of is on their own calendar as well as its host's, so one that two calendars have is told once, as theirs.
-            .filter(({ event }) => {
-              const one = `${event.iCalUID ?? event.id} ${starts(event)}`;
-              return !told.has(one) && told.add(one);
-            })
-            .sort((one, other) => starts(one.event) - starts(other.event));
-          // Google can answer part of what a calendar has, and even none of it, with more to come.
-          const more = events.length > EVENTS_MOST || found.some((look) => look.nextPageToken) ? ["The calendars have more then than this. Look in a shorter time for the rest."] : [];
+          const { events, more, failed, unticked } = await eventsBetween(call, instant(from, "from"), instant(to, "to"), text, calendar);
           const left = failed.map(({ on, why }) => `The calendar ${nameOf(on)} is left out. ${why instanceof Error ? why.message : String(why)}`);
-          const unticked = calendars.filter((each) => !looked.includes(each)).map(nameOf);
-          const none = events.length || more.length ? [] : [`The calendars have nothing then.${unticked.length ? ` Not looked at, since the person has them unticked: ${unticked.join(", ")}.` : ""}`];
-          return [...none, ...events.slice(0, EVENTS_MOST).map(({ event, on }) => eventLines(event, on)), ...more, ...left].join("\n\n");
+          const none = events.length || more ? [] : [`The calendars have nothing then.${unticked.length ? ` Not looked at, since the person has them unticked: ${unticked.join(", ")}.` : ""}`];
+          return [...none, ...events.map(({ event, on }) => eventLines(event, on)), ...(more ? ["The calendars have more then than this. Look in a shorter time for the rest."] : []), ...left].join("\n\n");
         },
       }),
       define({
@@ -406,6 +469,70 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
         run: async ({ id, calendar }, call) => {
           await call(`${eventsOf(await calendarNamed(call, calendar))}/${encodeURIComponent(id)}?sendUpdates=all`, { method: "DELETE" });
           return "Removed.";
+        },
+      }),
+    ],
+  },
+  drive: {
+    maker: "google",
+    scopes: ["https://www.googleapis.com/auth/drive.readonly"],
+    tools: [
+      define({
+        name: "drive_search",
+        description:
+          "Search the person's Google Drive, their own files and the shared drives they are in. Answers the files that match, each with its id, its name, its kind, when it last changed, who owns it and its link, and says when more match than it answers. With no words, answers the files changed most lately. Read one with drive_read.",
+        input: {
+          text: z.string().optional().describe("Words in the file's name or in what it says"),
+          kind: z.enum(Object.keys(KINDS) as [keyof typeof KINDS, ...(keyof typeof KINDS)[]]).optional().describe("Keep to one kind of file"),
+          folder: z.string().optional().describe("A folder's id, as this search gives it, to look only at what is in that folder"),
+          most: z.number().optional().describe("How many to answer at most, up to 25. 10 when left out."),
+        },
+        run: async ({ text, kind, folder, most = 10 }, call) => {
+          const q = ["trashed = false", text?.trim() && `fullText contains ${quoted(text.trim())}`, kind && `mimeType = '${KINDS[kind][1]}'`, folder?.trim() && `${quoted(folder.trim())} in parents`].filter(Boolean).join(" and ");
+          const asked = new URLSearchParams({
+            q,
+            pageSize: String(Math.min(Math.max(Math.trunc(most), 1), 25)),
+            fields: `nextPageToken,incompleteSearch,files(${FILE_FIELDS})`,
+            corpora: "allDrives",
+            includeItemsFromAllDrives: "true",
+            ...EVERY_DRIVE,
+            // Drive sorts a search for words by how well each file matches, and takes no other order for it.
+            ...(!text?.trim() && { orderBy: "modifiedTime desc" }),
+          });
+          const { files = [], nextPageToken, incompleteSearch } = await call<{ files?: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean }>(`${DRIVE}/files?${asked}`);
+          const more = nextPageToken ? ["More files match than this. Ask for more at once, up to 25, or search for less."] : [];
+          const partial = incompleteSearch ? ["Google searched only part of the shared drives, so files there can be missing."] : [];
+          return [...files.map(fileLines), ...more, ...partial].join("\n\n") || "No files match.";
+        },
+      }),
+      define({
+        name: "drive_read",
+        description: `Read one file in the person's Google Drive: a Google Doc as Markdown, the first tab of a Google Sheet as CSV, the words of Google Slides, or a text file such as a CSV or JSON, ${FILE_CHARS.toLocaleString("en")} characters at a time. Other files, such as a PDF or an image, answer only what the file is and its link.`,
+        input: {
+          id: z.string().describe("The file's id, as drive_search gives it"),
+          from: z.number().optional().describe("Where to start reading, in characters, as the last read of the file said. 0 when left out."),
+        },
+        run: async ({ id, from = 0 }, call) => {
+          const about = (fileId: string) => call<DriveFile>(`${DRIVE}/files/${encodeURIComponent(fileId)}?${new URLSearchParams({ fields: FILE_FIELDS, ...EVERY_DRIVE })}`);
+          const named = await about(id);
+          // A shortcut is read as the file it points to.
+          const file = named.shortcutDetails?.targetId ? await about(named.shortcutDetails.targetId) : named;
+          const at = `${DRIVE}/files/${encodeURIComponent(file.id)}`;
+          const type = file.mimeType ?? "";
+          if (type === KINDS.folder[1]) return `${fileLines(file)}\n\nThis is a folder. See what is in it with drive_search and its id as \`folder\`.`;
+          const exported = EXPORTS[type];
+          if (!exported && !isText(type)) return `${fileLines(file)}\n\nSidebots can't read this kind of file as words. The person can open it at its link.`;
+          const read = await call<Read>(exported ? `${at}/export?${new URLSearchParams({ mimeType: exported })}` : `${at}?${new URLSearchParams({ alt: "media", ...EVERY_DRIVE })}`, { text: true });
+          // A picture in a document comes as the whole of it, written out in letters, which tells an agent nothing.
+          const words = read.words.replace(/<?data:image\/[\w.+-]+;base64,[\w+/=]+>?/g, "(a picture)");
+          const start = Math.min(Math.max(Math.trunc(from), 0), words.length);
+          const end = start + FILE_CHARS;
+          const after =
+            end < words.length ? `The file goes on. Read on with from ${end}.`
+            : read.cut ? "The file goes on, past the 10 MB that Sidebots reads of a file."
+            : type === KINDS.sheet[1] ? "That is the sheet's first tab. The person can open the rest at its link."
+            : undefined;
+          return [fileLines(file), start ? `From character ${start}:` : undefined, words.slice(start, end), after].filter((line) => line !== undefined).join("\n\n");
         },
       }),
     ],
@@ -498,13 +625,14 @@ export function createConnections(store: Store, clients: Partial<Record<Maker | 
   async function callFor(personId: string, connection: Connection, signal?: AbortSignal): Promise<Call> {
     const { name } = CONNECTIONS[connection];
     const held = await token(personId, connection);
-    return async <Said>(url: string, { method = "GET", body }: { method?: string; body?: unknown } = {}) => {
+    return async <Said>(url: string, { method = "GET", body, text }: { method?: string; body?: unknown; text?: true } = {}) => {
       const response = await request(url, {
         method,
         signal,
         headers: { Authorization: `Bearer ${held}`, ...(body !== undefined && { "Content-Type": "application/json" }) },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
+      if (text && response.ok) return (await wordsIn(response)) as Said;
       // An app answers some things, such as a removal, with nothing.
       const answered = (await response.json().catch((error) => {
         if (response.ok && response.status !== 204 && method === "GET") throw error;
@@ -602,7 +730,7 @@ export function createConnections(store: Store, clients: Partial<Record<Maker | 
       return Object.fromEntries(each.flat());
     },
 
-    async matchingMail(personId: string, query: string, last: MailCheck | undefined, stop: AbortSignal) {
+    async matchingMail(personId: string, query: string, last: ConditionCheck | undefined, stop: AbortSignal) {
       const account = listed(personId, "gmail").account;
       if (!account) throw new Error("Connect Gmail to check this job.");
       const before = last?.account === account ? last : undefined;
@@ -615,6 +743,29 @@ export function createConnections(store: Store, clients: Partial<Record<Maker | 
       const ids = messages.map(({ id }) => id);
       const seen = new Set(before?.ids);
       return { check: { account, at, ids }, fresh: ids.filter((id) => !seen.has(id)) };
+    },
+
+    /**
+     * The meetings on the person's ticked calendars that start within
+     * `minutes`, which the check before this one didn't find: each with its
+     * event's id and its calendar's, as calendar_event takes them. A meeting is
+     * an event at a time of day that the person hasn't declined. One that is
+     * moved to another time is a meeting anew.
+     */
+    async approachingMeetings(personId: string, minutes: number, last: ConditionCheck | undefined, stop: AbortSignal) {
+      const account = listed(personId, "calendar").account;
+      if (!account) throw new Error("Connect Google Calendar to check this job.");
+      const before = last?.account === account ? last : undefined;
+      const at = now();
+      const until = at + minutes * 60_000;
+      const call = await callFor(personId, "calendar", AbortSignal.any([stop, AbortSignal.timeout(15_000)]));
+      const { events } = await eventsBetween(call, new Date(at).toISOString(), new Date(until).toISOString());
+      if (account !== listed(personId, "calendar").account) throw new Error("The Google Calendar account changed during the check.");
+      // Google answers what hasn't ended yet, so a meeting already under way comes too.
+      const meetings = events.filter(({ event }) => event.start?.dateTime && starts(event) > at && starts(event) <= until && !event.attendees?.some((guest) => guest.self && guest.responseStatus === "declined"));
+      const ids = meetings.map(({ event }) => `${event.iCalUID ?? event.id} ${starts(event)}`);
+      const seen = new Set(before?.ids);
+      return { check: { account, at, ids }, fresh: meetings.flatMap(({ event, on }, index) => (seen.has(ids[index]) ? [] : [`id ${event.id} on calendar ${on.id}`])) };
     },
 
     /** Uses a tool of one of the person's connections as them. Answers in words the agent reads, also when the connection isn't made or its app refuses. */

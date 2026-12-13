@@ -129,6 +129,11 @@ update jobs set next_at = null where last_run_status = 'running' and next_at <= 
   "alter table jobs add column scheduled_runs integer not null default 0",
   REFRESH_CODEX_TOOLS,
   "alter table messages add column request_id text",
+  // A job can wait for a coming meeting as well as for mail, so what it found at its last check and why that check failed are of either.
+  `alter table jobs add column meeting_minutes integer;
+alter table jobs rename column gmail_check to last_check;
+alter table jobs rename column gmail_error to check_error;`,
+  // A Codex session from before Google Drive's tools and meeting prep gets a fresh start too, unless one waits for it already.
   REFRESH_CODEX_TOOLS,
 ];
 
@@ -180,7 +185,7 @@ create table if not exists messages (
   request_id  text,
   created_at  integer not null
 );
-create table if not exists jobs (${JOB_COLUMNS}, gmail_query text, gmail_check text, gmail_error text, scheduled_runs integer not null default 0);
+create table if not exists jobs (${JOB_COLUMNS}, gmail_query text, meeting_minutes integer, last_check text, check_error text, scheduled_runs integer not null default 0);
 create table if not exists devices (
   id          text primary key,
   person_id   text not null references people(id),
@@ -247,7 +252,7 @@ create index if not exists messages_result on messages (agent_id) where sender =
 create index if not exists jobs_running on jobs (agent_id) where last_run_status = 'running';
 create index if not exists jobs_next on jobs (agent_id, next_at) where enabled = 1 and next_at is not null;
 create index if not exists jobs_due on jobs (next_at, agent_id) where enabled = 1 and next_at is not null;
-create index if not exists jobs_failed on jobs (agent_id, last_run_at) where enabled = 1 and (last_run_status = 'failed' or gmail_error is not null);
+create index if not exists jobs_failed on jobs (agent_id, last_run_at) where enabled = 1 and (last_run_status = 'failed' or check_error is not null);
 create unique index if not exists messages_send on messages (agent_id, send_id) where send_id is not null;
 -- An agent's messages by when they came: the ones since the person last read its chat.
 create index if not exists messages_agent_created on messages (agent_id, created_at);
@@ -338,13 +343,14 @@ const toAgent = (row: AgentRow): Agent => ({
   ran_on: row.ran_on === null ? null : (JSON.parse(row.ran_on) as Selection),
 });
 export const jobRunId = (job: Job) => `${job.id}/${job.run_count}`;
-export type MailCheck = { account: string; at: number; ids: string[] };
-type JobRow = Omit<Job, "schedule" | "enabled"> & { schedule: string; enabled: number; gmail_check: string | null; gmail_error: string | null };
-const toJob = ({ gmail_check, gmail_error, ...row }: JobRow): Job => ({
+/** What a job's last check for its condition found: the account it looked as, when, and the ids of the mail that matched or of the meetings about to start. */
+export type ConditionCheck = { account: string; at: number; ids: string[] };
+type JobRow = Omit<Job, "schedule" | "enabled"> & { schedule: string; enabled: number; last_check: string | null; check_error: string | null };
+const toJob = ({ last_check, check_error, ...row }: JobRow): Job => ({
   ...row,
   schedule: JSON.parse(row.schedule) as Schedule,
   enabled: row.enabled === 1,
-  ...(gmail_error ? { last_run_status: "failed", last_run_error: gmail_error } : {}),
+  ...(check_error ? { last_run_status: "failed", last_run_error: check_error } : {}),
 });
 
 /** A memory file as an agent writes one: a name and a description between `---` lines, then the memory itself. */
@@ -470,7 +476,7 @@ export function openStore(home: string) {
   const result = db.prepare(`select ${MESSAGE} from messages where agent_id = ? and sender = 'agent' and peer_id is null and ask is null and interim = 0 and status = 'done' order by rowid desc limit 1`);
   const runningJob = db.prepare("select * from jobs where agent_id = ? and last_run_status = 'running' order by last_run_at desc limit 1");
   const nextJob = db.prepare("select * from jobs where agent_id = ? and enabled = 1 and next_at is not null order by next_at limit 1");
-  const failedJob = db.prepare("select * from jobs where agent_id = ? and enabled = 1 and (last_run_status = 'failed' or gmail_error is not null) order by last_run_at desc limit 1");
+  const failedJob = db.prepare("select * from jobs where agent_id = ? and enabled = 1 and (last_run_status = 'failed' or check_error is not null) order by last_run_at desc limit 1");
   const withLatest = (agent: Agent): AgentWithLatest => {
     const attention = decision.get(agent.id) ?? failure.get(agent.id, agent.read_at);
     const reply = result.get(agent.id);
@@ -754,7 +760,7 @@ export function openStore(home: string) {
 
     addJob(agentId: string, fields: JobFields, nextAt: number | null): Job {
       const id = randomUUID().slice(0, 8);
-      const row = db.prepare("insert into jobs (id, agent_id, title, what, schedule, enabled, gmail_query, next_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?) returning *").get(
+      const row = db.prepare("insert into jobs (id, agent_id, title, what, schedule, enabled, gmail_query, meeting_minutes, next_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) returning *").get(
         id,
         agentId,
         fields.title,
@@ -762,6 +768,7 @@ export function openStore(home: string) {
         JSON.stringify(fields.schedule),
         fields.enabled ? 1 : 0,
         fields.gmail_query ?? null,
+        fields.meeting_minutes ?? null,
         nextAt,
         Date.now(),
       );
@@ -771,11 +778,11 @@ export function openStore(home: string) {
     /** One of the agent's jobs. */
     job: jobOf,
 
-    /** Changes what is set of one of the agent's jobs and when it next runs. Undefined when the agent has no such job. */
+    /** Changes what is set of one of the agent's jobs and when it next runs. Undefined when the agent has no such job. A new condition starts its checks afresh, but meetings a job already prepared for stay prepared for when only its minutes change. */
     updateJob(agentId: string, jobId: string, fields: JobFields, nextAt: number | null): Job | undefined {
       const row = db
-        .prepare("update jobs set title = ?1, what = ?2, scheduled_runs = iif(schedule = ?3, scheduled_runs, 0), schedule = ?3, enabled = ?4, next_at = ?5, gmail_check = iif(gmail_query is ?6, gmail_check, null), gmail_error = iif(gmail_query is ?6, gmail_error, null), gmail_query = ?6 where id = ?7 and agent_id = ?8 returning *")
-        .get(fields.title, fields.what, JSON.stringify(fields.schedule), fields.enabled ? 1 : 0, nextAt, fields.gmail_query ?? null, jobId, agentId);
+        .prepare("update jobs set title = ?1, what = ?2, scheduled_runs = iif(schedule = ?3, scheduled_runs, 0), schedule = ?3, enabled = ?4, next_at = ?5, last_check = iif(gmail_query is ?6 and (meeting_minutes is null) = (?7 is null), last_check, null), check_error = iif(gmail_query is ?6 and meeting_minutes is ?7, check_error, null), gmail_query = ?6, meeting_minutes = ?7 where id = ?8 and agent_id = ?9 returning *")
+        .get(fields.title, fields.what, JSON.stringify(fields.schedule), fields.enabled ? 1 : 0, nextAt, fields.gmail_query ?? null, fields.meeting_minutes ?? null, jobId, agentId);
       return jobChanged(row as JobRow | undefined);
     },
 
@@ -791,21 +798,21 @@ export function openStore(home: string) {
       return true;
     },
 
-    mailCheck(jobId: string): MailCheck | undefined {
-      const row = db.prepare("select gmail_check from jobs where id = ?").get(jobId);
-      return row?.gmail_check ? (JSON.parse(String(row.gmail_check)) as MailCheck) : undefined;
+    lastCheck(jobId: string): ConditionCheck | undefined {
+      const row = db.prepare("select last_check from jobs where id = ?").get(jobId);
+      return row?.last_check ? (JSON.parse(String(row.last_check)) as ConditionCheck) : undefined;
     },
 
     skipJob(jobId: string, nextAt: number | null, error: string | null): void {
-      const row = db.prepare("update jobs set next_at = ?, gmail_error = ? where id = ? returning *").get(nextAt, error, jobId);
+      const row = db.prepare("update jobs set next_at = ?, check_error = ? where id = ? returning *").get(nextAt, error, jobId);
       jobChanged(row as JobRow | undefined);
     },
 
-    jobStarted(jobId: string, at: number, manual = false, mail?: MailCheck): void {
-      const row = db.prepare("update jobs set last_run_at = ?1, last_run_status = 'running', last_run_error = null, next_at = iif(?2, next_at, null), scheduled_runs = scheduled_runs + iif(?2, 0, 1), gmail_error = null, gmail_check = coalesce(?3, gmail_check) where id = ?4 returning *").get(
+    jobStarted(jobId: string, at: number, manual = false, check?: ConditionCheck): void {
+      const row = db.prepare("update jobs set last_run_at = ?1, last_run_status = 'running', last_run_error = null, next_at = iif(?2, next_at, null), scheduled_runs = scheduled_runs + iif(?2, 0, 1), check_error = null, last_check = coalesce(?3, last_check) where id = ?4 returning *").get(
         at,
         manual ? 1 : 0,
-        mail ? JSON.stringify(mail) : null,
+        check ? JSON.stringify(check) : null,
         jobId,
       );
       jobChanged(row as JobRow | undefined);

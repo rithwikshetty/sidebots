@@ -4,6 +4,10 @@ import { WEEK, WEEKDAYS, isSuggestion, nextRun, scheduleProblem, type About, typ
 import { nextDay, nextTime } from "./time.ts";
 
 export const GMAIL_SEARCH_NOTE = "Run only when new mail matches this search. The first check includes existing matches. Run now skips the check.";
+export const MEETING_NOTE = "Run once for each meeting on your ticked Google calendars, this many minutes before it starts. Check at least this often. Run now skips the check.";
+/** What a repeating job's scheduled runs can wait for: nothing, new mail that matches a Gmail search, or a meeting about to start. */
+export const CONDITIONS = { none: "None", gmail: "New mail", meeting: "Meetings" } as const;
+export type Condition = keyof typeof CONDITIONS;
 
 export const KINDS: Record<Schedule["type"], string> = { daily: "At a time", once: "Once", every: "Interval", custom: "Custom" };
 const UNITS = ["day", "week", "month", "year"] as const;
@@ -143,10 +147,10 @@ function customSchedule(custom: CustomDraft): CustomSchedule {
 /**
  * A job's form: its title, what the agent does on each run, which way of
  * saying when is picked, what is set for each way, and whether it runs. Each
- * way keeps what was set for it while another is picked. `minutes` is as the
- * person typed it.
+ * way keeps what was set for it while another is picked, and so does each
+ * condition. `minutes` and `meetingMinutes` are as the person typed them.
  */
-export type JobDraft = { title: string; what: string; kind: Schedule["type"]; time: string; weekdays: number[]; at: number; minutes: string; custom: CustomDraft; gmailQuery: string; enabled: boolean };
+export type JobDraft = { title: string; what: string; kind: Schedule["type"]; time: string; weekdays: number[]; at: number; minutes: string; custom: CustomDraft; condition: Condition; gmailQuery: string; meetingMinutes: string; enabled: boolean };
 
 /** A new job's form, or one's as it is now. A new one runs every day at nine, Once starts on the next hour but one, and Custom starts on today's date on the computer, in `zone`. */
 export function jobDraft(job: Job | null, now = Date.now(), zone?: string): JobDraft {
@@ -154,7 +158,7 @@ export function jobDraft(job: Job | null, now = Date.now(), zone?: string): JobD
   hour.setHours(hour.getHours() + 1, 0, 0, 0);
   const schedule = job?.schedule;
   const custom = customDraft(schedule?.type === "custom" ? schedule : undefined, computerClock(zone)?.day(now) ?? new Date(now));
-  const draft: JobDraft = { title: job?.title ?? "", what: job?.what ?? "", kind: job?.schedule.type ?? "daily", time: "09:00", weekdays: WEEK, at: hour.getTime(), minutes: "60", custom, gmailQuery: job?.gmail_query ?? "", enabled: job?.enabled ?? true };
+  const draft: JobDraft = { title: job?.title ?? "", what: job?.what ?? "", kind: job?.schedule.type ?? "daily", time: "09:00", weekdays: WEEK, at: hour.getTime(), minutes: "60", custom, condition: job?.meeting_minutes ? "meeting" : job?.gmail_query ? "gmail" : "none", gmailQuery: job?.gmail_query ?? "", meetingMinutes: String(job?.meeting_minutes ?? 15), enabled: job?.enabled ?? true };
   if (schedule?.type === "daily") return { ...draft, time: schedule.time, weekdays: schedule.weekdays ?? WEEK };
   if (schedule?.type === "once") return { ...draft, at: schedule.at };
   if (schedule?.type === "every") return { ...draft, minutes: String(schedule.minutes) };
@@ -194,9 +198,22 @@ export function jobChanges(draft: JobDraft, job: Job | null): Partial<JobFields>
   if (job && enabled !== job.enabled) changes.enabled = enabled;
   const schedule = draftSchedule(draft);
   if (scheduleChanged(schedule, job)) changes.schedule = schedule;
-  const query = draft.kind === "once" ? null : draft.gmailQuery.trim() || null;
+  const repeats = draft.kind !== "once";
+  const query = repeats && draft.condition === "gmail" ? draft.gmailQuery.trim() || null : null;
   if (query !== (job?.gmail_query ?? null)) changes.gmail_query = query;
+  const minutes = repeats && draft.condition === "meeting" ? Number(draft.meetingMinutes) : null;
+  if (minutes !== (job?.meeting_minutes ?? null)) changes.meeting_minutes = minutes;
   return changes;
+}
+
+/** Whether a form's job checks for something before each scheduled run, and runs only when the check finds it. */
+export const draftChecks = (draft: JobDraft) => draft.kind !== "once" && (draft.condition === "meeting" || (draft.condition === "gmail" && !!draft.gmailQuery.trim()));
+
+/** What a job's scheduled runs wait for, as its row says under its name, or null when they wait for nothing. */
+export function conditionWords(job: Job): string | null {
+  if (job.gmail_query) return `Gmail · ${job.gmail_query}`;
+  if (job.meeting_minutes) return `Meetings · ${job.meeting_minutes} min before`;
+  return null;
 }
 
 const PREVIEW_LIMIT = 500;
@@ -215,7 +232,7 @@ export function schedulePreview(draft: JobDraft, job: Job | null, zone?: string,
   };
   const schedule = draftSchedule(draft);
   const changed = scheduleChanged(schedule, job);
-  const checks = !!draft.gmailQuery.trim();
+  const checks = draftChecks(draft);
   const title = !draft.enabled ? "Schedule preview (paused)" : checks ? "Upcoming checks" : "Upcoming runs";
   const problem = scheduleProblem(schedule, now);
   const dates: string[] = [];
@@ -236,7 +253,7 @@ export function schedulePreview(draft: JobDraft, job: Job | null, zone?: string,
   if (count) {
     const restarts = changed && job?.schedule.type === "custom" && !!job.schedule.count && !!job.scheduled_runs;
     if (runs >= count) remaining = `All ${plural(count, "run")} done`;
-    else remaining = `${restarts ? "Saving restarts the count. " : ""}${runs ? `${count - runs} of ${count} runs` : plural(count, "run")} left${last}${checks ? ". Only checks that find mail count" : ""}`;
+    else remaining = `${restarts ? "Saving restarts the count. " : ""}${runs ? `${count - runs} of ${count} runs` : plural(count, "run")} left${last}${checks ? `. Only checks that find ${draft.condition === "meeting" ? "a meeting" : "mail"} count` : ""}`;
   } else if (last) remaining = `${plural(left, checks ? "check" : "run")} left${last}`;
   const resumed = draft.enabled && job?.enabled === false;
   return { title, problem: (changed || resumed) && !dates.length ? "This schedule has no runs left. Pick a new schedule." : null, dates, remaining };
@@ -246,7 +263,7 @@ export function schedulePreview(draft: JobDraft, job: Job | null, zone?: string,
 export function nextWords(job: Job, now = Date.now()): string {
   if (!job.enabled) return "Paused";
   if (job.next_at === null) return "Not scheduled";
-  return `${job.gmail_query ? "Next check" : "Next"} ${nextTime(job.next_at, now)}`;
+  return `${conditionWords(job) ? "Next check" : "Next"} ${nextTime(job.next_at, now)}`;
 }
 
 export function missingJobId(agentId: string, messages: Message[], about: About | undefined) {

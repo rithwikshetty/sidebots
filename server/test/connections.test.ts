@@ -3,18 +3,19 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openStore } from "../src/store.ts";
+import { openStore, type ConditionCheck } from "../src/store.ts";
 import { createConnections } from "../src/connections.ts";
 
-// What a sign-in to Gmail and one to Google Calendar ask Google to allow, as Google names it back.
-const EVERYTHING = ["openid", "userinfo.email", "gmail.readonly", "gmail.send", "calendar.events", "calendar.calendarlist.readonly"].map((scope) => (scope === "openid" ? scope : `https://www.googleapis.com/auth/${scope}`)).join(" ");
+// What a sign-in to Gmail, one to Google Calendar and one to Google Drive ask Google to allow, as Google names it back.
+const EVERYTHING = ["openid", "userinfo.email", "gmail.readonly", "gmail.send", "calendar.events", "calendar.calendarlist.readonly", "drive.readonly"].map((scope) => (scope === "openid" ? scope : `https://www.googleapis.com/auth/${scope}`)).join(" ");
 
-/** A person with Gmail and Google Calendar connected, and a Google that answers each request as `answer` does, with a refusal when that is a `Response`, and keeps what it was sent. Its sign-ins let their holder do what `allows` names. */
+/** A person with Gmail, Google Calendar and Google Drive connected, and a Google that answers each request as `answer` does, with a refusal when that is a `Response`, and keeps what it was sent. Its sign-ins let their holder do what `allows` names. */
 function setup(answer: (request: string) => unknown = () => ({}), allows = EVERYTHING) {
   const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-test-")));
   const person = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
   store.setConnection(person.id, "gmail", { account: "alex@example.com", token: "lasting" });
   store.setConnection(person.id, "calendar", { account: "alex@example.com", token: "lasting" });
+  store.setConnection(person.id, "drive", { account: "alex@example.com", token: "lasting" });
   const sent: [request: string, body: unknown][] = [];
   const connections = createConnections(store, { google: "sidebots-test.apps.googleusercontent.com" }, async (url, init) => {
     if (String(url) === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "access", expires_in: 3600, scope: allows });
@@ -24,7 +25,12 @@ function setup(answer: (request: string) => unknown = () => ({}), allows = EVERY
     const answered = answer(request);
     return answered instanceof Response ? answered : Response.json(answered);
   });
-  return { sent, use: (tool: string, input: unknown) => connections.use(person.id, tool, input), account: () => connections.account(person.id, "calendar") };
+  return {
+    sent,
+    use: (tool: string, input: unknown) => connections.use(person.id, tool, input),
+    account: () => connections.account(person.id, "calendar"),
+    meetings: (minutes: number, last?: ConditionCheck) => connections.approachingMeetings(person.id, minutes, last, new AbortController().signal),
+  };
 }
 
 test("a mail is sent as the person, with a subject outside ASCII encoded, and an answer joins the thread of the mail it answers", async () => {
@@ -312,4 +318,98 @@ test("removing an account during exchange discards the reply and a Mac login ref
   await connections.use(id, "gmail_search", { query: "invoice" });
   assert.deepEqual(swaps, [clients.googleMac, clients.googleMac, clients.googleMac]);
   store.close();
+});
+
+const DOC = "application/vnd.google-apps.document";
+
+test("a Drive search looks in every drive the person reaches for files that say the words, kept to a kind and a folder, and with no words answers those changed last", async () => {
+  const { sent, use } = setup(() => ({
+    files: [{ id: "d1", name: "Plan", mimeType: DOC, modifiedTime: "2026-12-01T10:00:00Z", webViewLink: "https://docs.google.com/document/d/d1", owners: [{ displayName: "Anna", emailAddress: "anna@example.com" }] }],
+    nextPageToken: "more",
+    incompleteSearch: true,
+  }));
+  assert.equal(
+    await use("drive_search", { text: " Anna's plan ", kind: "doc", folder: "f1", most: 50 }),
+    [
+      "id d1\nPlan\nGoogle Doc\nChanged 2026-12-01T10:00:00Z\nOwned by anna@example.com\nhttps://docs.google.com/document/d/d1",
+      "More files match than this. Ask for more at once, up to 25, or search for less.",
+      "Google searched only part of the shared drives, so files there can be missing.",
+    ].join("\n\n"),
+  );
+  const asked = (at: number) => new URL(sent[at][0].replace(/^GET /, "")).searchParams;
+  // A quote in the words can't end the search's string early.
+  assert.equal(asked(0).get("q"), "trashed = false and fullText contains 'Anna\\'s plan' and mimeType = 'application/vnd.google-apps.document' and 'f1' in parents");
+  assert.deepEqual(["pageSize", "corpora", "includeItemsFromAllDrives", "supportsAllDrives", "orderBy"].map((name) => asked(0).get(name)), ["25", "allDrives", "true", "true", null]);
+  await use("drive_search", {});
+  assert.deepEqual(["q", "orderBy", "pageSize"].map((name) => asked(1).get(name)), ["trashed = false", "modifiedTime desc", "10"]);
+});
+
+test("a Drive file is read a bounded part at a time: a document as Markdown without its pictures' data, a sheet's first tab through a shortcut, a text file as it is, and any other file only as what it is", async () => {
+  const words = `# Plan\n\n![][image1]\n\n${"a".repeat(45_000)}\n\n[image1]: <data:image/png;base64,iVBORw0KGgo=>`;
+  const files: Record<string, object> = {
+    d1: { id: "d1", name: "Plan", mimeType: DOC },
+    s1: { id: "s1", name: "Budget", mimeType: "application/vnd.google-apps.shortcut", shortcutDetails: { targetId: "sh1" } },
+    sh1: { id: "sh1", name: "Budget", mimeType: "application/vnd.google-apps.spreadsheet" },
+    p1: { id: "p1", name: "Lease.pdf", mimeType: "application/pdf", webViewLink: "https://drive.google.com/file/d/p1" },
+    t1: { id: "t1", name: "notes.txt", mimeType: "text/plain" },
+    big: { id: "big", name: "log.txt", mimeType: "text/plain" },
+  };
+  const { sent, use } = setup((request) => {
+    const url = new URL(request.replace(/^GET /, ""));
+    const id = url.pathname.split("/")[4];
+    if (url.pathname.endsWith("/export")) return new Response(url.searchParams.get("mimeType") === "text/markdown" ? words : "a,b\n1,2");
+    if (url.searchParams.get("alt") === "media") return new Response(id === "big" ? "x".repeat(10 * 1024 * 1024 + 10) : "hello");
+    return files[id];
+  });
+  const first = await use("drive_read", { id: "d1" });
+  assert.ok(first.startsWith("id d1\nPlan\nGoogle Doc\n\n# Plan\n\n![][image1]"));
+  assert.ok(first.endsWith("The file goes on. Read on with from 40000."));
+  assert.ok(first.length < 40_200);
+  assert.match(sent[1][0], /\/files\/d1\/export\?mimeType=text%2Fmarkdown$/);
+  const rest = await use("drive_read", { id: "d1", from: 40_000 });
+  assert.match(rest, /From character 40000:/);
+  assert.match(rest, /\[image1\]: \(a picture\)$/);
+  assert.doesNotMatch(rest, /base64/);
+
+  assert.equal(await use("drive_read", { id: "s1" }), "id sh1\nBudget\nGoogle Sheet\n\na,b\n1,2\n\nThat is the sheet's first tab. The person can open the rest at its link.");
+  assert.match(sent.at(-1)![0], /\/files\/sh1\/export\?mimeType=text%2Fcsv$/);
+
+  const before = sent.length;
+  assert.equal(await use("drive_read", { id: "p1" }), "id p1\nLease.pdf\nPDF\nhttps://drive.google.com/file/d/p1\n\nSidebots can't read this kind of file as words. The person can open it at its link.");
+  assert.equal(sent.length, before + 1);
+
+  assert.equal(await use("drive_read", { id: "t1" }), "id t1\nnotes.txt\ntext/plain\n\nhello");
+  assert.match(sent.at(-1)![0], /\/files\/t1\?alt=media&supportsAllDrives=true$/);
+  assert.match(await use("drive_read", { id: "big", from: 10 * 1024 * 1024 - 5 }), /x{5}\n\nThe file goes on, past the 10 MB that Sidebots reads of a file\.$/);
+});
+
+test("a meeting check finds each meeting about to start on the person's ticked calendars once, leaves out what they declined, what takes the day and what is under way, and finds a moved meeting anew", async () => {
+  const start = Date.now();
+  const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
+  const event = (id: string, minutes: number, extra: object = {}) => ({ id, iCalUID: `${id}@google.com`, start: { dateTime: at(minutes) }, end: { dateTime: at(minutes + 30) }, ...extra });
+  let moved = 25;
+  const { sent, meetings } = setup((request) => {
+    if (request.includes("/calendarList")) return { items: [{ id: "alex@example.com", primary: true, selected: true }, { id: "team", summary: "Team", selected: true }, { id: "off", selected: false }] };
+    if (request.includes("/calendars/team/")) return { items: [event("e1", 10), event("e7", moved)] };
+    return {
+      items: [
+        event("e1", 10, { attendees: [{ email: "alex@example.com", self: true, responseStatus: "accepted" }] }),
+        event("e3", 20, { attendees: [{ email: "alex@example.com", self: true, responseStatus: "declined" }] }),
+        { id: "e4", start: { date: at(0).slice(0, 10) }, end: { date: at(24 * 60).slice(0, 10) } },
+        event("e5", -5),
+      ],
+    };
+  });
+  const first = await meetings(30);
+  assert.deepEqual(first.fresh, ["id e1 on calendar alex@example.com", "id e7 on calendar team"]);
+  assert.equal(first.check.account, "alex@example.com");
+  assert.ok(!sent.some(([request]) => request.includes("/calendars/off/")));
+  const looked = new URL(sent.at(-1)![0].replace(/^GET /, "")).searchParams;
+  assert.equal(Date.parse(looked.get("timeMax")!) - Date.parse(looked.get("timeMin")!), 30 * 60_000);
+  const second = await meetings(30, first.check);
+  assert.deepEqual(second.fresh, []);
+  moved = 28;
+  assert.deepEqual((await meetings(30, second.check)).fresh, ["id e7 on calendar team"]);
+  // What another account's check found says nothing of this one's meetings.
+  assert.equal((await meetings(30, { ...first.check, account: "other@example.com" })).fresh.length, 2);
 });

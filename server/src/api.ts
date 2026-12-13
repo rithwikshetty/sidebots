@@ -34,12 +34,13 @@ function pushToken({ token, environment, app }: Partial<PushToken>): PushToken |
 }
 const NOT_A_PUSH_TOKEN = "A push token comes with its push service, and the app it is for when the app says.";
 
-/** A job as the person sets it, from a request's body: its title, instructions, schedule, Gmail search and enabled state, each left out when the body has none. */
-function jobFields({ title, what, schedule, gmail_query, enabled }: Record<string, unknown>): Partial<JobFields> {
+/** A job as the person sets it, from a request's body: its title, instructions, schedule, Gmail search, minutes before meetings and enabled state, each left out when the body has none. */
+function jobFields({ title, what, schedule, gmail_query, meeting_minutes, enabled }: Record<string, unknown>): Partial<JobFields> {
   return {
     ...(typeof title === "string" ? { title } : {}),
     ...(typeof what === "string" ? { what: what.replaceAll("\r\n", "\n") } : {}),
     ...(gmail_query === null || typeof gmail_query === "string" ? { gmail_query } : {}),
+    ...(meeting_minutes === null || typeof meeting_minutes === "number" ? { meeting_minutes } : {}),
     ...(schedule && typeof schedule === "object" ? { schedule: schedule as Schedule } : {}),
     ...(typeof enabled === "boolean" ? { enabled } : {}),
   };

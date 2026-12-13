@@ -3151,6 +3151,7 @@ test("an agent asks for a connection, the person makes it by signing in on their
     [
       [{ connection: "gmail", name: "Gmail", allows: "Your agents can search, read and send your mail.", account: null }, "#EA4335", true],
       [{ connection: "calendar", name: "Google Calendar", allows: "Your agents can read your calendars, and add, change and remove their events.", account: null }, "#4285F4", true],
+      [{ connection: "drive", name: "Google Drive", allows: "Your agents can search and read your files in Google Drive. They can't change them.", account: null }, "#4285F4", true],
       [{ connection: "notion", name: "Notion", allows: "Your agents can search and read your Notion, and add to it and change it.", account: null }, null, true],
     ],
   );
@@ -3353,6 +3354,78 @@ test("scheduled Gmail checks only start a turn for new matches, manual runs bypa
   assert.equal(queries.length, 7);
 });
 
+test("scheduled meeting checks start a run once for each meeting about to start, and a job waits for mail or for meetings, not both", async () => {
+  let time = Date.now();
+  const runs: string[] = [];
+  const said: string[] = [];
+  const { store, call, queue, web, say } = setup(async (turn) => {
+    if (turn.prompt.text.startsWith("job ")) return reply(turn.scheduleJob(JSON.parse(turn.prompt.text.slice(4))));
+    runs.push(turn.prompt.text);
+    return reply("SILENT");
+  }, () => time);
+  const person = store.personByName(ME)!;
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  store.setConnection(person.id, "calendar", { account: "alex@example.com", token: "refresh" });
+  const meeting = (id: string, start: number) => ({ id, start: { dateTime: new Date(start).toISOString() }, end: { dateTime: new Date(start + 30 * 60_000).toISOString() } });
+  let events = [meeting("m1", time + 12 * 60_000)];
+  let refuse = false;
+  web.request = async (url) => {
+    if (url.endsWith("/token")) return Response.json({ access_token: "access", expires_in: 3600, scope: "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly" });
+    if (url.includes("/calendarList")) return Response.json({ items: [{ id: "alex@example.com", primary: true, selected: true }] });
+    return refuse ? Response.json({ error: { message: "Unavailable" } }, { status: 503 }) : Response.json({ items: events });
+  };
+  const ask = async (request: object) => {
+    await say(ME, agent.id, `job ${JSON.stringify(request)}`);
+    await queue.kick(agent.id);
+    said.push(store.messages(agent.id).at(-1)!.body);
+  };
+  await ask({ title: "Prep", what: "Prepare me.", every_minutes: 20, meeting_minutes: 15 });
+  assert.match(said.at(-1)!, /^Check at least every 15 minutes/);
+  await ask({ title: "Prep", what: "Prepare me.", every_minutes: 10, meeting_minutes: 15, gmail_query: "from:anna" });
+  assert.match(said.at(-1)!, /^A job waits for new mail or for meetings, not both/);
+  await ask({ title: "Prep", what: "Prepare me.", once_at: "2099-01-01T09:00", meeting_minutes: 15 });
+  assert.match(said.at(-1)!, /^Prepare for meetings with a repeating job/);
+  await ask({ title: "Prep", what: "Prepare me.", every_minutes: 10, meeting_minutes: 15 });
+  assert.match(said.at(-1)!, /for each meeting 15 minutes before it starts/);
+  const [job] = store.jobs(agent.id);
+  assert.equal(job.meeting_minutes, 15);
+  const path = `/agents/${agent.id}/jobs/${job.id}`;
+  const current = () => store.job(agent.id, job.id)!;
+  const tick = async () => {
+    time = current().next_at!;
+    await queue.kick(agent.id);
+  };
+
+  // The first check is ten minutes on, when the meeting starts in two.
+  await tick();
+  assert.equal(runs.length, 1);
+  assert.match(runs[0], /Meetings that start within 15 minutes, which no run has had yet\. Read each with calendar_event: id m1 on calendar alex@example\.com\./);
+  // A second meeting comes thirty minutes on, so the next check, ten minutes on, doesn't reach it yet, and the one after does.
+  events = [...events, meeting("m2", time + 30 * 60_000)];
+  await tick();
+  assert.equal(runs.length, 1);
+  assert.deepEqual([current().run_count, current().scheduled_runs], [1, 1]);
+  await tick();
+  assert.equal(runs.length, 2);
+  assert.match(runs[1], /calendar_event: id m2 on calendar alex@example\.com\.$/m);
+  refuse = true;
+  await tick();
+  assert.equal(current().last_run_status, "failed");
+  assert.match(current().last_run_error!, /^Couldn't check Google Calendar\. .*Unavailable/);
+  refuse = false;
+
+  // Run now skips the check, and the person's editor switches the job to a Gmail search, which clears the minutes.
+  await call(ME, "POST", path + "/run");
+  await queue.kick(agent.id);
+  assert.equal(runs.length, 3);
+  assert.doesNotMatch(runs[2], /Meetings that start/);
+  assert.equal((await call(ME, "PATCH", path, { meeting_minutes: 0 })).status, 400);
+  assert.equal((await call(ME, "PATCH", path, { gmail_query: "from:anna" })).status, 400);
+  const switched = (await call(ME, "PATCH", path, { gmail_query: "from:anna", meeting_minutes: null })).json;
+  assert.deepEqual([switched.gmail_query, switched.meeting_minutes], ["from:anna", null]);
+  assert.equal(store.lastCheck(job.id), undefined);
+});
+
 test("a pause during a Gmail check prevents dispatch and leaves the matching mail for the next check", async () => {
   const { store, queue, connections } = setup(async () => reply("unexpected turn"));
   const person = store.personByName(ME)!;
@@ -3364,7 +3437,7 @@ test("a pause during a Gmail check prevents dispatch and leaves the matching mai
   };
   await queue.kick(agent.id);
   assert.equal(store.job(agent.id, job.id)?.run_count, 0);
-  assert.equal(store.mailCheck(job.id), undefined);
+  assert.equal(store.lastCheck(job.id), undefined);
   assert.deepEqual(store.messages(agent.id), []);
 });
 

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { AudioLines, ChevronDown, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, Clock3, Pencil, Play, Plus, Repeat2, Trash2 } from "lucide-react";
+import { AudioLines, CalendarClock, ChevronDown, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, Clock3, Pencil, Play, Plus, Repeat2, Trash2 } from "lucide-react";
 import { JOB_RUN, WEEK, WEEKDAYS, plainText, scheduleWords, type Job } from "@server/contract.ts";
-import { DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, ORDINALS, WEEKENDS, agenda, clock, jobChanges, jobDraft, localDate, nextWords, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, zoneNote, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs.ts";
+import { CONDITIONS, DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, MEETING_NOTE, ORDINALS, WEEKENDS, agenda, clock, conditionWords, draftChecks, jobChanges, jobDraft, localDate, nextWords, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, zoneNote, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs.ts";
 import { confirmDeleteJob, problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
 import { runJob, saveJob } from "../lib/store.ts";
@@ -65,6 +65,7 @@ function JobRow({ job, timed, before, after, expanded, onToggle, onEdit }: RowPr
   const schedule = scheduleWords(job.schedule);
   const cadence = job.schedule.type === "once" ? "Once" : schedule.split(" at ")[0];
   const error = failed ? job.last_run_error || JOB_RUN.failed : null;
+  const condition = conditionWords(job);
   useLayoutEffect(() => {
     if (!expanded) return;
     if (document.activeElement === document.body) summary.current?.focus({ preventScroll: true });
@@ -100,7 +101,7 @@ function JobRow({ job, timed, before, after, expanded, onToggle, onEdit }: RowPr
           <span className={cn("text-xs text-ink2", error && job.enabled && "text-danger", !expanded && "line-clamp-2")}>
             {error && job.enabled ? error : timed ? cadence : schedule}
           </span>
-          {job.gmail_query ? <span className={cn("text-xs text-ink2", !expanded && "truncate")}>Gmail · {job.gmail_query}</span> : null}
+          {condition ? <span className={cn("text-xs text-ink2", !expanded && "truncate")}>{condition}</span> : null}
         </span>
         {running ? <span className="text-xs font-medium text-tint-ink">{JOB_RUN.running}</span> : <Chevron aria-hidden className="size-4 shrink-0 text-ink2" />}
       </button>
@@ -256,7 +257,7 @@ export function JobEditor({ agentId, job, zone, onDone }: { agentId: string; job
 
   const field = "w-full border-b border-line bg-transparent pt-1.5 pb-3 outline-none placeholder:text-ink3 focus:border-tint-ink";
   const label = "text-xs font-semibold text-ink2";
-  const action = draft.gmailQuery.trim() ? "Check" : "Run";
+  const action = draftChecks(draft) ? "Check" : "Run";
   return (
     <form
       onSubmit={save}
@@ -337,18 +338,33 @@ export function JobEditor({ agentId, job, zone, onDone }: { agentId: string; job
           </div>
           {draft.kind !== "once" ? (
             <div className="flex flex-col gap-1.5">
-              <label className={label} htmlFor="job-gmail-query">Gmail search (optional)</label>
-              <input
-                id="job-gmail-query"
-                className={field}
-                value={draft.gmailQuery}
-                onChange={(event) => change({ gmailQuery: event.target.value })}
-                placeholder="e.g. from:billing@example.com"
-                spellCheck={false}
-                aria-describedby="job-gmail-note"
-                data-testid="job-gmail-field"
-              />
-              <p id="job-gmail-note" className="text-xs text-pretty text-ink2">{GMAIL_SEARCH_NOTE}</p>
+              <SectionTitle>Condition</SectionTitle>
+              <Choices label="Condition" options={CONDITIONS} value={draft.condition} onChange={(condition) => change({ condition })} />
+              {draft.condition === "gmail" ? (
+                <>
+                  <input
+                    className={field}
+                    value={draft.gmailQuery}
+                    onChange={(event) => change({ gmailQuery: event.target.value })}
+                    placeholder="e.g. from:billing@example.com"
+                    spellCheck={false}
+                    aria-label="Gmail search"
+                    aria-describedby="job-gmail-note"
+                    data-testid="job-gmail-field"
+                  />
+                  <p id="job-gmail-note" className="text-xs text-pretty text-ink2">{GMAIL_SEARCH_NOTE}</p>
+                </>
+              ) : draft.condition === "meeting" ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-2 py-2 text-base">
+                    <CalendarClock aria-hidden className="size-4 text-ink2" />
+                    <span className="mr-auto">Before each meeting by</span>
+                    <Input type="number" min={1} step={1} value={draft.meetingMinutes} onChange={(event) => change({ meetingMinutes: event.target.value })} aria-label="Minutes before each meeting" aria-describedby="job-meeting-note" className="w-20" data-testid="job-meeting-minutes-field" />
+                    <span>{draft.meetingMinutes === "1" ? "minute" : "minutes"}</span>
+                  </div>
+                  <p id="job-meeting-note" className="text-xs text-pretty text-ink2">{MEETING_NOTE}</p>
+                </>
+              ) : null}
             </div>
           ) : null}
           <label className="flex items-center justify-between gap-4 py-2">

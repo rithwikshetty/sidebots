@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View, type TextInputInstance } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
-import { ChevronDown, Clock3, Repeat2 } from "lucide-react-native";
+import { CalendarClock, ChevronDown, Clock3, Repeat2 } from "lucide-react-native";
 import { WEEK, WEEKDAYS, type Job } from "@server/contract";
-import { DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, ORDINALS, WEEKENDS, clock, jobChanges, jobDraft, localDate, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, zoneNote, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs";
+import { CONDITIONS, DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, MEETING_NOTE, ORDINALS, WEEKENDS, clock, draftChecks, jobChanges, jobDraft, localDate, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, zoneNote, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs";
 import { MessageMenuView } from "../../modules/message-menu/src";
 import { Choices } from "@/components/Choices";
 import { FadingText } from "@/components/FadingText";
@@ -103,7 +103,7 @@ function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
   const running = job?.last_run_status === "running";
   const field = [styles.field, { color: theme.ink, borderBottomColor: theme.line }];
   const title = [styles.title, { color: theme.ink2 }];
-  const action = draft.gmailQuery.trim() ? "Check" : "Run";
+  const action = draftChecks(draft) ? "Check" : "Run";
   return (
     <>
       <Stack.Title>{job ? "Edit job" : "New job"}</Stack.Title>
@@ -180,20 +180,35 @@ function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
         ) : null}
         {draft.kind !== "once" ? (
           <>
-            <SectionTitle style={title}>Gmail search (optional)</SectionTitle>
-            <TextInput
-              value={draft.gmailQuery}
-              onChangeText={(gmailQuery) => change({ gmailQuery })}
-              placeholder="from:billing@example.com"
-              placeholderTextColor={theme.ink2}
-              selectionColor={theme.tintInk}
-              autoCapitalize="none"
-              autoCorrect={false}
-              clearButtonMode="while-editing"
-              accessibilityLabel="Gmail search (optional)"
-              style={field}
-            />
-            <Text style={[styles.note, { color: theme.ink2, marginTop: 6 }]}>{GMAIL_SEARCH_NOTE}</Text>
+            <SectionTitle style={title}>Condition</SectionTitle>
+            <Choices options={CONDITIONS} value={draft.condition} onChange={(condition) => change({ condition })} />
+            {draft.condition === "gmail" ? (
+              <>
+                <TextInput
+                  value={draft.gmailQuery}
+                  onChangeText={(gmailQuery) => change({ gmailQuery })}
+                  placeholder="from:billing@example.com"
+                  placeholderTextColor={theme.ink2}
+                  selectionColor={theme.tintInk}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  clearButtonMode="while-editing"
+                  accessibilityLabel="Gmail search"
+                  style={[field, styles.condition]}
+                />
+                <Text style={[styles.note, { color: theme.ink2, marginTop: 6 }]}>{GMAIL_SEARCH_NOTE}</Text>
+              </>
+            ) : draft.condition === "meeting" ? (
+              <>
+                <View style={styles.row}>
+                  <CalendarClock size={18} color={theme.ink2} />
+                  <Text style={[styles.label, { color: theme.ink }]}>Before each meeting by</Text>
+                  <NumberField label="Minutes before each meeting" value={draft.meetingMinutes} onChange={(meetingMinutes) => change({ meetingMinutes })} />
+                  <Text style={[styles.unit, { color: theme.ink2 }]}>{draft.meetingMinutes === "1" ? "minute" : "minutes"}</Text>
+                </View>
+                <Text style={[styles.note, { color: theme.ink2 }]}>{MEETING_NOTE}</Text>
+              </>
+            ) : null}
           </>
         ) : null}
         <View style={styles.row}>
@@ -340,6 +355,7 @@ const styles = StyleSheet.create({
   field: { fontSize: 16, lineHeight: 23, paddingHorizontal: 0, paddingTop: 6, paddingBottom: 12, minHeight: 44, borderBottomWidth: StyleSheet.hairlineWidth },
   name: { fontSize: 22, lineHeight: 28, fontWeight: "600" },
   instructions: { minHeight: 88, textAlignVertical: "top" },
+  condition: { marginTop: 8 },
   row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, rowGap: 6, paddingVertical: 12, minHeight: 54 },
   label: { flexGrow: 1, flexShrink: 1, fontSize: 16, lineHeight: 21 },
   days: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", paddingVertical: 6 },
