@@ -1180,8 +1180,8 @@ export function openStore(home: string) {
     },
 
     /** The messages from the person that wait for the agent to read them, oldest first. */
-    waitingFromPerson(agentId: string): Message[] {
-      return many(`select ${MESSAGE} from messages where agent_id = ? and sender = 'person' and status = 'queued' order by rowid`, agentId);
+    waitingFromPerson(agentId: string, typedOnly = false): Message[] {
+      return many(`select ${MESSAGE} from messages where agent_id = ? and sender = 'person' and status = 'queued' ${typedOnly ? "and request_id is null" : ""} order by rowid`, agentId);
     },
 
     /** The oldest message that waits for the agent's turn: the person's, a fresh start, or another agent's to it. */

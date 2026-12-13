@@ -2641,6 +2641,7 @@ test("an agent hands another its own files with what it asks, and gets back the 
   const { home, queue, call, say, mochi, cog, chat } = await twoAgents(async (turn, cogs) => {
     prompts.push(turn.prompt.text);
     if (turn.prompt.text === "sum my receipts") {
+      assert.equal(toolsFor(turn).find((tool) => tool.name === "ask_agent")?.checked, "reads");
       writeFileSync(join(turn.cwd, "receipts.csv"), "fuel,85\n");
       writeFileSync(join(home, "elsewhere.csv"), "not Mochi's");
       assert.equal(turn.askAgent("Cog", "Sum these.", ["missing.csv"]), "There is no file at missing.csv in your home folder. Nothing was sent, so ask again with the right paths.");
@@ -3645,4 +3646,23 @@ test("removing a phone from the Mac cuts off an already open memory stream", { t
   store.removeDevice(device.id);
   store.setSharedMemory(device.person_id, "Private");
   assert.equal((await reader.read()).done, true);
+});
+
+test("typed and voice inputs queued together get separate turns and reply owners", async () => {
+  const prompts: string[] = [];
+  const { queue, store } = setup(async (turn) => {
+    const voice = turn.prompt.text.endsWith("Spoken question");
+    assert.equal(!!turn.followUps, !voice);
+    assert.deepEqual(turn.followUps?.take() ?? [], []);
+    prompts.push(turn.prompt.text);
+    return reply(voice ? "Spoken result" : "Typed result");
+  });
+  const person = store.personByName(ME)!;
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  const typed = store.addMessage(agent.id, "person", "Typed question", "queued");
+  const spoken = store.addMessage(agent.id, "person", "Spoken question", "queued", { requestId: "call-delegation" });
+  await queue.kick(agent.id);
+  assert.equal(prompts.length, 2);
+  const results = store.messages(agent.id).filter((message) => message.sender === "agent");
+  assert.deepEqual(results.map((item) => [item.body, store.requestOf(item.id)]), [["Typed result", typed.id], ["Spoken result", spoken.id]]);
 });

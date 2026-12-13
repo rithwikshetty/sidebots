@@ -161,3 +161,55 @@ test("a late transcript of the first task stays out of the next task", { timeout
   assert.deepEqual(store.messages(agent.id).filter((m) => m.sender === "person").map((m) => m.body), ["Check trains.", "Check buses."]);
   await call(undefined, "DELETE", "/live_call");
 });
+
+test("a mid-sentence delegation stays open for the caller's correction and uses its revised id", { timeout: 6000 }, async (t) => {
+  const { store, person, call, peer, work, turns, finish, received, result } = await setup(t);
+  store.setApiKey(person.id, "voice", "voice-only");
+  await call();
+  const socket = await peer;
+  const say = (delta: string, start_ms: number) => socket.send(JSON.stringify({ type: "session.input_transcript.delta", delta, start_ms, end_ms: start_ms + 600 }));
+  const ask = (id: string, offset_ms: number) => socket.send(JSON.stringify({ type: "session.delegation.created", delegation: { target: "client", id }, offset_ms }));
+  say("Book Friday,", 0);
+  ask("original", 600);
+  await new Promise((resolve) => setTimeout(resolve, 650));
+  assert.deepEqual(turns, []);
+  say(" actually Thursday.", 1150);
+  ask("correction", 1750);
+  const turn = await work.promise;
+  assert.equal(turn.prompt.text, "Book Friday, actually Thursday.");
+  assert.equal(turn.followUps, undefined);
+  finish.resolve();
+  await result.promise;
+  assert.equal(received.at(-1)!.delegation_id, "correction");
+  assert.equal(turns.length, 1);
+  await call(undefined, "DELETE", "/live_call");
+});
+
+for (const complete of [true, false]) {
+  test(`immediate hang-up leaves ${complete ? "the request running" : "a retry notice for incomplete words"} in chat`, { timeout: 3000 }, async (t) => {
+    const { store, person, agent, call, peer, finish, queue, turns } = await setup(t);
+    store.setApiKey(person.id, "voice", "voice-only");
+    await call();
+    const socket = await peer;
+    finish.resolve();
+    socket.send(JSON.stringify({ type: "session.input_transcript.delta", delta: complete ? "Check the train." : "Check", start_ms: 0, end_ms: complete ? 1200 : 100 }));
+    socket.send(JSON.stringify({ type: "session.delegation.created", delegation: { target: "client", id: "d" }, offset_ms: 1200 }));
+    socket.send(JSON.stringify({ type: "session.closed" }));
+    await once(socket, "close");
+    await queue.kick(agent.id);
+    const last = store.messages(agent.id).at(-1)!;
+    assert.equal(turns.length, Number(complete));
+    if (complete) assert.equal(last.body, "The train leaves at noon.");
+    else assert.match(last.body, /Please ask again/);
+  });
+}
+
+test("revoking an idle caller's device closes the live session", { timeout: 5000 }, async (t) => {
+  const { store, person, call, peer } = await setup(t);
+  store.setApiKey(person.id, "voice", "voice-only");
+  await call();
+  const socket = await peer;
+  for (const device of store.devices()) if (device.person_id === person.id) store.removeDevice(device.id);
+  const [event] = await once(socket, "message");
+  assert.equal(JSON.parse(event.toString()).type, "session.close");
+});

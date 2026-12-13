@@ -950,7 +950,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       const quotedBy = (each: Message) => (each.reply_to ? store.message(agent.id, each.reply_to) : undefined);
       const followUps: FollowUps = {
         take: () => {
-          const arrived = store.waitingFromPerson(agent.id).filter((each) => !sent.has(each.id));
+          const arrived = store.waitingFromPerson(agent.id, true).filter((each) => !sent.has(each.id));
           // The agent can't read a message while it waits on an ask, so a message is the person's answer to it.
           if (arrived.length) stopWaiting(agent.id, lane, `${person.name} sent a message instead of answering. Leave this undone and read their message.`);
           return arrived.map((each) => {
@@ -987,8 +987,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             kind: "reply",
             shares: true,
             id: message.id,
-            // Another agent's message is a turn of its own, as a job's run is: the person isn't waiting on it, and a message of theirs gets its own turn.
-            ...(from ? {} : { followUps, sendUpdate }),
+            ...(from ? {} : { sendUpdate, followUps: store.requestOf(message.id) ? undefined : followUps }),
             seen: (ids) => {
               store.markSeen(ids);
               // The session has now read what its own runs had sent, as far as its prompt showed the chat.
