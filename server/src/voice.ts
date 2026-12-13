@@ -112,12 +112,19 @@ export function createVoice(store: Store, queue: Queue, open = connect) {
     function submit(ending: boolean) {
       if (!paired()) return close();
       while (pending.length > 1) {
-        const first = pending.shift()!;
-        const until = pending[0].at;
+        const [first, second] = pending;
+        const until = second.at;
         const cut = words.findLastIndex(({ text, end }, i) =>
           /[.?!。？！]["”’')\]]*\s*$/u.test(text) &&
           (first.at === undefined || !end ? i < first.length :
             Math.abs(end - first.at) <= 500 && (until === undefined || end < until)));
+        const left = TRANSCRIPT_MS - (Date.now() - first.received);
+        const waiting = !words.length || (first.at !== undefined && words.at(-1)!.end <= first.at);
+        if (cut < 0 && waiting && !ending && left > 0) {
+          flush = setTimeout(() => submit(false), left);
+          return;
+        }
+        pending.shift();
         if (cut < 0) continue;
         const parts = words.splice(0, cut + 1);
         for (const request of pending) request.length -= parts.length;

@@ -163,7 +163,7 @@ test("a late transcript of the first task stays out of the next task", { timeout
 });
 
 for (const late of [false, true]) {
-  test(`two quick voice tasks keep their own replies with ${late ? "late" : "immediate"} transcripts`, { timeout: 5000 }, async (t) => {
+  test(`two quick voice tasks keep their own replies with ${late ? "late" : "immediate"} transcripts`, { timeout: 7000 }, async (t) => {
     const { store, person, agent, call, peer, finish, received, queue } = await setup(t);
     store.setApiKey(person.id, "voice", "voice-only");
     await call();
@@ -173,15 +173,16 @@ for (const late of [false, true]) {
       if (JSON.parse(raw.toString()).delegation_id === "second") done.resolve();
     });
     finish.resolve();
+    const transcripts = [];
     for (const [id, delta, start_ms] of [["first", "Check trains.", 0], ["second", "Check buses.", 950]] as const) {
-      const transcript = { type: "session.input_transcript.delta", delta, start_ms, end_ms: start_ms + 600 };
-      const delegation = { type: "session.delegation.created", delegation: { target: "client", id }, offset_ms: start_ms + 600 };
-      if (!late) socket.send(JSON.stringify(transcript));
-      socket.send(JSON.stringify(delegation));
+      const transcript = JSON.stringify({ type: "session.input_transcript.delta", delta, start_ms, end_ms: start_ms + 600 });
+      if (late) transcripts.push(transcript);
+      else socket.send(transcript);
+      socket.send(JSON.stringify({ type: "session.delegation.created", delegation: { target: "client", id }, offset_ms: start_ms + 600 }));
     }
     if (late) {
-      socket.send(JSON.stringify({ type: "session.input_transcript.delta", delta: "Check trains.", start_ms: 0, end_ms: 600 }));
-      socket.send(JSON.stringify({ type: "session.input_transcript.delta", delta: "Check buses.", start_ms: 950, end_ms: 1550 }));
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      for (const transcript of transcripts) socket.send(transcript);
     }
     await done.promise;
     await queue.kick(agent.id);
