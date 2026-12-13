@@ -102,6 +102,11 @@ if (process.argv[2] === "api-key") {
     process.exit(1);
   }
   const person = personNamed(name);
+  if (providerId === "voice") {
+    store.setApiKey(person.id, "voice", options.remove ? null : key);
+    console.log(options.remove ? "Voice key removed." : "Voice key saved.");
+    process.exit(0);
+  }
   const provider = providerNamed(providerId);
   const account = store.account(person.id, provider);
   if (!account) {

@@ -673,7 +673,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         const ask = (question: Question, withdrawn: AbortSignal) =>
           new Promise<Answer>((resolve) => {
             // An ask raised while working on what another agent asked shows in that agent's chat too, where the person may be. One raised by work the person started answers its suggestion.
-            const message = store.addMessage(agent.id, "agent", asking(question), "done", { ask: "waiting", question, jobId, replyTo: work?.id, peerId: owed?.agent_id });
+            const message = store.addMessage(agent.id, "agent", asking(question), "done", { ask: "waiting", question, jobId, replyTo: work?.id, peerId: owed?.agent_id, requestId: parent ?? rest.id });
             const settle = (answer: Exclude<Ask, "waiting">, words: string) => {
               clearTimeout(timer);
               withdrawn.removeEventListener("abort", late);
@@ -879,11 +879,11 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         void kick(asked.agent_id);
       };
       /** A reply is an update until the agent has read every answer to this request. */
-      const deliver = (reply: string) => {
+      const deliver = (reply: string, requestId: string) => {
         const sending = files.splice(0);
         const interim = store.pendingFor(parent ?? message.id).some((child) => child.id !== message.id);
         if (owed && !interim) answerAgent(owed, reply, "done");
-        else store.addMessage(agent.id, "agent", reply, "done", { interim, files: sending });
+        else store.addMessage(agent.id, "agent", reply, "done", { interim, files: sending, requestId });
       };
 
       // The messages sent into this turn, the first and any the person sends while it runs.
@@ -913,7 +913,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         if (at - started < FIRST_UPDATE_MS) return "Too soon for an update. Carry on, and send one only if the work runs well past a minute.";
         if (lastUpdate !== null && at - lastUpdate < UPDATE_GAP_MS) return "You sent an update moments ago. Carry on, and tell the rest in your reply.";
         lastUpdate = at;
-        store.addMessage(agent.id, "agent", update.trim(), "done", { interim: true, files: files.splice(0) });
+        store.addMessage(agent.id, "agent", update.trim(), "done", { interim: true, files: files.splice(0), requestId: parent ?? message.id });
         return "Sent. Carry on with the work.";
       };
       const recent = agent.session_id ? [] : store.messagesBefore(agent.id, message.id, RECENT_MESSAGES);
@@ -950,7 +950,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
               // What another agent asked and has called off gets no answer, though the turn was too far along to end without one.
               if ((from && stop.signal.aborted) || store.message(agent.id, message.id)?.status === "failed") return;
               store.markSeen(ids);
-              deliver(reply);
+              deliver(reply, parent ?? ids.at(-1) ?? message.id);
               suggestAll();
               // What another agent asked is done with once its answer goes, which `deliver` sees to.
               for (const id of ids) if (!asksMe(store.message(agent.id, id))) store.setStatus(id, "done");
@@ -962,7 +962,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         if (stop.signal.aborted) {
           // Stopped, which `stopped` sees to.
         } else {
-          if (!owed) store.addMessage(agent.id, "sidebots", `Sidebots couldn't finish this. ${reason(error)}`, "failed");
+          if (!owed) store.addMessage(agent.id, "sidebots", `Sidebots couldn't finish this. ${reason(error)}`, "failed", { requestId: parent ?? message.id });
           for (const id of sent) if (id !== owed?.id && store.message(agent.id, id)?.status !== "done") store.setStatus(id, "failed");
           stopRequests(store.pendingFor(parent ?? message.id));
           if (owed) answerAgent(owed, `I couldn't finish this. ${reason(error)}`, "failed");

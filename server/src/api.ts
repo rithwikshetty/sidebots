@@ -10,6 +10,7 @@ import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, KEEPALIVE_MS, ME
 import type { Connection, Effort, JobFields, Model, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
 import type { Connections } from "./connections.ts";
 import type { AgentChanges, Device, Person, Store } from "./store.ts";
+import { createVoice } from "./voice.ts";
 import type { Queue } from "./runner.ts";
 
 // A token of Apple's as the phone reports it, in hex: 32 bytes for a phone today and 128 for a Live Activity, with room for Apple to lengthen either.
@@ -54,7 +55,7 @@ function credential(header: string | undefined, scheme: string): string | undefi
  * once it has paired. `pushes` says whether the server sends through a relay,
  * without which it can't end a Live Activity.
  */
-export function createApi(store: Store, queue: Queue, connections: Connections, machine: string, pushes: boolean) {
+export function createApi(store: Store, queue: Queue, connections: Connections, machine: string, pushes: boolean, voice = createVoice(store, queue)) {
   const app = new Hono<{ Variables: { person: Person; device: Device } }>();
 
   /** Every answer says which version of the contract the server speaks, so the app can tell which side to update. */
@@ -223,6 +224,22 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     if (!agent || !store.removeJob(agent.id, c.req.param("job"))) return c.json({ error: "No such job." }, 404);
     queue.stopRun(agent.id, c.req.param("job"));
     return c.json({});
+  });
+
+  app.post("/agents/:id/voice", bodyLimit({ maxSize: 64 * 1024 }), async (c) => {
+    const agent = ownAgent(c.var.person, c.req.param("id"));
+    if (!agent) return c.json({ error: "No such agent." }, 404);
+    const offer = await c.req.json<{ sdp: string; dcid: number }>().catch(() => null);
+    if (!offer || typeof offer.sdp !== "string" || !offer.sdp.startsWith("v=0") || !Number.isInteger(offer.dcid) || offer.dcid < 0 || offer.dcid > 65534) {
+      return c.json({ error: "The call setup was incomplete. Try again." }, 400);
+    }
+    const result = await voice.start(c.var.person, c.var.device, agent, offer, c.req.raw.signal);
+    return c.json(result, "error" in result ? 409 : 201);
+  });
+
+  app.delete("/agents/:id/voice/:call", (c) => {
+    if (!voice.end(c.var.device, c.req.param("id"), c.req.param("call"))) return c.json({ error: "No active call on this device." }, 404);
+    return c.json({ ok: true });
   });
 
   app.get("/agents/:id/messages", (c) => {
@@ -411,6 +428,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
 
   /** The device unpairs itself. The computer forgets it, with its keys and where its notifications go, and refuses it from its next request. */
   app.delete("/device", (c) => {
+    voice.end(c.var.device);
     store.removeDevice(c.var.device.id);
     return c.json({});
   });

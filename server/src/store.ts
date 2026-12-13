@@ -394,9 +394,9 @@ export function openStore(home: string) {
    * people who have one. A key saved on its own, as Sidebots 1.0.2 saved one,
    * is a Claude Code key.
    */
-  const apiKeys = (): Record<string, Partial<Record<Provider, string>>> => {
+  const apiKeys = (): Record<string, Partial<Record<Provider | "voice", string>>> => {
     if (!existsSync(apiKeysPath)) return {};
-    const saved = JSON.parse(readFileSync(apiKeysPath, "utf8")) as Record<string, string | Partial<Record<Provider, string>>>;
+    const saved = JSON.parse(readFileSync(apiKeysPath, "utf8")) as Record<string, string | Partial<Record<Provider | "voice", string>>>;
     return Object.fromEntries(Object.entries(saved).map(([personId, keys]) => [personId, typeof keys === "string" ? { claude: keys } : keys]));
   };
   const connectionsPath = join(home, "connections.json");
@@ -559,7 +559,7 @@ export function openStore(home: string) {
      * Has the person's agents on a provider run on this API key from their
      * next turn, or with no key, on the login in their config folder.
      */
-    setApiKey(personId: string, provider: Provider, key: string | null): void {
+    setApiKey(personId: string, provider: Provider | "voice", key: string | null): void {
       const keys = apiKeys();
       const theirs = { ...keys[personId] };
       if (key === null) delete theirs[provider];
@@ -569,7 +569,7 @@ export function openStore(home: string) {
     },
 
     /** The API key the person's agents on a provider run on. Without one, they use the login in the person's config folder. */
-    apiKey(personId: string, provider: Provider): string | undefined {
+    apiKey(personId: string, provider: Provider | "voice"): string | undefined {
       return apiKeys()[personId]?.[provider];
     },
 
