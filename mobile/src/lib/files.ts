@@ -4,7 +4,7 @@ import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { router } from "expo-router";
 import { Camera } from "expo-camera";
-import { Directory, File, Paths } from "expo-file-system";
+import { Directory, File, FileMode, Paths } from "expo-file-system";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { File as FileIcon, FileImage, FileSpreadsheet, FileText, Presentation, type LucideIcon } from "lucide-react-native";
 import { photosPdf, scanName } from "@client/documents";
@@ -38,15 +38,30 @@ export function pickedPhoto(asset: { uri: string; fileName?: string | null; mime
   return { uri: asset.uri, name, type, size: asset.fileSize ?? null, photo: true };
 }
 
-/** The pages the camera scanned, in their order, as one PDF on the phone, named for when it was made. */
+/**
+ * The pages the camera scanned, in their order, as one PDF on the phone, named
+ * for when it was made. Each page is read and written in turn, so only one is
+ * in memory. The pages stay as they were, and a PDF that can't be finished,
+ * or would be too big for a message, leaves nothing behind.
+ */
 export async function scannedPdf(pages: readonly Picked[]): Promise<Picked> {
-  const bytes = photosPdf(await Promise.all(pages.map((page) => new File(page.uri).bytes())));
   const name = scanName(new Date());
   const folder = new Directory(Paths.cache, "scans", String(Date.now()));
   folder.create({ idempotent: true, intermediates: true });
   const file = new File(folder, name);
-  await file.write(bytes);
-  return { uri: file.uri, name, type: "application/pdf", size: bytes.length, photo: false };
+  try {
+    file.create();
+    const handle = file.open(FileMode.WriteOnly);
+    try {
+      const size = await photosPdf(pages.length, (index) => new File(pages[index].uri).bytes(), (part) => handle.writeBytes(part));
+      return { uri: file.uri, name, type: "application/pdf", size, photo: false };
+    } finally {
+      handle.close();
+    }
+  } catch (failure) {
+    if (folder.exists) folder.delete();
+    throw failure;
+  }
 }
 
 /**

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { PREVIEW_MAX_BYTES, PREVIEW_NOT_TEXT, PREVIEW_TOO_BIG, TABLE_COLUMNS, TABLE_ROWS, editedName, looksLikeText, parseTable, textFormat, textType, type TextFormat } from "@client/documents.ts";
+import { PREVIEW_MAX_BYTES, PREVIEW_NOT_TEXT, PREVIEW_TOO_BIG, TABLE_COLUMNS, TABLE_ROWS, columnWidths, editedName, looksLikeText, parseTable, textFormat, textType, type TextFormat } from "@client/documents.ts";
 import { problem } from "../lib/alerts.ts";
 import { updateDraft } from "../lib/store.ts";
 import { useOpenChat } from "../lib/view.ts";
@@ -26,16 +26,6 @@ async function readSent(agentId: string, path: string, signal: AbortSignal): Pro
   const text = await answer.text();
   if (text.length > PREVIEW_MAX_BYTES) return { state: "refused", reason: PREVIEW_TOO_BIG };
   return looksLikeText(text) ? { state: "shown", text } : { state: "refused", reason: PREVIEW_NOT_TEXT };
-}
-
-/** Saves text where the person chooses, as the system's own save dialog asks, under `name`. */
-function download(name: string, text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: textType(name) }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /**
@@ -131,7 +121,7 @@ export function TextPreview({ agentId, path, name, onClose }: { agentId: string;
               Discard
             </Button>
             <Button onClick={() => void copy()}>Copy</Button>
-            <Button onClick={() => download(copyName, text)}>Save as…</Button>
+            <Button onClick={() => saveFile(agentId, path, text)}>Save as…</Button>
             {chat ? (
               <Button variant="primary" onClick={addToMessage} data-testid="preview-add">
                 Add to message
@@ -150,33 +140,43 @@ export function TextPreview({ agentId, path, name, onClose }: { agentId: string;
   );
 }
 
-/** The text as it reads: Markdown as rich text, a table as rows and columns, anything else as plain words. */
+/** The text as it reads: Markdown as rich text with no picture fetched, a table as rows and columns, anything else as plain words. */
 function Reading({ text, format }: { text: string; format: TextFormat }) {
   if (format === "csv" || format === "tsv") return <TableView text={text} format={format} />;
   if (format === "markdown")
     return (
       <div className="mx-auto max-w-[680px] px-5 py-4">
-        <Markdown text={text} />
+        <Markdown text={text} pictures={false} />
       </div>
     );
   return <pre data-selectable className="px-5 py-4 font-mono text-sm leading-relaxed whitespace-pre-wrap text-ink">{text}</pre>;
 }
 
-/** CSV or TSV as a table that scrolls both ways under a header that stays, its first row. Only the first rows and columns are drawn, and a line says when there are more. */
+/**
+ * CSV or TSV as a table that scrolls both ways under a header that stays, its
+ * first row. Only the first rows and columns are drawn, and a line says when
+ * there are more. Each column is as wide as `columnWidths` says, so the table
+ * is laid out without measuring every cell.
+ */
 function TableView({ text, format }: { text: string; format: "csv" | "tsv" }) {
   const { rows, more } = useMemo(() => parseTable(text, format), [text, format]);
+  const widths = useMemo(() => columnWidths(rows), [rows]);
   if (rows.length === 0) return <p className="grid h-full place-items-center text-sm text-ink2">This table is empty.</p>;
   const [head, ...body] = rows;
-  const columns = Math.max(...rows.map((row) => row.length));
-  const cells = (row: string[]) => Array.from({ length: columns }, (_, column) => row[column] ?? "");
+  const cells = (row: string[]) => widths.map((_, column) => row[column] ?? "");
   return (
     <div data-selectable data-testid="preview-table">
       {more ? <p className="px-5 pt-3 pb-1 text-xs text-ink2">{`Showing the first ${TABLE_ROWS} rows and ${TABLE_COLUMNS} columns. Open the file to see all of it.`}</p> : null}
-      <table className="min-w-full border-collapse text-sm">
+      <table className="min-w-full table-fixed border-collapse text-sm" style={{ width: widths.reduce((total, width) => total + width, 0) }}>
+        <colgroup>
+          {widths.map((width, column) => (
+            <col key={column} style={{ width }} />
+          ))}
+        </colgroup>
         <thead className="sticky top-0 bg-field">
           <tr>
             {cells(head).map((cell, column) => (
-              <th key={column} className="max-w-[280px] truncate border-b border-line px-3 py-2 text-left font-semibold">
+              <th key={column} className="truncate border-b border-line px-3 py-2 text-left font-semibold">
                 {cell}
               </th>
             ))}
@@ -186,7 +186,7 @@ function TableView({ text, format }: { text: string; format: "csv" | "tsv" }) {
           {body.map((row, index) => (
             <tr key={index} className="border-b border-line">
               {cells(row).map((cell, column) => (
-                <td key={column} className="max-w-[280px] truncate px-3 py-1.5 align-top" title={cell}>
+                <td key={column} className="truncate px-3 py-1.5 align-top" title={cell}>
                   {cell}
                 </td>
               ))}

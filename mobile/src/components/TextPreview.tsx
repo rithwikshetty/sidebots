@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Modal, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from "react-native";
 import { Directory, File, Paths } from "expo-file-system";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Share as ShareIcon, X } from "lucide-react-native";
 import { FILE_LIMIT_NOTICE, MAX_FILES, SIZE_LIMIT_NOTICE, fitsInMessage } from "@client/files";
-import { PREVIEW_MAX_BYTES, PREVIEW_NOT_TEXT, PREVIEW_TOO_BIG, TABLE_COLUMNS, TABLE_ROWS, editedName, looksLikeText, parseTable, textFormat, textType, type TextFormat } from "@client/documents";
+import { PREVIEW_MAX_BYTES, PREVIEW_NOT_TEXT, PREVIEW_TOO_BIG, TABLE_COLUMNS, TABLE_ROWS, columnWidths, editedName, looksLikeText, parseTable, textFormat, textType, type TextFormat } from "@client/documents";
 import { Choices } from "@/components/Choices";
 import { IconButton } from "@/components/IconButton";
 import { Markdown } from "@/components/Markdown";
@@ -18,8 +18,6 @@ import { useTheme, type Theme } from "@/lib/theme";
 
 type Read = { state: "loading" } | { state: "shown"; text: string } | { state: "refused"; reason: string };
 const MODES = { read: "Preview", edit: "Edit" } as const;
-const CELL_SHORTEST = 64;
-const CELL_WIDEST = 220;
 const MONO = "Menlo";
 
 /** Reads a text file on the phone, as long as it is small enough and is words. */
@@ -163,13 +161,13 @@ export function TextPreview({ name, uri, agentId, onClose }: { name: string; uri
   );
 }
 
-/** The text as it reads: Markdown as rich text, a table as rows and columns, anything else as plain words. */
+/** The text as it reads: Markdown as rich text with no picture fetched, a table as rows and columns, anything else as plain words. */
 function Reading({ text, format, theme }: { text: string; format: TextFormat; theme: Theme }) {
   if (format === "csv" || format === "tsv") return <TableView text={text} format={format} theme={theme} />;
   return (
     <ScrollView contentContainerStyle={styles.page}>
       {format === "markdown" ? (
-        <Markdown text={text} on="page" />
+        <Markdown text={text} on="page" pictures={false} />
       ) : (
         <Text selectable style={[styles.plain, { color: theme.ink }]}>
           {text}
@@ -179,16 +177,14 @@ function Reading({ text, format, theme }: { text: string; format: TextFormat; th
   );
 }
 
-/** CSV or TSV as a table that scrolls both ways, its first row as the header. Only the first rows and columns are drawn, and a line says when there are more. */
+/**
+ * CSV or TSV as a table that scrolls both ways, its first row as the header.
+ * Only the first rows and columns are read, a line says when there are more,
+ * and only the rows near the screen are drawn.
+ */
 function TableView({ text, format, theme }: { text: string; format: "csv" | "tsv"; theme: Theme }) {
   const { rows, more } = useMemo(() => parseTable(text, format), [text, format]);
-  const widths = useMemo(() => {
-    const columns = Math.max(0, ...rows.map((row) => row.length));
-    return Array.from({ length: columns }, (_, column) => {
-      const longest = Math.max(0, ...rows.slice(0, 100).map((row) => Math.min(30, (row[column] ?? "").length)));
-      return Math.min(CELL_WIDEST, Math.max(CELL_SHORTEST, longest * 8 + 24));
-    });
-  }, [rows]);
+  const widths = useMemo(() => columnWidths(rows), [rows]);
   if (rows.length === 0) return <Text style={[styles.refusedText, styles.refused, { color: theme.ink2 }]}>This table is empty.</Text>;
   const width = widths.reduce((total, each) => total + each, 0);
   return (
@@ -200,21 +196,27 @@ function TableView({ text, format, theme }: { text: string; format: "csv" | "tsv
           data={rows}
           keyExtractor={(_, index) => String(index)}
           stickyHeaderIndices={[0]}
-          initialNumToRender={40}
-          renderItem={({ item, index }) => (
-            <View style={[styles.row, { borderBottomColor: theme.line, backgroundColor: index === 0 ? theme.field : theme.bg }]}>
-              {widths.map((cellWidth, column) => (
-                <Text key={column} selectable numberOfLines={3} style={[styles.cell, { width: cellWidth, color: theme.ink, fontWeight: index === 0 ? "600" : "400" }]}>
-                  {item[column] ?? ""}
-                </Text>
-              ))}
-            </View>
-          )}
+          initialNumToRender={24}
+          maxToRenderPerBatch={24}
+          windowSize={5}
+          renderItem={({ item, index }) => <TableRow cells={item} widths={widths} header={index === 0} theme={theme} />}
         />
       </ScrollView>
     </View>
   );
 }
+
+const TableRow = memo(function TableRow({ cells, widths, header, theme }: { cells: string[]; widths: number[]; header: boolean; theme: Theme }) {
+  return (
+    <View style={[styles.row, { borderBottomColor: theme.line, backgroundColor: header ? theme.field : theme.bg }]}>
+      {widths.map((cellWidth, column) => (
+        <Text key={column} selectable numberOfLines={3} style={[styles.cell, { width: cellWidth, color: theme.ink, fontWeight: header ? "600" : "400" }]}>
+          {cells[column] ?? ""}
+        </Text>
+      ))}
+    </View>
+  );
+});
 
 function Pill({ label, onPress, theme, primary = false, disabled = false }: { label: string; onPress: () => void; theme: Theme; primary?: boolean; disabled?: boolean }) {
   return (

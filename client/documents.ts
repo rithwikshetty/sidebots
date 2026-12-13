@@ -1,5 +1,7 @@
 // What either app needs to show a text file as words, a table or Markdown and keep an edited copy, and to put scanned pages in one PDF.
 
+import { MAX_BYTES, SIZE_LIMIT_NOTICE } from "./files.ts";
+
 /** The biggest file either app reads to show or edit. A bigger one opens or shares as it is. */
 export const PREVIEW_MAX_BYTES = 256 * 1024;
 export const PREVIEW_TOO_BIG = "This file is too big to show here. Open or share it instead.";
@@ -90,6 +92,16 @@ export function parseTable(text: string, format: "csv" | "tsv", limits = { rows:
   return { rows, more };
 }
 
+/** How wide each of a table's columns is drawn, in pixels: room for its longest cell in the first 100 rows, counted to 30 characters, from 64 to 220. Both apps draw each column this wide, so no app measures every cell. */
+export function columnWidths(rows: string[][]): number[] {
+  const columns = rows.reduce((most, row) => Math.max(most, row.length), 0);
+  const sampled = rows.slice(0, 100);
+  return Array.from({ length: columns }, (_, column) => {
+    const longest = sampled.reduce((most, row) => Math.max(most, Math.min(30, (row[column] ?? "").length)), 0);
+    return Math.min(220, Math.max(64, longest * 8 + 24));
+  });
+}
+
 /** The name an edited copy of a file goes by, so it never takes the original's place: notes.md is notes-edited.md. */
 export function editedName(name: string): string {
   const dot = name.lastIndexOf(".");
@@ -144,56 +156,68 @@ export function jpegInfo(bytes: Uint8Array): { width: number; height: number; ch
 const PAGE_WIDTH = 595;
 
 /**
- * One PDF of the JPEG photos, a page for each, in their order, each page in
- * its photo's shape. The photos go in as they are, with no new compression,
- * so the PDF is about as big as they are together. It throws when a photo
- * isn't a JPEG in colour or grey.
+ * Writes one PDF of `count` JPEG photos, a page for each, in their order, each
+ * page in its photo's shape. `photo` reads one photo when its page is written
+ * and `write` takes the PDF's parts in order, so only one photo is held at a
+ * time. The photos go in as they are, with no new compression, so the PDF is
+ * about as big as they are together. Resolves to the PDF's size in bytes. It
+ * throws `SIZE_LIMIT_NOTICE` before writing a part that would take the PDF
+ * past `limit` bytes, and throws when a photo isn't a JPEG in colour or grey.
  */
-export function photosPdf(photos: Uint8Array[]): Uint8Array {
-  if (photos.length === 0) throw new Error("A PDF needs at least one page.");
-  const parts: Uint8Array[] = [];
+export async function photosPdf(
+  count: number,
+  photo: (index: number) => Promise<Uint8Array>,
+  write: (part: Uint8Array) => Promise<void> | void,
+  limit = MAX_BYTES,
+): Promise<number> {
+  if (count === 0) throw new Error("A PDF needs at least one page.");
   const offsets: number[] = [];
   let length = 0;
-  const add = (part: Uint8Array | string) => {
-    const bytes = typeof part === "string" ? ascii(part) : part;
-    parts.push(bytes);
-    length += bytes.length;
+  // The words between photos are kept and written together, before the next photo or at the end.
+  let words = "";
+  const grow = (size: number) => {
+    if (length + size > limit) throw new Error(SIZE_LIMIT_NOTICE);
+    length += size;
+  };
+  const add = (text: string) => {
+    grow(text.length);
+    words += text;
+  };
+  const flush = async () => {
+    if (words) await write(ascii(words));
+    words = "";
   };
   const object = (number: number, body: string) => {
     offsets[number] = length;
     add(`${number} 0 obj\n${body}\nendobj\n`);
   };
-  // The binary bytes in the comment tell readers the file holds binary data.
-  add("%PDF-1.4\n%");
-  add(new Uint8Array([0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
-  const pages = photos.map((_, index) => 3 + index * 3);
+  // The bytes past 127 in the comment tell readers the file holds binary data.
+  add("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n");
+  const pages = Array.from({ length: count }, (_, index) => 3 + index * 3);
   object(1, "<< /Type /Catalog /Pages 2 0 R >>");
-  object(2, `<< /Type /Pages /Kids [${pages.map((page) => `${page} 0 R`).join(" ")}] /Count ${photos.length} >>`);
-  photos.forEach((photo, index) => {
-    const info = jpegInfo(photo);
+  object(2, `<< /Type /Pages /Kids [${pages.map((page) => `${page} 0 R`).join(" ")}] /Count ${count} >>`);
+  for (const [index, page] of pages.entries()) {
+    const bytes = await photo(index);
+    const info = jpegInfo(bytes);
     if (!info || (info.channels !== 1 && info.channels !== 3)) throw new Error(`Page ${index + 1} isn't a photo a PDF can hold.`);
-    const page = pages[index];
     const height = Math.round((PAGE_WIDTH * info.height) / info.width);
     const draw = `q ${PAGE_WIDTH} 0 0 ${height} 0 0 cm /Scan Do Q`;
     object(page, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_WIDTH} ${height}] /Resources << /XObject << /Scan ${page + 1} 0 R >> >> /Contents ${page + 2} 0 R >>`);
     offsets[page + 1] = length;
-    add(`${page + 1} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${info.width} /Height ${info.height} /ColorSpace /${info.channels === 1 ? "DeviceGray" : "DeviceRGB"} /BitsPerComponent 8 /Filter /DCTDecode /Length ${photo.length} >>\nstream\n`);
-    add(photo);
+    add(`${page + 1} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${info.width} /Height ${info.height} /ColorSpace /${info.channels === 1 ? "DeviceGray" : "DeviceRGB"} /BitsPerComponent 8 /Filter /DCTDecode /Length ${bytes.length} >>\nstream\n`);
+    grow(bytes.length);
+    await flush();
+    await write(bytes);
     add("\nendstream\nendobj\n");
     object(page + 2, `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`);
-  });
-  const count = 3 + photos.length * 3;
-  const table = length;
-  add(`xref\n0 ${count}\n0000000000 65535 f \n`);
-  for (let number = 1; number < count; number++) add(`${String(offsets[number]).padStart(10, "0")} 00000 n \n`);
-  add(`trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${table}\n%%EOF\n`);
-  const pdf = new Uint8Array(length);
-  let at = 0;
-  for (const part of parts) {
-    pdf.set(part, at);
-    at += part.length;
   }
-  return pdf;
+  const objects = 3 + count * 3;
+  const table = length;
+  add(`xref\n0 ${objects}\n0000000000 65535 f \n`);
+  for (let number = 1; number < objects; number++) add(`${String(offsets[number]).padStart(10, "0")} 00000 n \n`);
+  add(`trailer\n<< /Size ${objects} /Root 1 0 R >>\nstartxref\n${table}\n%%EOF\n`);
+  await flush();
+  return length;
 }
 
 function ascii(text: string): Uint8Array {

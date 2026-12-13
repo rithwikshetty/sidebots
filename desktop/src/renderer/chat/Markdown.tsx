@@ -20,10 +20,11 @@ const COPIED_MS = 1500;
  * Code blocks name their language and copy with a button, and they and
  * tables scroll sideways when they are wider than what holds them. `onColor`
  * draws it for a bubble in a chat's colour, where the text and its marks take
- * the one colour that reads on it.
+ * the one colour that reads on it. With `pictures` false every picture shows
+ * as its description, as for a file whose Markdown could name any address.
  */
-export function Markdown({ text, onColor = false }: { text: string; onColor?: boolean }) {
-  const drawn = useMemo(() => parsed(text, onColor), [text, onColor]);
+export function Markdown({ text, onColor = false, pictures = true }: { text: string; onColor?: boolean; pictures?: boolean }) {
+  const drawn = useMemo(() => parsed(text, onColor, pictures), [text, onColor, pictures]);
   return (
     <div data-selectable data-testid="markdown" className="min-w-0 text-message [&>*:last-child]:mb-0">
       {drawn}
@@ -36,18 +37,18 @@ const drawnLately = new Map<string, ReactElement>();
 const DRAWN_KEPT = 500;
 
 /** A reply's markdown as the elements it is drawn with. */
-function parsed(text: string, onColor: boolean): ReactElement {
-  const key = `${onColor ? 1 : 0}${text}`;
+function parsed(text: string, onColor: boolean, pictures: boolean): ReactElement {
+  const key = `${onColor ? 1 : 0}${pictures ? 1 : 0}${text}`;
   // The markdown is read here, once, rather than each time a chat draws it.
-  const drawn = drawnLately.get(key) ?? readMarkdown({ children: text, remarkPlugins: PLUGINS, components: onColor ? ON_COLOR : ON_BUBBLE });
+  const drawn = drawnLately.get(key) ?? readMarkdown({ children: text, remarkPlugins: PLUGINS, components: !pictures ? IN_FILE : onColor ? ON_COLOR : ON_BUBBLE });
   drawnLately.delete(key);
   if (drawnLately.size >= DRAWN_KEPT) drawnLately.delete(drawnLately.keys().next().value!);
   drawnLately.set(key, drawn);
   return drawn;
 }
 
-/** The elements markdown is drawn with, on the agent's bubble or the page, or on a chat's colour. */
-function components(onColor: boolean): Components {
+/** The elements markdown is drawn with, on the agent's bubble or the page, or on a chat's colour, with or without its pictures. */
+function components(onColor: boolean, pictures = true): Components {
   const quiet = onColor ? "text-on-tint/80" : "text-ink2";
   return {
     p: ({ node: _node, ...props }) => <p className="mb-2.5" {...props} />,
@@ -84,7 +85,7 @@ function components(onColor: boolean): Components {
       ) : (
         <>{children}</>
       ),
-    img: ({ node: _node, src, alt, ...props }) => (src && isSecureWeb(src) ? <img src={src} alt={alt ?? ""} className="inline-block max-w-full rounded-md" {...props} /> : <>{alt}</>),
+    img: ({ node: _node, src, alt, ...props }) => (pictures && src && isSecureWeb(src) ? <img src={src} alt={alt ?? ""} className="inline-block max-w-full rounded-md" {...props} /> : <>{alt}</>),
     code: ({ node: _node, ...props }) => <code className="rounded-xs bg-canvas px-1 py-px font-mono text-[0.88em] text-ink" {...props} />,
     pre: ({ node }) => {
       const code = node?.children[0];
@@ -105,6 +106,7 @@ function components(onColor: boolean): Components {
 const PLUGINS = [remarkGfm];
 const ON_BUBBLE = components(false);
 const ON_COLOR = components(true);
+const IN_FILE = components(false, false);
 
 /** The language a code block names, from the class markdown gives its code, as `language-ts`. */
 function languageOf(className: unknown): string | undefined {

@@ -77,7 +77,7 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
   const [ready, setReady] = useState(false);
   const [taking, setTaking] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [unmade, setUnmade] = useState(false);
+  const [unmade, setUnmade] = useState<string | null>(null);
   const [making, setMaking] = useState(false);
   const [kind, setKind] = useState<Kind>("photo");
   const [photos, setPhotos] = useState<Picked[]>([]);
@@ -95,7 +95,7 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
     : failed
       ? FAILED
       : unmade
-        ? UNMADE
+        ? unmade
         : heavy
           ? SIZE_LIMIT_NOTICE
           : full
@@ -148,7 +148,7 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
     shooting.current = true;
     setTaking(true);
     setFailed(false);
-    setUnmade(false);
+    setUnmade(null);
     haptics.shutter();
     try {
       const picture = await camera.current.takePictureAsync({ quality: QUALITY[kind], exif: false });
@@ -169,18 +169,18 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
     setTaking(false);
   };
 
-  // The scan's pages as one PDF, for Add PDF or Share. Says so under the frame when it can't be made.
+  // The scan's pages as one PDF, for Add PDF or Share. Says why under the frame when it can't be made.
   const scan = async (then: (pdf: Picked) => Promise<void> | void) => {
     if (making || count === 0) return;
     setMaking(true);
-    setUnmade(false);
+    setUnmade(null);
     try {
       const pdf = await scannedPdf(photos);
       setMaking(false);
       await then(pdf);
-    } catch {
+    } catch (failure) {
       setMaking(false);
-      setUnmade(true);
+      setUnmade(failure instanceof Error && failure.message === SIZE_LIMIT_NOTICE ? SIZE_LIMIT_NOTICE : UNMADE);
     }
   };
 

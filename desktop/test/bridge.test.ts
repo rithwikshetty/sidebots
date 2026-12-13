@@ -9,6 +9,7 @@ const electron = vi.hoisted(() => ({
   opened: [] as string[],
   shown: [] as string[],
   saveTo: undefined as string | undefined,
+  offered: [] as string[],
 }));
 
 vi.mock("electron", () => ({
@@ -21,7 +22,12 @@ vi.mock("electron", () => ({
     showItemInFolder: (path: string) => void electron.shown.push(path),
     openExternal: async () => undefined,
   },
-  dialog: { showSaveDialog: async () => ({ canceled: !electron.saveTo, filePath: electron.saveTo }) },
+  dialog: {
+    showSaveDialog: async (_window: unknown, { defaultPath }: { defaultPath: string }) => {
+      electron.offered.push(defaultPath.split("/").pop()!);
+      return { canceled: !electron.saveTo, filePath: electron.saveTo };
+    },
+  },
   app: { getPath: () => tmpdir(), getVersion: () => "1.0.0", setBadgeCount: () => true },
   Notification: { isSupported: () => false },
   powerMonitor: { getSystemIdleState: () => "active" },
@@ -44,6 +50,7 @@ beforeEach(() => {
   electron.opened = [];
   electron.shown = [];
   electron.saveTo = undefined;
+  electron.offered = [];
   const window = { isDestroyed: () => false, on: () => undefined, webContents: { mainFrame, on: () => undefined }, isMinimized: () => false, show: () => {}, focus: () => {} };
   answerWindow({
     window: window as never,
@@ -92,6 +99,29 @@ test("Save as writes only where the save dialog said, and nothing when it was ca
   expect(await ask(CHANNELS.saveFile, "agent-1", "attachments/1a2b3c4d-Report.pdf")).toBe(true);
   expect(readFileSync(electron.saveTo, "utf8")).toBe("bytes of 1a2b3c4d-Report.pdf");
   expect(existsSync(join(userData, "opened"))).toBe(false);
+});
+
+test("Save as of an edited copy offers the copy's own name and writes the text the window sent", async () => {
+  electron.saveTo = join(userData, "Chosen.md");
+  expect(await ask(CHANNELS.saveFile, "agent-1", "attachments/1a2b3c4d-notes.md", "# Edited ✓\n")).toBe(true);
+  expect(electron.offered).toEqual(["notes-edited.md"]);
+  expect(readFileSync(electron.saveTo, "utf8")).toBe("# Edited ✓\n");
+});
+
+test("an edited copy that isn't a text file's, or isn't text, is refused before the save dialog opens", async () => {
+  electron.saveTo = join(userData, "Chosen");
+  const refused = [
+    ["agent-1", "attachments/1a2b3c4d-Report.pdf", "words"],
+    ["agent-1", "attachments/../../escape.md", "words"],
+    ["../x", "attachments/1a2b3c4d-notes.md", "words"],
+    ["agent-1", "attachments/1a2b3c4d-notes.md", 42],
+    ["agent-1", "attachments/1a2b3c4d-notes.md", "x".repeat(95 * 1024 * 1024 + 1)],
+  ];
+  for (const [agentId, path, edited] of refused) {
+    await expect(ask(CHANNELS.saveFile, agentId, path, edited)).rejects.toThrow("That copy can't be saved.");
+  }
+  expect(electron.offered).toEqual([]);
+  expect(existsSync(electron.saveTo)).toBe(false);
 });
 
 test("sign-in opens the provider's own session, accepts only its reply and dismisses on cancel", async () => {

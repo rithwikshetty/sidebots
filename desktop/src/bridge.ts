@@ -85,8 +85,12 @@ export type Desktop = {
    * the agent's folder, as a message's `attachments` hold it.
    */
   openFile(agentId: string, path: string): Promise<void>;
-  /** Saves a file an agent sent where the person chooses. Resolves to whether it was saved. */
-  saveFile(agentId: string, path: string): Promise<boolean>;
+  /**
+   * Saves a file an agent sent where the person chooses. With `edited`, saves
+   * that text in its place, as the person's edited copy of a text file, under
+   * the copy's own name. Resolves to whether it was saved.
+   */
+  saveFile(agentId: string, path: string, edited?: string): Promise<boolean>;
 
   /** Shows a notification through the system. A click on it shows the window and tells `onOpenChat`. */
   notify(notice: Notice): void;

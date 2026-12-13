@@ -69,9 +69,9 @@ export function openFile(agentId: string, path: string): Promise<void> {
   return window.desktop.openFile(agentId, path).catch((failure) => problem("Couldn't open it", failure));
 }
 
-/** Saves a file an agent sent where the person chooses, and says so in a toast when it can't. */
-export function saveFile(agentId: string, path: string): void {
-  window.desktop.saveFile(agentId, path).catch((failure) => problem("Couldn't save it", failure));
+/** Saves a file an agent sent where the person chooses, or with `edited` the person's edited copy of it, and says so in a toast when it can't. */
+export function saveFile(agentId: string, path: string, edited?: string): void {
+  window.desktop.saveFile(agentId, path, edited).catch((failure) => problem("Couldn't save it", failure));
 }
 
 /**

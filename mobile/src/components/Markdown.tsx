@@ -15,9 +15,11 @@ const CODE_FONT = "Menlo";
  * in a Safari sheet over the app; any other link, such as a phone number or
  * an email address, goes to the app that handles it. `on` is what the text
  * sits on: the agent's grey chat bubble, the page, as in a note the agent
- * wrote, or a bubble of the chat's colour.
+ * wrote, or a bubble of the chat's colour. With `pictures` false each picture
+ * keeps its empty frame and nothing is fetched for it, as for a file whose
+ * Markdown could name any address.
  */
-export function Markdown({ text, on = "bubble" }: { text: string; on?: Backdrop }) {
+export function Markdown({ text, on = "bubble", pictures = true }: { text: string; on?: Backdrop; pictures?: boolean }) {
   const theme = useTheme();
   const markdownStyle = useMemo(() => styleFor(theme, on), [theme, on]);
   return (
@@ -27,11 +29,14 @@ export function Markdown({ text, on = "bubble" }: { text: string; on?: Backdrop 
       markdownStyle={markdownStyle}
       selectionColor={theme.tintInk}
       onLinkPress={({ url }) => void openLink(url, theme)}
+      resolveImageSource={pictures ? undefined : NO_PICTURE}
     />
   );
 }
 
 type Backdrop = "bubble" | "page" | "tint";
+
+const NO_PICTURE = () => ({ uri: "" });
 
 /** The text's look, from the chat's own sizes and colours, on the grey of the agent's bubble, on the page, or on the chat's colour. */
 function styleFor(theme: Theme, on: Backdrop): MarkdownStyle {

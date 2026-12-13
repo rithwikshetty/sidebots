@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { editedName, jpegInfo, looksLikeText, parseTable, photosPdf, scanName, textFormat, textType } from "../documents.ts";
+import { columnWidths, editedName, jpegInfo, looksLikeText, parseTable, photosPdf, scanName, textFormat, textType } from "../documents.ts";
+import { SIZE_LIMIT_NOTICE } from "../files.ts";
 
 // The smallest JPEG header with a frame: start of image, a JFIF segment, then a baseline frame of 640 by 480 in three channels.
 function jpeg(width: number, height: number, channels = 3): Uint8Array {
@@ -11,6 +12,28 @@ function jpeg(width: number, height: number, channels = 3): Uint8Array {
     0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
     0xff, 0xd9,
   ]);
+}
+
+/** Writes a PDF of the photos as the phone does, reading each when its page is written, and says what happened in order. */
+async function pdfOf(photos: Uint8Array[], limit?: number) {
+  const steps: string[] = [];
+  const parts: Uint8Array[] = [];
+  const size = await photosPdf(
+    photos.length,
+    async (index) => {
+      steps.push(`read ${index}`);
+      return photos[index];
+    },
+    (part) => {
+      const photo = photos.indexOf(part);
+      steps.push(photo < 0 ? "words" : `photo ${photo}`);
+      parts.push(part);
+    },
+    limit,
+  );
+  const pdf = Buffer.concat(parts);
+  assert.equal(size, pdf.length);
+  return { pdf, steps };
 }
 
 test("a file reads as Markdown, a table or plain text by its name, and nothing else is shown as text", () => {
@@ -67,12 +90,12 @@ test("a JPEG's size and channels come from its frame header", () => {
   assert.equal(jpegInfo(new Uint8Array([0x89, 0x50, 0x4e, 0x47])), null);
 });
 
-test("photos become one PDF, a page each in their order, with a cross-reference table that points at each object", () => {
+test("photos become one PDF, a page each in their order, with a cross-reference table that points at each object", async () => {
   const first = jpeg(1000, 2000);
   const second = jpeg(800, 600, 1);
-  const pdf = photosPdf([first, second]);
-  const text = Buffer.from(pdf).toString("latin1");
-  assert.ok(text.startsWith("%PDF-1.4\n"));
+  const { pdf } = await pdfOf([first, second]);
+  const text = pdf.toString("latin1");
+  assert.ok(text.startsWith("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"));
   assert.ok(text.endsWith("%%EOF\n"));
   assert.match(text, /\/Kids \[3 0 R 6 0 R\] \/Count 2/);
   assert.match(text, /\/MediaBox \[0 0 595 1190\]/);
@@ -82,11 +105,35 @@ test("photos become one PDF, a page each in their order, with a cross-reference 
   assert.ok(text.slice(start).startsWith("xref\n0 9\n"));
   const offsets = text.slice(start).split("\n").slice(3, 11).map((line) => Number(line.slice(0, 10)));
   offsets.forEach((offset, index) => assert.ok(text.slice(offset).startsWith(`${index + 1} 0 obj`), `object ${index + 1}`));
-  assert.ok(Buffer.from(pdf).includes(Buffer.from(first)));
+  assert.ok(pdf.includes(Buffer.from(first)));
 });
 
-test("a PDF refuses no pages and a page that isn't a JPEG", () => {
-  assert.throws(() => photosPdf([]));
-  assert.throws(() => photosPdf([new Uint8Array([1, 2, 3])]), /Page 1/);
-  assert.throws(() => photosPdf([jpeg(10, 10, 4)]), /Page 1/);
+test("a PDF reads each photo only once the one before it is written", async () => {
+  const { steps } = await pdfOf([jpeg(10, 10), jpeg(20, 10), jpeg(10, 20)]);
+  assert.deepEqual(steps, ["read 0", "words", "photo 0", "read 1", "words", "photo 1", "read 2", "words", "photo 2", "words"]);
+});
+
+test("a PDF that would pass its limit stops before the part that passes it", async () => {
+  const photos = [jpeg(10, 10), jpeg(10, 10)];
+  const { pdf } = await pdfOf(photos);
+  for (const limit of [pdf.length - 1, 600, 10]) {
+    const written: Uint8Array[] = [];
+    await assert.rejects(photosPdf(2, async (index) => photos[index], (part) => void written.push(part), limit), { message: SIZE_LIMIT_NOTICE });
+    assert.ok(Buffer.concat(written).length <= limit);
+  }
+  assert.equal((await pdfOf(photos, pdf.length)).pdf.length, pdf.length);
+});
+
+test("a PDF refuses no pages and a page that isn't a JPEG", async () => {
+  await assert.rejects(pdfOf([]));
+  await assert.rejects(pdfOf([new Uint8Array([1, 2, 3])]), /Page 1/);
+  await assert.rejects(pdfOf([jpeg(10, 10), jpeg(10, 10, 4)]), /Page 2/);
+});
+
+test("a table's columns are as wide as their longest early cell, within bounds", () => {
+  assert.deepEqual(columnWidths([["id", "a long description of the thing that goes on"], ["1"]]), [64, 220]);
+  assert.deepEqual(columnWidths([["abcdefghij"]]), [104]);
+  assert.deepEqual(columnWidths([]), []);
+  const late = [...Array.from({ length: 100 }, () => ["x"]), ["a cell after the first hundred rows"]];
+  assert.deepEqual(columnWidths(late), [64]);
 });
