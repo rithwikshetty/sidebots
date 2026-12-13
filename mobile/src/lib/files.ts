@@ -1,11 +1,13 @@
-// Photos and files the person picks to send with a message.
+// Photos and files the person picks to send with a message, and the PDF the camera makes of scanned pages.
 
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { router } from "expo-router";
 import { Camera } from "expo-camera";
+import { Directory, File, Paths } from "expo-file-system";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { File as FileIcon, FileImage, FileSpreadsheet, FileText, Presentation, type LucideIcon } from "lucide-react-native";
+import { photosPdf, scanName } from "@client/documents";
 import { isImage, type FileKind } from "@client/files";
 
 /** A photo or file on the phone, ready to send. `size` is in bytes, when the picker could tell. */
@@ -34,6 +36,17 @@ export function pickedPhoto(asset: { uri: string; fileName?: string | null; mime
   const given = asset.fileName?.trim();
   const name = !given ? `Photo ${index + 1}.${extension}` : given.replace(/\.hei[cf]$/i, `.${extension}`);
   return { uri: asset.uri, name, type, size: asset.fileSize ?? null, photo: true };
+}
+
+/** The pages the camera scanned, in their order, as one PDF on the phone, named for when it was made. */
+export async function scannedPdf(pages: readonly Picked[]): Promise<Picked> {
+  const bytes = photosPdf(await Promise.all(pages.map((page) => new File(page.uri).bytes())));
+  const name = scanName(new Date());
+  const folder = new Directory(Paths.cache, "scans", String(Date.now()));
+  folder.create({ idempotent: true, intermediates: true });
+  const file = new File(folder, name);
+  await file.write(bytes);
+  return { uri: file.uri, name, type: "application/pdf", size: bytes.length, photo: false };
 }
 
 /**

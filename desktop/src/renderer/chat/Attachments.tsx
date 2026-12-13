@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { FolderOpen, Download, Maximize2, RotateCw } from "lucide-react";
+import { Eye, FolderOpen, Download, Maximize2, RotateCw } from "lucide-react";
+import { textFormat } from "@client/documents.ts";
 import { fileKind, fileMeta, fileName, pageTitle } from "@client/files.ts";
 import { cn } from "../lib/cn.ts";
 import { useOnline } from "../lib/store.ts";
@@ -9,6 +10,7 @@ import { ContextMenu } from "../ui/Menu.tsx";
 import { Spinner } from "../ui/Spinner.tsx";
 import { FILE_ICONS, attachmentUrl, openFile, saveFile, useSentFile } from "./files.ts";
 import { PAGE_TALLEST, PageFrame, measuredHeight, pageHeight } from "./PageFrame.tsx";
+import { TextPreview } from "./TextPreview.tsx";
 
 // A message's one picture fits this box; several are rows of square tiles.
 const PHOTO_BOX = 228;
@@ -149,29 +151,38 @@ export function PageCard({ agentId, path, onShown }: { agentId: string; path: st
 
 /**
  * One file a message carries: its kind's icon, its name, and its kind and
- * size. A click opens it in the computer's own app for it, or shows it in its
- * folder when it is a kind that could run something; a right-click offers
- * Open and Save as.
+ * size. A click on a text file, Markdown or a table shows it in the window,
+ * where a copy can be edited. A click on any other file opens it in the
+ * computer's own app for it, or shows it in its folder when it is a kind that
+ * could run something. A right-click offers Open and Save as, and Preview
+ * for a text file.
  */
 export function FileCard({ agentId, path }: { agentId: string; path: string }) {
   const [busy, setBusy] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
   const name = fileName(path);
   const Icon = FILE_ICONS[fileKind(name)];
   const meta = fileMeta(name, useSentFile(agentId, path)?.size ?? null);
+  const readable = textFormat(name) !== null;
   const open = () => {
     setBusy(true);
     void openFile(agentId, path).finally(() => setBusy(false));
   };
+  const preview = () => setPreviewing(true);
   return (
-    <ContextMenu
-      entries={[
-        { label: "Open", icon: FolderOpen, onSelect: open },
-        { label: "Save as…", icon: Download, onSelect: () => saveFile(agentId, path) },
-      ]}
-      className="max-w-full"
-    >
-      <FileTile icon={busy ? null : Icon} name={name} meta={meta} onClick={open} busy={busy} testId="message-file" />
-    </ContextMenu>
+    <>
+      <ContextMenu
+        entries={[
+          ...(readable ? [{ label: "Preview", icon: Eye, onSelect: preview }] : []),
+          { label: "Open", icon: FolderOpen, onSelect: open },
+          { label: "Save as…", icon: Download, onSelect: () => saveFile(agentId, path) },
+        ]}
+        className="max-w-full"
+      >
+        <FileTile icon={busy ? null : Icon} name={name} meta={meta} onClick={readable ? preview : open} busy={busy} testId="message-file" />
+      </ContextMenu>
+      {previewing ? <TextPreview agentId={agentId} path={path} name={name} onClose={() => setPreviewing(false)} /> : null}
+    </>
   );
 }
 
