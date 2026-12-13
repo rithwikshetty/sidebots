@@ -10,6 +10,8 @@ import type { Watch } from "./connection.ts";
 import type { Host, Status } from "./host.ts";
 import { isDocument, isWeb } from "./links.ts";
 import { attachmentAddress, attachmentName } from "./protocol.ts";
+import { editedName, textFormat } from "../../../client/documents.ts";
+import { MAX_BYTES } from "../../../client/files.ts";
 import { signInReply, signInState } from "../../../server/src/contract.ts";
 import { session } from "./signIn.ts";
 import { show } from "./window.ts";
@@ -22,7 +24,7 @@ const LOOK_MS = 1_000;
 type Device = { id: string; name: string; kind: "phone" | "desktop"; paired_at: number };
 
 /** Tells the window something on a channel. */
-export function tell(window: BrowserWindow, channel: string, value: boolean | Connection | OpenChat | MenuAction): void {
+export function tell(window: BrowserWindow, channel: string, value?: boolean | Connection | OpenChat | MenuAction): void {
   if (!window.isDestroyed()) window.webContents.send(channel, value);
 }
 
@@ -56,6 +58,7 @@ export function answerWindow({ window, host, watch, key, fetch, userData, welcom
   });
   window.on("enter-full-screen", () => tell(window, CHANNELS.changeFullScreen, true));
   window.on("leave-full-screen", () => tell(window, CHANNELS.changeFullScreen, false));
+  window.on("close", () => tell(window, CHANNELS.closeWindow));
 
   // The person is at the computer while its screen is unlocked and they have used it lately. A chat they left open in front isn't one they are looking at, so the window hears when they leave and when they come back.
   let present = true;
@@ -123,8 +126,15 @@ export function answerWindow({ window, host, watch, key, fetch, userData, welcom
     const failed = await shell.openPath(file);
     if (failed) throw new Error(`This computer has no app that opens ${name}.`);
   });
-  answer(CHANNELS.saveFile, async (agentId, path) => {
-    const { name, bytes } = await attachment(agentId, path);
+  /** The person's edited copy of a text file an agent sent: the copy's own name, and the text as UTF-8. */
+  const editedCopy = (agentId: unknown, path: unknown, edited: unknown): { name: string; bytes: Uint8Array } => {
+    const name = typeof agentId === "string" && typeof path === "string" && attachmentAddress(host.port, agentId, path) ? attachmentName(path) : undefined;
+    const bytes = typeof edited === "string" ? Buffer.from(edited, "utf8") : undefined;
+    if (!name || !textFormat(name) || !bytes || bytes.length > MAX_BYTES) throw new Error("That copy can't be saved.");
+    return { name: editedName(name), bytes };
+  };
+  answer(CHANNELS.saveFile, async (agentId, path, edited) => {
+    const { name, bytes } = edited === undefined ? await attachment(agentId, path) : editedCopy(agentId, path, edited);
     const { filePath } = await dialog.showSaveDialog(window, { defaultPath: join(app.getPath("downloads"), name) });
     if (!filePath) return false;
     writeFileSync(filePath, bytes);

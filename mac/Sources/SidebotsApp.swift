@@ -129,6 +129,12 @@ import SwiftUI
     }
   }
 
+  func showVoiceKey() {
+    show("voice", title: "Voice calls") {
+      VoiceKeyView(server: server) { [weak self] in self?.close("voice") }
+    }
+  }
+
   func setOpenAtLogin(_ on: Bool) {
     try? on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
     openAtLogin = SMAppService.mainApp.status == .enabled
@@ -169,8 +175,8 @@ import SwiftUI
  * The panel under the menu bar icon, laid out as the system's own menu bar
  * panels are: whether phones can reach this computer at the top, then Open Sidebots, which opens the window with the chats, then the paired
  * phones with a way to pair another, then how the agents sign in to each provider
- * the person has set up, or that its program is missing from this Mac, with a way to set up one they haven't, a way to turn on
- * Full Disk Access while the app hasn't it, and Open at login,
+ * the person has set up, or that its program is missing from this Mac, with a way to set up one they haven't, the API key voice
+ * calls bill, a way to turn on Full Disk Access while the app hasn't it, and Open at login,
  * Share usage counts, Check for updates and Quit at the foot. When the server can't start, the panel says so in place of the phones and
  * providers, with a way to its log. Rows light up under the pointer.
  * A phone's row asks before it unpairs the phone, since the phone needs a new code to pair again.
@@ -230,6 +236,14 @@ struct MenuContent: View {
           } else {
             PanelRow(symbol: "plus", title: "Set up \(provider.name)…") { app.showSetup(provider) }
           }
+        }
+        Divider().padding(.vertical, 6)
+        heading("Voice calls")
+        let voiceKey = server.person?.voiceKey == true
+        PanelRow(symbol: voiceKey || server.callsBillCodexKey ? "key.fill" : "waveform", title: voiceCalls.title, detail: voiceCalls.detail) {
+          Button(voiceKey ? "Change" : "Set up", action: app.showVoiceKey)
+            .controlSize(.small)
+            .accessibilityLabel(voiceKey ? "Change the voice key" : "Set up a voice key")
         }
         if !app.fullDiskAccess {
           Divider().padding(.vertical, 6)
@@ -322,6 +336,12 @@ struct MenuContent: View {
         problem = (phone.id, error.localizedDescription)
       }
     }
+  }
+
+  private var voiceCalls: (title: String, detail: String) {
+    if server.person?.voiceKey == true { return ("Voice key", "Calls bill your OpenAI voice key") }
+    if server.callsBillCodexKey { return ("Codex API key", "Calls bill the key your agents on Codex use") }
+    return ("No API key for calls", "Calls need an OpenAI API key")
   }
 
   private func signIn(_ provider: Provider, _ signedOut: Bool) -> String {

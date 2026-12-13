@@ -21,7 +21,7 @@ const WORDS = {
 };
 
 /** Calls the server through the main process. A `body` is sent as JSON, or as it is when it is a form. */
-function request<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+export function request<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   return call<T>({ ...WORDS, fetch: (url, options) => fetch(url, options) }, `/api${path}`, init);
 }
 
@@ -85,6 +85,7 @@ export const {
   saveJob,
   runJob,
   removeJob,
+  saveSharedMemory,
   findMessages,
   markRead,
 } = store;

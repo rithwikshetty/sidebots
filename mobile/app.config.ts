@@ -7,7 +7,8 @@ import { GOOGLE_CLIENT, SIGN_IN } from "../server/src/contract.ts";
 // name and icon, with a "DEV" tag.
 const development = process.env.APP_VARIANT === "development";
 const identifier = `${process.env.SIDEBOTS_BUNDLE_ID ?? "com.example.sidebots"}${development ? ".dev" : ""}`;
-const MICROPHONE_PERMISSION = "Sidebots listens while you dictate a message, and turns what you say into text on your phone.";
+const MICROPHONE_PERMISSION = "Sidebots listens while you dictate a message or talk to an agent on a voice call.";
+const CAMERA_PERMISSION = "Sidebots uses the camera to scan the code on your computer, and so you can send a photo to an agent.";
 
 const config: ExpoConfig = {
   name: development ? "Sidebots Dev" : "Sidebots",
@@ -29,8 +30,8 @@ const config: ExpoConfig = {
     deploymentTarget: "18.0",
     // The app's build number, and its extensions'. testflight.sh sets it, since App Store Connect takes each number once.
     buildNumber: process.env.SIDEBOTS_BUILD_NUMBER,
-    // A working agent shows as a Live Activity, which the widget in targets/activity draws.
-    infoPlist: { ITSAppUsesNonExemptEncryption: false, NSSupportsLiveActivities: true },
+    // A working agent shows as a Live Activity, which the widget in targets/activity draws. A voice call keeps its microphone and the agent's voice with the phone locked or another app in front (`audio`).
+    infoPlist: { ITSAppUsesNonExemptEncryption: false, NSSupportsLiveActivities: true, UIBackgroundModes: ["audio"] },
     // The Keychain group the app shares with its notification extension, which reads the notification key from it.
     entitlements: { "keychain-access-groups": [`$(AppIdentifierPrefix)${identifier}`] },
   },
@@ -55,13 +56,14 @@ const config: ExpoConfig = {
       "expo-image-picker",
       {
         photosPermission: "Sidebots opens the photos you choose so you can send them to an agent.",
-        cameraPermission: "Sidebots uses the camera to scan the code on your computer, and so you can send a photo to an agent.",
+        cameraPermission: CAMERA_PERMISSION,
         // The same words as expo-audio's, which this plugin would otherwise remove.
         microphonePermission: MICROPHONE_PERMISSION,
       },
     ],
     // Records what you say for dictation, which Apple's speech model turns into text on the phone.
     ["expo-audio", { microphonePermission: MICROPHONE_PERMISSION, recordAudioAndroid: false }],
+    ["@config-plugins/react-native-webrtc", { cameraPermission: CAMERA_PERMISSION, microphonePermission: MICROPHONE_PERMISSION }],
     // Keeps the keys that prove this phone to its computer and open its notifications in the Keychain.
     "expo-secure-store",
     // Builds the native targets in targets/: the extension that opens each notification as it arrives, and the widget that draws a working agent's Live Activity.

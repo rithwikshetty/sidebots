@@ -135,7 +135,7 @@ test.describe("a ready start", () => {
       for (const agent of (await agentsOf(server)).filter((each) => !each.hidden)) await expect(rowOf(page, agent.id)).toBeVisible();
       await expect(page.getByTestId("machine")).toHaveText(computerName());
       await expect(page.getByTestId("reach")).toHaveText("Connected");
-      await expect(page.getByText("Choose an agent to chat with.")).toBeVisible();
+      await expect(page.getByTestId("today-summary")).toBeVisible();
     });
   });
 

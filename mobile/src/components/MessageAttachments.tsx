@@ -18,10 +18,13 @@ import { Directory, File, Paths } from "expo-file-system";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
+import { useLocalSearchParams } from "expo-router";
 import { Maximize2, RotateCw, Share as ShareIcon, X } from "lucide-react-native";
+import { textFormat } from "@client/documents";
 import { fileKind, fileMeta, pageStyle, pageTitle } from "@client/files";
 import { EdgeFade } from "@/components/EdgeFade";
 import { IconButton } from "@/components/IconButton";
+import { TextPreview } from "@/components/TextPreview";
 import { problem } from "@/lib/alerts";
 import { FILE_ICONS } from "@/lib/files";
 import { haptics } from "@/lib/haptics";
@@ -273,38 +276,50 @@ function PhotoViewer({ photos, start, onClose }: { photos: Shown[]; start: numbe
 
 /**
  * One file a message carries, as Assist's file card: its kind's icon, its
- * name, and its kind and size. A tap opens the share sheet, which previews
- * it and offers Save to Files.
+ * name, and its kind and size. A tap on a text file, Markdown or a table
+ * shows it in the app, where a copy can be edited and added to the message
+ * being written in this chat. A tap on any other file opens the share sheet,
+ * which previews it and offers Save to Files.
  */
 export function FileCard({ file }: { file: Shown }) {
   const theme = useTheme();
+  const { id: agentId } = useLocalSearchParams<{ id?: string }>();
   const [busy, setBusy] = useState(false);
+  const [previewing, setPreviewing] = useState<string | null>(null);
   const Icon = FILE_ICONS[fileKind(file.name)];
   const meta = fileMeta(file.name, file.size ?? null);
+  const readable = textFormat(file.name) !== null;
+  const open = () => {
+    setBusy(true);
+    if (!readable) return void share(file).finally(() => setBusy(false));
+    local(file)
+      .then(setPreviewing, (failure) => problem("Couldn't open it", failure))
+      .finally(() => setBusy(false));
+  };
   return (
-    <Pressable
-      onPress={() => {
-        setBusy(true);
-        void share(file).finally(() => setBusy(false));
-      }}
-      disabled={busy}
-      accessibilityRole="button"
-      accessibilityLabel={`${file.name}, ${meta}`}
-      accessibilityHint="Opens the file"
-      accessibilityState={{ busy }}
-      style={({ pressed }) => [styles.card, { backgroundColor: pressed ? theme.line : theme.field }]}>
-      <View style={styles.icon}>
-        {busy ? <ActivityIndicator size="small" color={theme.ink2} /> : <Icon size={18} color={theme.tintInk} />}
-      </View>
-      <View style={styles.cardText}>
-        <Text numberOfLines={1} style={[styles.name, { color: theme.ink }]}>
-          {file.name}
-        </Text>
-        <Text numberOfLines={1} style={[styles.meta, { color: theme.ink2 }]}>
-          {meta}
-        </Text>
-      </View>
-    </Pressable>
+    <>
+      <Pressable
+        onPress={open}
+        disabled={busy}
+        accessibilityRole="button"
+        accessibilityLabel={`${file.name}, ${meta}`}
+        accessibilityHint={readable ? "Shows the file" : "Opens the file"}
+        accessibilityState={{ busy }}
+        style={({ pressed }) => [styles.card, { backgroundColor: pressed ? theme.line : theme.field }]}>
+        <View style={styles.icon}>
+          {busy ? <ActivityIndicator size="small" color={theme.ink2} /> : <Icon size={18} color={theme.tintInk} />}
+        </View>
+        <View style={styles.cardText}>
+          <Text numberOfLines={1} style={[styles.name, { color: theme.ink }]}>
+            {file.name}
+          </Text>
+          <Text numberOfLines={1} style={[styles.meta, { color: theme.ink2 }]}>
+            {meta}
+          </Text>
+        </View>
+      </Pressable>
+      {previewing ? <TextPreview name={file.name} uri={previewing} agentId={agentId} onClose={() => setPreviewing(null)} /> : null}
+    </>
   );
 }
 

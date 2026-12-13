@@ -6,10 +6,11 @@ import { Readable } from "node:stream";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
-import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, avatarStateOf, effortMoved } from "./contract.ts";
+import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, SHARED_MEMORY_CHARS, avatarStateOf, effortMoved } from "./contract.ts";
 import type { Connection, Effort, JobFields, Model, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
 import type { Connections } from "./connections.ts";
 import type { AgentChanges, Device, Person, Store } from "./store.ts";
+import { createVoice } from "./voice.ts";
 import type { Queue } from "./runner.ts";
 
 // A token of Apple's as the phone reports it, in hex: 32 bytes for a phone today and 128 for a Live Activity, with room for Apple to lengthen either.
@@ -33,12 +34,13 @@ function pushToken({ token, environment, app }: Partial<PushToken>): PushToken |
 }
 const NOT_A_PUSH_TOKEN = "A push token comes with its push service, and the app it is for when the app says.";
 
-/** A job as the person sets it, from a request's body: its title, instructions, schedule, Gmail search and enabled state, each left out when the body has none. */
-function jobFields({ title, what, schedule, gmail_query, enabled }: Record<string, unknown>): Partial<JobFields> {
+/** A job as the person sets it, from a request's body: its title, instructions, schedule, Gmail search, minutes before meetings and enabled state, each left out when the body has none. */
+function jobFields({ title, what, schedule, gmail_query, meeting_minutes, enabled }: Record<string, unknown>): Partial<JobFields> {
   return {
     ...(typeof title === "string" ? { title } : {}),
     ...(typeof what === "string" ? { what: what.replaceAll("\r\n", "\n") } : {}),
     ...(gmail_query === null || typeof gmail_query === "string" ? { gmail_query } : {}),
+    ...(meeting_minutes === null || typeof meeting_minutes === "number" ? { meeting_minutes } : {}),
     ...(schedule && typeof schedule === "object" ? { schedule: schedule as Schedule } : {}),
     ...(typeof enabled === "boolean" ? { enabled } : {}),
   };
@@ -54,7 +56,7 @@ function credential(header: string | undefined, scheme: string): string | undefi
  * once it has paired. `pushes` says whether the server sends through a relay,
  * without which it can't end a Live Activity.
  */
-export function createApi(store: Store, queue: Queue, connections: Connections, machine: string, pushes: boolean) {
+export function createApi(store: Store, queue: Queue, connections: Connections, machine: string, pushes: boolean, voice = createVoice(store, queue)) {
   const app = new Hono<{ Variables: { person: Person; device: Device } }>();
 
   /** Every answer says which version of the contract the server speaks, so the app can tell which side to update. */
@@ -193,6 +195,19 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     return c.json(store.about(agent));
   });
 
+  app.put("/shared-memory", bodyLimit({ maxSize: 32 * 1024 }), async (c) => {
+    const { text, base } = (await c.req.json<{ text?: unknown; base?: unknown }>().catch(() => null)) ?? {};
+    if (typeof text !== "string") return c.json({ error: "Say what your agents should know." }, 400);
+    const kept = text.replaceAll("\r\n", "\n").trim();
+    if (kept.length > SHARED_MEMORY_CHARS) return c.json({ error: `Shared memory holds up to ${SHARED_MEMORY_CHARS} characters.` }, 400);
+    const current = store.sharedMemory(c.var.person.id) ?? "";
+    if (typeof base === "string" && base !== current && kept !== current) {
+      return c.json({ error: "Shared memory changed elsewhere while you were editing. Save again to replace it with yours, or cancel to see the new version.", text: current }, 409);
+    }
+    store.setSharedMemory(c.var.person.id, kept);
+    return c.json({ text: kept });
+  });
+
   /** Adds a job to an agent: its title, what it does, its schedule, and whether it runs, which it does unless `enabled` is false. */
   app.post("/agents/:id/jobs", async (c) => {
     const agent = ownAgent(c.var.person, c.req.param("id"));
@@ -223,6 +238,22 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     if (!agent || !store.removeJob(agent.id, c.req.param("job"))) return c.json({ error: "No such job." }, 404);
     queue.stopRun(agent.id, c.req.param("job"));
     return c.json({});
+  });
+
+  app.post("/agents/:id/voice", bodyLimit({ maxSize: 64 * 1024 }), async (c) => {
+    const agent = ownAgent(c.var.person, c.req.param("id"));
+    if (!agent) return c.json({ error: "No such agent." }, 404);
+    const offer = await c.req.json<{ sdp: string; dcid: number }>().catch(() => null);
+    if (!offer || typeof offer.sdp !== "string" || !offer.sdp.startsWith("v=0") || !Number.isInteger(offer.dcid) || offer.dcid < 0 || offer.dcid > 65534) {
+      return c.json({ error: "The call setup was incomplete. Try again." }, 400);
+    }
+    const result = await voice.start(c.var.person, c.var.device, agent, offer, c.req.raw.signal);
+    return c.json(result, "error" in result ? 409 : 201);
+  });
+
+  app.delete("/agents/:id/voice/:call", (c) => {
+    if (!voice.end(c.var.device, c.req.param("id"), c.req.param("call"))) return c.json({ error: "No active call on this device." }, 404);
+    return c.json({ ok: true });
   });
 
   app.get("/agents/:id/messages", (c) => {
@@ -411,6 +442,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
 
   /** The device unpairs itself. The computer forgets it, with its keys and where its notifications go, and refuses it from its next request. */
   app.delete("/device", (c) => {
+    voice.end(c.var.device);
     store.removeDevice(c.var.device.id);
     return c.json({});
   });
@@ -432,8 +464,16 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
   app.get("/events", (c) => {
     const person = c.var.person;
     return streamSSE(c, async (stream) => {
-      const send = (name: string, event: StreamEvent) => void stream.writeSSE({ event: name, data: JSON.stringify(event) });
-      const stop = store.onChange((change) => {
+      const done = Promise.withResolvers<void>();
+      const send = (name: string, event?: StreamEvent) => {
+        void stream.writeSSE({ event: name, data: event ? JSON.stringify(event) : "" });
+      };
+      const stop = store.onChange((change, paired) => {
+        if (!paired.has(c.var.device.id)) return done.resolve();
+        if ("shared_memory" in change) {
+          if (change.person_id === person.id) send("memory", { shared_memory: change.shared_memory });
+          return;
+        }
         if ("job" in change || "removedJob" in change) {
           const { person_id, ...event } = change;
           if (person_id === person.id) send("job", event);
@@ -457,11 +497,11 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
           if (agent.person_id === person.id) send("message", { message: change.message, agent });
         }
       });
-      stream.onAbort(stop);
-      while (!stream.aborted) {
-        await stream.writeSSE({ event: "ping", data: "" });
-        await stream.sleep(KEEPALIVE_MS);
-      }
+      stream.onAbort(done.resolve);
+      const ping = setInterval(() => store.isPaired(c.var.device) ? send("ping") : done.resolve(), KEEPALIVE_MS);
+      send("ping");
+      await done.promise;
+      clearInterval(ping);
       stop();
     });
   });

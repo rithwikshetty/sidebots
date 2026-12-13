@@ -37,35 +37,50 @@ function RemoveButton({ file, onRemove }: { file: Picked; onRemove: (file: Picke
   );
 }
 
-function Tile({ file, onRemove }: { file: Picked; onRemove: (file: Picked) => void }) {
+function Tile({ file, number, onRemove, onOpen }: { file: Picked; number?: number; onRemove: (file: Picked) => void; onOpen?: (file: Picked) => void }) {
   const theme = useTheme();
   const Icon = FILE_ICONS[fileKind(file.name)];
   const meta = fileMeta(file.name, file.size);
+  const look = [file.photo ? styles.photo : styles.file, { backgroundColor: file.photo ? theme.field : theme.bg, borderColor: theme.line }];
+  const face = (
+    <>
+      {file.photo ? (
+        <Image source={{ uri: file.uri }} style={StyleSheet.absoluteFill} resizeMode="cover" accessibilityIgnoresInvertColors />
+      ) : (
+        <>
+          <View style={[styles.icon, { backgroundColor: theme.field }]}>
+            <Icon size={16} color={theme.tintInk} />
+          </View>
+          <View style={styles.fileText}>
+            <Text maxFontSizeMultiplier={TILE_MAX_SCALE} numberOfLines={1} style={[styles.name, { color: theme.ink }]}>
+              {file.name}
+            </Text>
+            <Text maxFontSizeMultiplier={TILE_MAX_SCALE} numberOfLines={1} style={[styles.status, { color: theme.ink2 }]}>
+              {meta}
+            </Text>
+          </View>
+        </>
+      )}
+      {number === undefined ? null : (
+        <View style={[styles.number, { backgroundColor: theme.scrim }]}>
+          <Text maxFontSizeMultiplier={TILE_MAX_SCALE} style={[styles.numberText, { color: theme.viewerInk }]}>
+            {number}
+          </Text>
+        </View>
+      )}
+    </>
+  );
   return (
     <View style={styles.tileFrame}>
-      <View
-        accessible
-        accessibilityRole="image"
-        accessibilityLabel={file.name}
-        style={[file.photo ? styles.photo : styles.file, { backgroundColor: file.photo ? theme.field : theme.bg, borderColor: theme.line }]}>
-        {file.photo ? (
-          <Image source={{ uri: file.uri }} style={StyleSheet.absoluteFill} resizeMode="cover" accessibilityIgnoresInvertColors />
-        ) : (
-          <>
-            <View style={[styles.icon, { backgroundColor: theme.field }]}>
-              <Icon size={16} color={theme.tintInk} />
-            </View>
-            <View style={styles.fileText}>
-              <Text maxFontSizeMultiplier={TILE_MAX_SCALE} numberOfLines={1} style={[styles.name, { color: theme.ink }]}>
-                {file.name}
-              </Text>
-              <Text maxFontSizeMultiplier={TILE_MAX_SCALE} numberOfLines={1} style={[styles.status, { color: theme.ink2 }]}>
-                {meta}
-              </Text>
-            </View>
-          </>
-        )}
-      </View>
+      {onOpen ? (
+        <Pressable onPress={() => onOpen(file)} accessibilityRole="imagebutton" accessibilityLabel={file.name} accessibilityHint="Reviews it" style={look}>
+          {face}
+        </Pressable>
+      ) : (
+        <View accessible accessibilityRole="image" accessibilityLabel={file.name} style={look}>
+          {face}
+        </View>
+      )}
       <RemoveButton file={file} onRemove={onRemove} />
     </View>
   );
@@ -73,12 +88,14 @@ function Tile({ file, onRemove }: { file: Picked; onRemove: (file: Picked) => vo
 
 /**
  * A row of tiles, each with a remove button: the photos and files picked for
- * the next message above the composer's text, or the photos the camera has
- * taken. A photo is a small square; a file is a card with its kind's icon,
+ * the next message above the composer's text, or the photos or scanned
+ * pages the camera has taken. A photo is a small square; a file is a card with its kind's icon,
  * its name, and its kind and size. The row scrolls to the end when a tile
  * joins it, so the newest is in view. Taps on the tray leave the keyboard up.
+ * With `numbered` each tile shows its place, as a scan's pages do, and with
+ * `onOpen` a tap on a tile hands it over.
  */
-export function AttachmentTray({ files, onRemove }: { files: readonly Picked[]; onRemove: (file: Picked) => void }) {
+export function AttachmentTray({ files, numbered = false, onRemove, onOpen }: { files: readonly Picked[]; numbered?: boolean; onRemove: (file: Picked) => void; onOpen?: (file: Picked) => void }) {
   const reduceMotion = useReducedMotion();
   const scroll = useRef<ScrollViewInstance>(null);
   const width = useRef(0);
@@ -94,13 +111,13 @@ export function AttachmentTray({ files, onRemove }: { files: readonly Picked[]; 
       keyboardShouldPersistTaps="always"
       contentContainerStyle={styles.row}
       style={styles.tray}>
-      {files.map((file) => (
+      {files.map((file, index) => (
         <Animated.View
           key={file.uri}
           entering={reduceMotion ? undefined : FadeIn.duration(180)}
           exiting={reduceMotion ? undefined : FadeOut.duration(TRAY_TILE_EXIT_MS)}
           layout={reduceMotion ? undefined : TILE_MOTION}>
-          <Tile file={file} onRemove={onRemove} />
+          <Tile file={file} number={numbered ? index + 1 : undefined} onRemove={onRemove} onOpen={onOpen} />
         </Animated.View>
       ))}
     </ScrollView>
@@ -140,4 +157,6 @@ const styles = StyleSheet.create({
     paddingRight: OVERHANG - 8 + 4,
   },
   remove: { width: 18, height: 18, borderRadius: 9, alignItems: "center", justifyContent: "center" },
+  number: { position: "absolute", left: 4, bottom: 4, minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 5, alignItems: "center", justifyContent: "center" },
+  numberText: { fontSize: 11, lineHeight: 14, fontWeight: "700" },
 });

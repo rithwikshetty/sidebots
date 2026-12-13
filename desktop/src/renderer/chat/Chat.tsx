@@ -6,6 +6,7 @@ import { workBeside } from "@client/suggestions.ts";
 import { changeOrSay, problem } from "../lib/alerts.ts";
 import { markRead, send, stop, updateDraft, useAgent, useDraft, useMessages, useOnline, useOutgoing } from "../lib/store.ts";
 import { useLooking, useWrites } from "../lib/view.ts";
+import { voice } from "../lib/voice.ts";
 import { typing } from "../lib/window.ts";
 import { confirm } from "../ui/Confirm.tsx";
 import { ChatBar } from "./ChatBar.tsx";
@@ -73,6 +74,8 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
   }, []);
 
   useMarkRead(agent);
+
+  useEffect(() => () => voice.endWith(agent.id), [agent.id]);
 
   // Esc lets go of the message being replied to wherever focus is in the chat, unless something open in it, as a menu, takes Esc first.
   const cancelReply = (event: KeyboardEvent<HTMLElement>) => {

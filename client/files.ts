@@ -7,9 +7,13 @@ export const FILE_LIMIT_NOTICE = `A message can carry up to ${MAX_FILES} files.`
 export const MAX_BYTES = 95 * 1024 * 1024;
 export const SIZE_LIMIT_NOTICE = "A message can carry up to 95 MB of photos and files.";
 
+export function remainingBytes(files: readonly { size: number | null }[]): number {
+  return files.reduce((remaining, file) => remaining - (file.size ?? 0), MAX_BYTES);
+}
+
 /** Whether the files fit in one message. A file whose size the picker couldn't tell counts as nothing. */
 export function fitsInMessage(files: { size: number | null }[]): boolean {
-  return files.reduce((total, file) => total + (file.size ?? 0), 0) <= MAX_BYTES;
+  return remainingBytes(files) >= 0;
 }
 
 const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif)$/i;

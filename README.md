@@ -145,15 +145,29 @@ A file an agent sent opens in the computer's own app for it when it is a documen
 
 `pnpm package` builds the app in `desktop/out`, signed for this Mac only. A packaged copy outside Sidebots for Mac needs `SIDEBOTS_SERVER` set to the server's folder, and runs the Node in `SIDEBOTS_NODE` when that is set.
 
+## Today and shared work
+
+Open **Today** from the agent list or press ⌘T on the Mac. Select a decision to open the message that needs your answer. Select an upcoming job to change it. If Sidebots stops while working on a suggestion you accepted, the chat offers to continue from the last progress update. Check what finished before accepting.
+
+Open an agent’s **Memory → Shared memory** to write facts that all your agents should use. Each agent also has its own instructions and notes. To hand work between agents, try “Ask Cog to total these receipts and send back a CSV.” Only the agents in the exchange get copies of the attached files.
+
+On iPhone, switch the camera to **Document**, photograph each page, tap a thumbnail to review the order and choose **Add PDF**. On either app, open a text, Markdown or CSV file in chat to edit a copy. **Add to message** puts it in the draft for review before sending.
+
+## Voice calls
+
+Open **Voice calls** in the Mac menu bar and save an OpenAI API key with access to GPT-Live 1.1. If you leave it empty, calls use the Codex API key saved in Sidebots, if present. OpenAI bills voice separately from subscriptions. To set the key from the server folder, use `pnpm api-key Alex voice /path/to/key-file`. Remove it with `pnpm api-key Alex voice --remove`.
+
+Choose the phone button in a chat. Audio and up to six recent chat messages go to OpenAI. GPT-Live handles conversation and sends work to that agent’s Claude Code or Codex session. Review approvals in chat. Hanging up ends the call and leaves accepted tasks running. Each person can have one call at a time, up to 30 minutes. A dropped call offers **Call again**.
+
 ## Scheduled jobs
 
 Choose **Jobs → New job → Custom** on your Mac or phone. For example, ask Ruby to “Prepare the invoice at 9 am on the 24th of every month, moving weekends to the nearest weekday, through 30 April 2027.” Put any instructions specific to February or April in the same job. The editor shows the next three dates before you save. Jobs use the computer’s clock.
 
-Repeat every few days, weeks, months or years. For weeks, choose the days. For months and years, choose a date or a rule such as the first Monday or last weekday. A date past the end of a month falls on its last day. You can move weekend dates to the previous, next or nearest weekday. Choose an inclusive end date, a number of scheduled runs or no end. Changing the schedule resets the run count. Pausing, running manually and skipping a check with no new mail leave the count alone.
+Repeat every few days, weeks, months or years. For weeks, choose the days. For months and years, choose a date or a rule such as the first Monday or last weekday. A date past the end of a month falls on its last day. You can move weekend dates to the previous, next or nearest weekday. Choose an inclusive end date, a number of scheduled runs or no end. Changing the schedule resets the run count. Pausing, running manually and skipping a check that finds nothing new leave the count alone.
 
-Open Jobs on an agent or ask in chat. For example, "Check Gmail every ten minutes for mail from billing@example.com and tell me when an invoice arrives." For a recurring job, the optional Gmail search field takes a query such as `from:billing@example.com subject:invoice`. The first check includes existing mail. Sidebots starts the agent only for new matches after that, so empty checks use no model tokens. Run now skips the check.
+Open Jobs on an agent or ask in chat. For example, "Check Gmail every ten minutes for mail from billing@example.com and tell me when an invoice arrives." A recurring job can wait for one condition, picked under Condition in the editor. **New mail** takes a Gmail search such as `from:billing@example.com subject:invoice`. The first check includes existing mail, and after that Sidebots starts the agent only for new matches. **Meetings** takes a number of minutes, such as 15, for meeting prep: "Every ten minutes, brief me on each meeting 15 minutes before it starts." Each check looks at your ticked Google calendars and starts one run for the new meetings in that window, leaving out events that take the whole day and ones you declined. A meeting moved to a new time gets a run of its own. Check at least as often as the minutes ahead, or a meeting can start between two checks. Either way, empty checks use no model tokens, and Run now skips the check.
 
-If Sidebots stops during a job, look in Agenda under Needs attention. Check what the agent already did before you use Run now. A recurring job keeps its next scheduled run.
+If Sidebots stops during a job, look in Today under Didn’t finish. Check what the agent already did before you use Run now. A recurring job keeps its next scheduled run.
 
 ## Who pays for the model
 
@@ -168,15 +182,17 @@ Anthropic's terms decide which you may use. A subscription is for the subscriber
 
 ## Connections
 
-A connection is an app outside Sidebots that your agents use as you. Sidebots has three: Gmail, Google Calendar and Notion. You connect one once and all your agents have it, on either provider, on a subscription or an API key.
+A connection is an app outside Sidebots that your agents use as you. Sidebots has four: Gmail, Google Calendar, Google Drive and Notion. You connect one once and all your agents have it, on either provider, on a subscription or an API key.
 
-Choose **Settings → Connections** or ask an agent to connect an app. Connect opens Google’s account and permission page for Gmail or Calendar, or Notion’s workspace approval page. The system sign-in window returns you to the app you started from. Cancel closes the sign-in. Once connected, the account appears on your paired devices. Remove it from the same list.
+Choose **Settings → Connections** or ask an agent to connect an app. Connect opens Google’s account and permission page for Gmail, Calendar or Drive, or Notion’s workspace approval page. The system sign-in window returns you to the app you started from. Cancel closes the sign-in. Once connected, the account appears on your paired devices. Remove it from the same list.
 
 Sidebots never sees your password. The app's maker gives it a token for acting as you, which the server keeps in `~/.sidebots/connections.json`, readable only by your account. An agent's own commands can read that file, as they can any of your account's files, and on a server you share that is every person's agents. The token goes from the maker to your machine and nowhere else: the relay, the phone and the desktop app never hold it. What an agent reads from an app does go to the model it runs on, as everything an agent reads does.
 
 Google identifies the app by its OAuth client ID. For your own build, create an [iOS client for each Apple bundle identifier](https://developers.google.com/identity/sign-in/ios/start-integrating), including `app.sidebots.desktop` for Mac. Set `SIDEBOTS_GOOGLE_CLIENT` when building the phone app and starting the server. Set `SIDEBOTS_GOOGLE_MAC_CLIENT` on the server for Mac. The server defaults to the bundled Google client ID and uses the phone ID for both devices when no separate Mac ID is supplied. A refresh uses the client that opened the connection.
 
-Enable the Gmail and Google Calendar APIs. Add `gmail.readonly`, `gmail.send`, `calendar.events` and `calendar.calendarlist.readonly` to the consent screen. If the project is in testing, add yourself as a test user. Public access to restricted Gmail data requires Google review.
+Enable the Gmail, Google Calendar and Google Drive APIs. Add `gmail.readonly`, `gmail.send`, `calendar.events`, `calendar.calendarlist.readonly` and `drive.readonly` to the consent screen. If the project is in testing, add yourself as a test user. Public access to restricted Gmail and Drive data requires Google review.
+
+Google Drive is read-only. Agents search your own files and the shared drives you are in, and read a Google Doc as Markdown, the first tab of a Google Sheet as CSV, the words of Google Slides, and text files such as CSV or JSON, 40,000 characters at a time and no more than the first 10 MB of a file. For any other file, such as a PDF or an image, an agent gets its name, kind and link.
 
 Notion's tools are Notion's own. Notion runs a server that gives them, as [MCP](https://modelcontextprotocol.io), and Sidebots hands that server to Claude Code or Codex with your sign-in, so your agents have whichever tools Notion offers that day. A sign-in to Notion names no client id that Notion handed out. It names the address of a file, [sidebots.app/oauth-client.json](https://sidebots.app/oauth-client.json), which says what Sidebots is and where a sign-in may come back to, and Notion reads the file. Your own build signs in with the same file.
 

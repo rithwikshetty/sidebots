@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { Stack } from "expo-router";
+import { Stack, useNavigation } from "expo-router";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
 import type { Connected } from "@server/contract";
 import { BrandLogo } from "@/components/BrandLogo";
 import { FadingText } from "@/components/FadingText";
 import { Rule, Section } from "@/components/Section";
+import { SheetDone } from "@/components/SheetBar";
 import { confirmRemoveConnection, problem } from "@/lib/alerts";
 import { ApiError, UPDATE } from "@/lib/api";
 import { haptics } from "@/lib/haptics";
@@ -14,7 +15,8 @@ import { connect, loadConnections, useConnections, useSignIn } from "@/lib/state
 import { useTheme } from "@/lib/theme";
 
 /**
- * The apps the person's agents can use as them, which Settings opens:
+ * The apps the person's agents can use as them, which Settings opens, and
+ * Today opens as a sheet of its own with Done:
  * each with its logo and what connecting it lets the agents do, or the account it is
  * connected as, and a button that connects it through the app's own sign-in
  * or removes it. It opens on what the phone last had, and what the computer
@@ -22,6 +24,7 @@ import { useTheme } from "@/lib/theme";
  */
 export default function ConnectionsPage() {
   const theme = useTheme();
+  const first = useNavigation().getState()?.index === 0;
   const connections = useConnections();
   const [failure, setFailure] = useState<string | null>(null);
   useEffect(() => {
@@ -34,6 +37,7 @@ export default function ConnectionsPage() {
   return (
     <>
       <Stack.Title>Connections</Stack.Title>
+      {first ? <SheetDone /> : null}
       <LayoutAnimationConfig skipEntering>
         <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.page}>
           {connections ? (

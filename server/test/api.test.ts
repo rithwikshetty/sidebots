@@ -510,6 +510,8 @@ test("the event stream carries the agents the person adds, changes and deletes o
   const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
   const hers = (await call(HER, "POST", "/agents", { name: "Garden", avatarId: "moss" })).json;
   await call(HER, "PATCH", `/agents/${hers.id}`, { muted: true });
+  await call(HER, "PUT", "/shared-memory", { text: "Private" });
+  await call(otherPhone, "PUT", "/shared-memory", { text: "Our notes" });
   const added = (await call(otherPhone, "POST", "/agents", { name: "Theo", avatarId: "mochi" })).json;
   const changed = (await call(otherPhone, "PATCH", `/agents/${added.id}`, { name: "Theodore", muted: true, hidden: true })).json;
   // A change that names nothing to change, or reads a chat, tells nobody.
@@ -526,7 +528,8 @@ test("the event stream carries the agents the person adds, changes and deletes o
     .map((line) => JSON.parse(line.slice(6)));
   assert.deepEqual([changed.name, changed.muted, changed.hidden], ["Theodore", true, true]);
   assert.deepEqual(events, [
-    { message: null, agent: { ...added, latest: null, working: false, work: [], unread: 0, waiting_on: null } },
+    { shared_memory: "Our notes" },
+    { message: null, agent: { ...added, attention: null, result: null, has_jobs: false, running_job: null, next_job: null, failed_job: null, latest: null, working: false, work: [], unread: 0, waiting_on: null } },
     { message: null, agent: changed },
     { deleted: added.id },
   ]);
@@ -2611,7 +2614,7 @@ test("an agent asks another, which answers in a turn of its own, and the first t
   );
   // What Mochi asked is in Cog's chat too.
   assert.deepEqual((await chat(cog.id)).map((message) => message.id), [asked.id]);
-  assert.equal(prompts[1], "Mochi, another of Alex's agents, sent you the message below. Alex didn't write it. Your reply goes back to Mochi and not to Alex, so say what Mochi needs.\n\nWhat did the shop quote?");
+  assert.equal(prompts[1], "Mochi, another of Alex's agents, sent you the message below. Alex didn't write it. Your reply goes back to Mochi and not to Alex, so say what Mochi needs, and files you send with `send_files` go back with it.\n\nWhat did the shop quote?");
 
   release();
   await queue.kick(cog.id);
@@ -2631,6 +2634,117 @@ test("an agent asks another, which answers in a turn of its own, and the first t
   assert.deepEqual([done.Cog.working, done.Cog.unread, done.Cog.latest], [false, 0, null]);
   await pushed();
   assert.deepEqual(sent.map((notice) => [notice.title, notice.body]), [["Mochi", "It's sorted: £85."]]);
+});
+
+test("an agent hands another its own files with what it asks, and gets back the files made for it with the answer", async () => {
+  const prompts: string[] = [];
+  const { home, queue, call, say, mochi, cog, chat } = await twoAgents(async (turn, cogs) => {
+    prompts.push(turn.prompt.text);
+    if (turn.prompt.text === "sum my receipts") {
+      assert.equal(toolsFor(turn).find((tool) => tool.name === "ask_agent")?.checked, "reads");
+      writeFileSync(join(turn.cwd, "receipts.csv"), "fuel,85\n");
+      writeFileSync(join(home, "elsewhere.csv"), "not Mochi's");
+      assert.equal(turn.askAgent("Cog", "Sum these.", ["missing.csv"]), "There is no file at missing.csv in your home folder. Nothing was sent, so ask again with the right paths.");
+      assert.equal(turn.askAgent("Cog", "Sum these.", ["../../elsewhere.csv"]), "There is no file at ../../elsewhere.csv in your home folder. Nothing was sent, so ask again with the right paths.");
+      assert.match(turn.askAgent("Cog", "Sum these.", ["receipts.csv"]), /^Sent to Cog\./);
+      return reply("I've asked Cog.");
+    }
+    if (cogs) {
+      const [, path] = /in your home folder: (\S+)$/.exec(turn.prompt.text)!;
+      assert.equal(readFileSync(join(turn.cwd, path), "utf8"), "fuel,85\n");
+      writeFileSync(join(turn.cwd, "total.txt"), "85");
+      assert.match(turn.sendFiles(["../../elsewhere.csv"]), /Nothing was added/);
+      turn.sendFiles(["total.txt"]);
+      return reply("The total is 85.", "session-cog");
+    }
+    return reply("Your receipts come to 85.");
+  });
+  const ruby = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json as { id: string };
+
+  await say(ME, mochi.id, "sum my receipts");
+  await queue.kick(mochi.id);
+  await queue.kick(cog.id);
+  await queue.kick(mochi.id);
+
+  const messages = await chat(mochi.id);
+  const asked = messages.find((message) => message.agent_id === mochi.id && message.peer_id === cog.id)!;
+  const answered = messages.find((message) => message.agent_id === cog.id)!;
+  const done = messages.at(-1)!;
+  assert.deepEqual([asked.body, asked.peer_id, answered.agent_id, answered.reply_to, done.body], ["Sum these.", cog.id, cog.id, asked.id, "Your receipts come to 85."]);
+  assert.match(asked.attachments[0], /^attachments\/\w{8}-receipts\.csv$/);
+  assert.match(answered.attachments[0], /^attachments\/\w{8}-total\.txt$/);
+  assert.equal(prompts[1], `Mochi, another of Alex's agents, sent you the message below. Alex didn't write it. Your reply goes back to Mochi and not to Alex, so say what Mochi needs, and files you send with \`send_files\` go back with it.\n\nSum these.\n\nSent with this message, in your home folder: ${asked.attachments[0]}`);
+  assert.equal(prompts[2], `Cog answered what you asked it ("Sum these."):\n\nThe total is 85.\n\nSent with this message, in your home folder: ${answered.attachments[0]}\n\nSend Alex the ones they should have with \`send_files\`.`);
+  const homes = { mochi: join(home, "agents", mochi.id), cog: join(home, "agents", cog.id) };
+  for (const folder of Object.values(homes)) for (const path of [asked.attachments[0], answered.attachments[0]]) assert.ok(existsSync(join(folder, path)));
+  assert.deepEqual(readdirSync(join(home, "agents", ruby.id, "attachments")), []);
+  const name = answered.attachments[0].slice("attachments/".length);
+  assert.equal((await call(ME, "GET", `/agents/${cog.id}/attachments/${name}`)).status, 200);
+  assert.equal((await call(HER, "GET", `/agents/${cog.id}/attachments/${name}`)).status, 404);
+});
+
+test("the person's shared memory reaches each of their agents once a session, again when it changes, and in a job's run, and no one else's", async () => {
+  const prompts: string[] = [];
+  const { queue, call, say } = setup(async (turn) => {
+    prompts.push(turn.prompt.text);
+    if (turn.prompt.text.endsWith("tidy up")) turn.compacted();
+    return reply("OK.", turn.keepSession ? "session-1" : "job-session");
+  });
+  const mochi = (await call(ME, "POST", "/agents", { name: "Mochi", avatarId: "mochi" })).json as { id: string };
+  const cog = (await call(ME, "POST", "/agents", { name: "Cog", avatarId: "cog" })).json as { id: string };
+  const pip = (await call(HER, "POST", "/agents", { name: "Pip", avatarId: "hop" })).json as { id: string };
+  const said = async (agentId: string, text: string, who = ME) => {
+    await say(who, agentId, text);
+    await queue.kick(agentId);
+    return prompts.at(-1)!;
+  };
+  const kept = async (who: string, agentId: string) => (await call(who, "GET", `/agents/${agentId}/about`)).json.shared_memory;
+
+  assert.equal(await kept(ME, mochi.id), "");
+  assert.equal(await said(mochi.id, "hi"), "hi");
+
+  assert.deepEqual((await call(ME, "PUT", "/shared-memory", { text: "x".repeat(4001) })).json, { error: "Shared memory holds up to 4000 characters." });
+  assert.equal((await call(ME, "PUT", "/shared-memory", {})).status, 400);
+  assert.deepEqual((await call(ME, "PUT", "/shared-memory", { text: " I live in Melbourne.\r\nCall me Al. " })).json, { text: "I live in Melbourne.\nCall me Al." });
+  assert.deepEqual([await kept(ME, mochi.id), await kept(ME, cog.id), await kept(HER, pip.id)], ["I live in Melbourne.\nCall me Al.", "I live in Melbourne.\nCall me Al.", ""]);
+
+  assert.equal(await said(mochi.id, "where do I live?"), "Alex keeps this shared memory for all their agents. It takes the place of any you were given before. Only Alex changes it, so tell them when something in it looks out of date.\n\n```\nI live in Melbourne.\nCall me Al.\n```\n\nwhere do I live?");
+  assert.equal(await said(mochi.id, "thanks"), "thanks");
+  assert.match(await said(cog.id, "hello"), /^Alex keeps this shared memory[^]*I live in Melbourne\.[^]*\n\nhello$/);
+  assert.equal(await said(pip.id, "hello", HER), "hello");
+
+  await call(ME, "PUT", "/shared-memory", { text: "I live in Sydney." });
+  assert.match(await said(mochi.id, "and now?"), /I live in Sydney\.\n```\n\nand now\?$/);
+  assert.equal(await said(mochi.id, "tidy up"), "tidy up");
+  assert.match(await said(mochi.id, "still?"), /I live in Sydney\.\n```\n\nstill\?$/);
+
+  await call(ME, "PUT", "/shared-memory", { text: "" });
+  assert.equal(await said(mochi.id, "forget it"), "Alex cleared the shared memory they keep for all their agents. Leave aside what it said before.\n\nforget it");
+  assert.equal(await said(mochi.id, "ok"), "ok");
+
+  await call(ME, "PUT", "/shared-memory", { text: "I live in Perth." });
+  const job = (await call(ME, "POST", `/agents/${cog.id}/jobs`, { title: "Weather", what: "Check the weather.", schedule: { type: "every", minutes: 60 } })).json as Job;
+  await call(ME, "POST", `/agents/${cog.id}/jobs/${job.id}/run`);
+  await queue.kick(cog.id);
+  assert.match(prompts.at(-1)!, /^Alex keeps this shared memory[^]*I live in Perth\.\n```\n\nThis is a run of one of your jobs/);
+});
+
+test("a shared memory save over text that changed since the editor opened is refused with what is kept now", async () => {
+  const { call } = setup(async () => reply("OK."));
+  const mochi = (await call(ME, "POST", "/agents", { name: "Mochi", avatarId: "mochi" })).json as { id: string };
+  const kept = async () => (await call(ME, "GET", `/agents/${mochi.id}/about`)).json.shared_memory;
+
+  assert.deepEqual((await call(ME, "PUT", "/shared-memory", { text: "I live in Melbourne.", base: "" })).json, { text: "I live in Melbourne." });
+  const refused = await call(ME, "PUT", "/shared-memory", { text: "I live in Sydney.", base: "" });
+  assert.equal(refused.status, 409);
+  assert.deepEqual(refused.json, { error: "Shared memory changed elsewhere while you were editing. Save again to replace it with yours, or cancel to see the new version.", text: "I live in Melbourne." });
+  assert.equal(await kept(), "I live in Melbourne.");
+
+  assert.deepEqual((await call(ME, "PUT", "/shared-memory", { text: " I live in Melbourne. ", base: "" })).json, { text: "I live in Melbourne." });
+  assert.deepEqual((await call(ME, "PUT", "/shared-memory", { text: "I live in Sydney.", base: "I live in Melbourne." })).json, { text: "I live in Sydney." });
+  assert.deepEqual((await call(ME, "PUT", "/shared-memory", { text: "I live in Perth." })).json, { text: "I live in Perth." });
+  assert.deepEqual((await call(HER, "PUT", "/shared-memory", { text: "Ours.", base: "" })).json, { text: "Ours." });
+  assert.equal(await kept(), "I live in Perth.");
 });
 
 test("an agent waiting on a nested request keeps each caller's replies and permissions separate", async () => {
@@ -3047,6 +3161,7 @@ test("an agent asks for a connection, the person makes it by signing in on their
     [
       [{ connection: "gmail", name: "Gmail", allows: "Your agents can search, read and send your mail.", account: null }, "#EA4335", true],
       [{ connection: "calendar", name: "Google Calendar", allows: "Your agents can read your calendars, and add, change and remove their events.", account: null }, "#4285F4", true],
+      [{ connection: "drive", name: "Google Drive", allows: "Your agents can search and read your files in Google Drive. They can't change them.", account: null }, "#4285F4", true],
       [{ connection: "notion", name: "Notion", allows: "Your agents can search and read your Notion, and add to it and change it.", account: null }, null, true],
     ],
   );
@@ -3249,6 +3364,78 @@ test("scheduled Gmail checks only start a turn for new matches, manual runs bypa
   assert.equal(queries.length, 7);
 });
 
+test("scheduled meeting checks start a run once for each meeting about to start, and a job waits for mail or for meetings, not both", async () => {
+  let time = Date.now();
+  const runs: string[] = [];
+  const said: string[] = [];
+  const { store, call, queue, web, say } = setup(async (turn) => {
+    if (turn.prompt.text.startsWith("job ")) return reply(turn.scheduleJob(JSON.parse(turn.prompt.text.slice(4))));
+    time += 3 * 60_000;
+    runs.push(turn.prompt.text);
+    return reply("SILENT");
+  }, () => time);
+  const person = store.personByName(ME)!;
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  store.setConnection(person.id, "calendar", { account: "alex@example.com", token: "refresh" });
+  const meeting = (id: string, start: number) => ({ id, start: { dateTime: new Date(start).toISOString() }, end: { dateTime: new Date(start + 30 * 60_000).toISOString() } });
+  let events = [meeting("m1", time + 12 * 60_000)];
+  let refuse = false;
+  web.request = async (url) => {
+    if (url.endsWith("/token")) return Response.json({ access_token: "access", expires_in: 3600, scope: "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly" });
+    if (url.includes("/calendarList")) return Response.json({ items: [{ id: "alex@example.com", primary: true, selected: true }] });
+    return refuse ? Response.json({ error: { message: "Unavailable" } }, { status: 503 }) : Response.json({ items: events });
+  };
+  const ask = async (request: object) => {
+    await say(ME, agent.id, `job ${JSON.stringify(request)}`);
+    await queue.kick(agent.id);
+    said.push(store.messages(agent.id).at(-1)!.body);
+  };
+  await ask({ title: "Prep", what: "Prepare me.", every_minutes: 20, meeting_minutes: 15 });
+  assert.match(said.at(-1)!, /^Check at least every 15 minutes/);
+  await ask({ title: "Prep", what: "Prepare me.", every_minutes: 10, meeting_minutes: 15, gmail_query: "from:anna" });
+  assert.match(said.at(-1)!, /^A job waits for new mail or for meetings, not both/);
+  await ask({ title: "Prep", what: "Prepare me.", once_at: "2099-01-01T09:00", meeting_minutes: 15 });
+  assert.match(said.at(-1)!, /^Prepare for meetings with a repeating job/);
+  await ask({ title: "Prep", what: "Prepare me.", every_minutes: 10, meeting_minutes: 15 });
+  assert.match(said.at(-1)!, /for each meeting 15 minutes before it starts/);
+  const [job] = store.jobs(agent.id);
+  assert.equal(job.meeting_minutes, 15);
+  const path = `/agents/${agent.id}/jobs/${job.id}`;
+  const current = () => store.job(agent.id, job.id)!;
+  const tick = async () => {
+    time = current().next_at!;
+    await queue.kick(agent.id);
+  };
+
+  const start = current().next_at!;
+  await tick();
+  assert.equal(current().next_at, start + 10 * 60_000);
+  assert.equal(runs.length, 1);
+  assert.match(runs[0], /Meetings that start within 15 minutes, which no run has had yet\. Read each with calendar_event: id m1 on calendar alex@example\.com\./);
+  events = [...events, meeting("m2", time + 30 * 60_000)];
+  await tick();
+  assert.equal(runs.length, 1);
+  assert.deepEqual([current().run_count, current().scheduled_runs], [1, 1]);
+  await tick();
+  assert.equal(runs.length, 2);
+  assert.match(runs[1], /calendar_event: id m2 on calendar alex@example\.com\.$/m);
+  refuse = true;
+  await tick();
+  assert.equal(current().last_run_status, "failed");
+  assert.match(current().last_run_error!, /^Couldn't check Google Calendar\. .*Unavailable/);
+  refuse = false;
+
+  await call(ME, "POST", path + "/run");
+  await queue.kick(agent.id);
+  assert.equal(runs.length, 3);
+  assert.doesNotMatch(runs[2], /Meetings that start/);
+  assert.equal((await call(ME, "PATCH", path, { meeting_minutes: 0 })).status, 400);
+  assert.equal((await call(ME, "PATCH", path, { gmail_query: "from:anna" })).status, 400);
+  const switched = (await call(ME, "PATCH", path, { gmail_query: "from:anna", meeting_minutes: null })).json;
+  assert.deepEqual([switched.gmail_query, switched.meeting_minutes], ["from:anna", null]);
+  assert.equal(store.lastCheck(job.id), undefined);
+});
+
 test("a pause during a Gmail check prevents dispatch and leaves the matching mail for the next check", async () => {
   const { store, queue, connections } = setup(async () => reply("unexpected turn"));
   const person = store.personByName(ME)!;
@@ -3260,7 +3447,7 @@ test("a pause during a Gmail check prevents dispatch and leaves the matching mai
   };
   await queue.kick(agent.id);
   assert.equal(store.job(agent.id, job.id)?.run_count, 0);
-  assert.equal(store.mailCheck(job.id), undefined);
+  assert.equal(store.lastCheck(job.id), undefined);
   assert.deepEqual(store.messages(agent.id), []);
 });
 
@@ -3431,4 +3618,69 @@ test("stopping while reading an answer cancels follow-up questions for that requ
   await queue.kick(mochi.id);
   assert.equal((await rows()).Mochi.waiting_on, null);
   assert.equal((await chat(mochi.id)).at(-1)?.body, "Stopped");
+});
+
+test("a person can continue interrupted background work from its latest update without replay on restart", async () => {
+  const prompts: string[] = [];
+  let at = 100_000;
+  const { store, queue, call } = setup(async (turn) => {
+    prompts.push(turn.prompt.text);
+    at += 61_000;
+    assert.match(turn.sendUpdate!("Checked the last receipt"), /Sent/);
+    return reply("Finished.");
+  }, () => at);
+  const agent = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json;
+  const question: Question = { kind: "work", title: "Suggestion", what: "Prepare receipts", detail: "Match each receipt to the invoice.", facts: [] };
+  const work = store.addMessage(agent.id, "agent", "Receipts", "running", { interim: true, question, ask: "allowed" });
+  store.addMessage(agent.id, "agent", "Matched two", "done", { interim: true, requestId: work.id });
+  store.addMessage(agent.id, "agent", "Matched four", "done", { interim: true, requestId: work.id });
+  store.addMessage(agent.id, "agent", "Unrelated", "done", { interim: true, requestId: "other" });
+  queue.recover();
+  queue.recover();
+  assert.deepEqual(prompts, []);
+  const offers = store.waitingSuggestions(agent.id);
+  assert.equal(offers.length, 1);
+  assert.equal(offers[0].question?.detail, question.detail);
+  store.closeSuggestions(agent.id);
+  assert.deepEqual(store.waitingSuggestions(agent.id), offers);
+  assert.equal(queue.answer(agent.id, offers[0].id, true), true);
+  assert.equal(queue.answer(agent.id, offers[0].id, true), false);
+  await queue.kick(agent.id);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /Matched four/);
+  assert.doesNotMatch(prompts[0], /Matched two|Unrelated/);
+  const update = store.messages(agent.id).at(-2)!;
+  assert.deepEqual([update.body, update.interim, update.job_id], ["Checked the last receipt", true, offers[0].id]);
+  assert.equal(store.message(agent.id, offers[0].id)?.status, "done");
+});
+
+
+test("removing a phone from the Mac cuts off an already open memory stream", { timeout: 2000 }, async () => {
+  const { store, app, phoneOf } = setup(async () => reply("ok"));
+  const headers = phoneOf(ME);
+  const reader = (await app.request("/events", { headers })).body!.pipeThrough(new TextDecoderStream()).getReader();
+  assert.match((await reader.read()).value!, /event: ping/);
+  const device = store.deviceByKey(headers.Authorization.slice(7))!;
+  store.removeDevice(device.id);
+  store.setSharedMemory(device.person_id, "Private");
+  assert.equal((await reader.read()).done, true);
+});
+
+test("typed and voice inputs queued together get separate turns and reply owners", async () => {
+  const prompts: string[] = [];
+  const { queue, store } = setup(async (turn) => {
+    const voice = turn.prompt.text.endsWith("Spoken question");
+    assert.equal(!!turn.followUps, !voice);
+    assert.deepEqual(turn.followUps?.take() ?? [], []);
+    prompts.push(turn.prompt.text);
+    return reply(voice ? "Spoken result" : "Typed result");
+  });
+  const person = store.personByName(ME)!;
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  const typed = store.addMessage(agent.id, "person", "Typed question", "queued");
+  const spoken = store.addMessage(agent.id, "person", "Spoken question", "queued", { requestId: "call-delegation" });
+  await queue.kick(agent.id);
+  assert.equal(prompts.length, 2);
+  const results = store.messages(agent.id).filter((message) => message.sender === "agent");
+  assert.deepEqual(results.map((item) => [item.body, store.requestOf(item.id)]), [["Typed result", typed.id], ["Spoken result", spoken.id]]);
 });

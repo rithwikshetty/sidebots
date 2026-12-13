@@ -1,10 +1,12 @@
 import { memo, useState, type KeyboardEvent } from "react";
-import { ChevronRight, Laptop, Plus, Search, Settings } from "lucide-react";
+import { ChevronRight, Laptop, Plus, Search, Settings, Sun } from "lucide-react";
+import { needsYou, today } from "@client/today.ts";
 import { cn } from "../lib/cn.ts";
 import { UPDATE, useAgents, useAvatars, useBehind, useConnection, useOnline, type Behind } from "../lib/store.ts";
-import { openChat, openNewAgent, openSearch, closeSearch, openSettings, useOpenChat, useSearching } from "../lib/view.ts";
-import { shortcut } from "../lib/window.ts";
+import { closeChat, openChat, openNewAgent, openSearch, closeSearch, openSettings, useOpenChat, useSearching } from "../lib/view.ts";
+import { mac, shortcut, useToday } from "../lib/window.ts";
 import { IconButton } from "../ui/Button.tsx";
+import { Tooltip } from "../ui/Tooltip.tsx";
 import { RetryButton } from "./Screens.tsx";
 import { AgentRow } from "./SidebarRow.tsx";
 import { SidebarSearch } from "./SidebarSearch.tsx";
@@ -18,9 +20,11 @@ const BEHIND_NOTE: Record<Behind, string> = {
 
 /**
  * The person's agents, in a column at the left of the window. Its top bar
- * shows the wordmark above Search and New agent. Each row opens its agent's chat, and the open
- * chat's row is marked. Hidden agents wait under a line at the list's end,
- * which a click opens, and stay open or closed as the person left them while
+ * shows the wordmark above Today, the page shown while no chat is open, with
+ * a count of what waits on the person, then Search and New agent. Each row opens its
+ * agent's chat, and the open chat's row is marked, or Today's while none is.
+ * Hidden agents wait under a line at the list's end, which a click opens, and
+ * stay open or closed as the person left them while
  * search takes the agents' place. When the server on this computer and this
  * app speak different versions of the contract, a few words saying which to
  * update take the agents' place. At its foot are the computer and whether the
@@ -39,6 +43,7 @@ export const Sidebar = memo(function Sidebar() {
       <TopBar>
         <span className="text-lg font-semibold tracking-tight">Sidebots</span>
       </TopBar>
+      {behind ? null : <TodayRow />}
       <div className="flex shrink-0 items-center gap-1 py-2 pr-3 pl-4">
         <h2 className="flex-1 text-xs font-semibold text-ink2">{searching ? "Search" : "Agents"}</h2>
         {behind || empty ? null : (
@@ -51,6 +56,32 @@ export const Sidebar = memo(function Sidebar() {
     </nav>
   );
 });
+
+function TodayRow() {
+  const agents = useAgents();
+  const current = useOpenChat() === null;
+  const needs = needsYou(today(agents, useToday()));
+  return (
+    <Tooltip label="Today" shortcut={shortcut("T")} side="right">
+      <button
+        type="button"
+        aria-current={current || undefined}
+        aria-keyshortcuts={mac ? "Meta+T" : "Control+T"}
+        onClick={closeChat}
+        className="mx-2 flex h-8 shrink-0 items-center gap-2 rounded-md px-2 text-sm text-ink transition-colors duration-150 ease-out hover:bg-hover focus-visible:-outline-offset-2 active:bg-press aria-[current=true]:bg-press aria-[current=true]:font-semibold"
+        data-testid="today-button"
+      >
+        <Sun aria-hidden className="size-4 shrink-0" strokeWidth={2.25} />
+        <span className="flex-1 text-left">Today</span>
+        {needs ? (
+          <span aria-label={`${needs} need you`} className="grid h-[18px] min-w-[18px] place-items-center rounded-full bg-tint px-1.5 text-2xs font-semibold text-on-tint tabular-nums">
+            {needs > 99 ? "99+" : needs}
+          </span>
+        ) : null}
+      </button>
+    </Tooltip>
+  );
+}
 
 /** The agents as rows, the ones the person hid under a line at the end. */
 function AgentList({ behind, showHidden, onShowHidden }: { behind: Behind | null; showHidden: boolean; onShowHidden: (shown: boolean) => void }) {

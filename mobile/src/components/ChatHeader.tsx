@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { CalendarClock, ChevronDown, ChevronLeft, Ellipsis } from "lucide-react-native";
+import { CalendarClock, ChevronDown, ChevronLeft, Ellipsis, Phone } from "lucide-react-native";
 import type { AvatarState } from "@server/contract";
 import { Glass } from "@/components/Glass";
 import { AvatarView } from "@/components/AvatarView";
@@ -28,14 +28,20 @@ const MENU_ACTIONS: MessageMenuAction[] = [
   { id: "fresh-start", title: "Fresh start", subtitle: "Clears what the agent has in mind. Your chat and its memory stay.", systemImage: "sparkles" },
 ];
 
-export function ChatHeader({ name, avatarId, avatarState, dimmed, unread = 0, onMenu, onAbout, onJobs, onFreshStart }: {
+/**
+ * The top of a chat. Its phone calls the agent, and rests while a call with
+ * another agent is on; a call with this one shows in the call bar below.
+ */
+export function ChatHeader({ name, avatarId, avatarState, dimmed, unread = 0, call, onMenu, onAbout, onCall, onJobs, onFreshStart }: {
   name: string;
   avatarId: string;
   avatarState: AvatarState;
   dimmed: boolean;
   unread?: number;
+  call: "none" | "here" | "elsewhere";
   onMenu?: () => void;
   onAbout: () => void;
+  onCall: () => void;
   onJobs: () => void;
   onFreshStart: () => void;
 }) {
@@ -74,6 +80,18 @@ export function ChatHeader({ name, avatarId, avatarState, dimmed, unread = 0, on
           <Text numberOfLines={1} maxFontSizeMultiplier={1.4} style={[styles.agent, { color: theme.ink }]}>{name}</Text>
           <ChevronDown size={14} color={theme.ink2} />
         </Pressable>
+        <View style={styles.space} />
+        {call === "here" ? null : (
+          <Pressable
+            onPress={onCall}
+            disabled={call === "elsewhere" || dimmed}
+            accessibilityRole="button"
+            accessibilityLabel={call === "elsewhere" ? "On a call with another agent" : `Call ${name}`}
+            accessibilityState={{ disabled: call === "elsewhere" || dimmed }}
+            style={({ pressed }) => [styles.button, { opacity: call === "elsewhere" || dimmed ? 0.35 : pressed ? 0.5 : 1 }]}>
+            <Phone size={20} color={theme.ink} />
+          </Pressable>
+        )}
         <Pressable
           onPress={onJobs}
           accessibilityRole="button"
@@ -120,7 +138,8 @@ const styles = StyleSheet.create({
   button: { width: BAR_HEIGHT, height: BAR_HEIGHT, alignItems: "center", justifyContent: "center" },
   title: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: BAR_HEIGHT, flexShrink: 1 },
   agent: { flexShrink: 1, fontSize: 17, fontWeight: "600", letterSpacing: -0.35 },
-  jobs: { flexDirection: "row", alignItems: "center", gap: 6, minWidth: BAR_HEIGHT, minHeight: BAR_HEIGHT, marginLeft: "auto", paddingHorizontal: 8, justifyContent: "center" },
+  space: { flexGrow: 1 },
+  jobs: { flexDirection: "row", alignItems: "center", gap: 6, minWidth: BAR_HEIGHT, minHeight: BAR_HEIGHT, paddingHorizontal: 8, justifyContent: "center" },
   jobsText: { fontSize: 15, fontWeight: "500" },
   count: { position: "absolute", top: -2, right: 0, minWidth: 19, minHeight: 19, borderRadius: 12, paddingHorizontal: 4, alignItems: "center", justifyContent: "center" },
   countText: { fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] },

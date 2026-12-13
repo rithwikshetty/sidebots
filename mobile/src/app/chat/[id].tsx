@@ -13,6 +13,7 @@ import { preview } from "@client/messages";
 import { WORK, stacksIn, workBeside, type Stacked } from "@client/suggestions";
 import { dayLabel, listTime, sameDay } from "@client/time";
 import { AskCard } from "@/components/AskCard";
+import { CALL_BAR_SPACE, CallBar } from "@/components/CallBar";
 import { Byline, ChatBubble } from "@/components/ChatBubble";
 import { CHAT_HEADER_HEIGHT, ChatHeader, HEADER_CLEARANCE } from "@/components/ChatHeader";
 import { Composer } from "@/components/Composer";
@@ -33,6 +34,7 @@ import { pick, type PickSource } from "@/lib/files";
 import { haptics } from "@/lib/haptics";
 import { useAppActive, useReadingMargin, useSideMenu, useSplit, useToday } from "@/lib/layout";
 import { useWorkingLine } from "@/lib/lines";
+import { startCall, useVoice, voice } from "@/lib/voice";
 import { HIDE, MOVE, SHOW, arrive } from "@/lib/motion";
 import { askForPush, showChatOnScreen, unreadOf, useOpenChat, type OpenChat } from "@/lib/push";
 import { answerAsk, backToNewest, connect, freshStart, loadAbout, loadMessages, loadOlder, markRead, newestPage, resend, send, stop, updateDraft, useAbout, useAgent, useAgents, useChatColor, useDraft, useHole, useMessages, useOnline, useOutgoing } from "@/lib/state";
@@ -68,6 +70,9 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
   // What the person's other agents sent that they haven't read, which the menu's button counts.
   const elsewhere = unreadOf(useAgents(), agent.id);
   const margin = useReadingMargin();
+  const voiceCall = useVoice();
+  const call = voiceCall.status === "idle" ? "none" : voiceCall.agentId === agent.id ? "here" : "elsewhere";
+  useEffect(() => () => voice.endWith(agent.id), [agent.id]);
   const avatarState = avatarStateOf(agent);
   const today = useToday();
   const chat = useMessages(agent.id);
@@ -256,7 +261,7 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
       });
     }
     try {
-      const added = await pick(source, MAX_FILES - picked.length);
+      const added = await pick(source, picked);
       if (!added.length) return;
       updateDraft(agent.id, (current) => {
         const files = [...current.files, ...added].slice(0, MAX_FILES);
@@ -310,7 +315,7 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
           list.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
         }}
         // Upside down, the list's header is its foot, and its bottom padding is the room at the top of the screen for the floating header.
-        contentContainerStyle={{ paddingBottom: insets.top + CHAT_HEADER_HEIGHT + HEADER_CLEARANCE, paddingHorizontal: margin }}
+        contentContainerStyle={{ paddingBottom: insets.top + CHAT_HEADER_HEIGHT + HEADER_CLEARANCE + (call === "here" ? CALL_BAR_SPACE : 0), paddingHorizontal: margin }}
         ListHeaderComponent={
           <View>
             <View style={styles.foot}>
@@ -380,11 +385,14 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
         avatarState={online ? (avatarState === "replied" ? "resting" : avatarState) : "resting"}
         dimmed={!online}
         unread={elsewhere}
+        call={call}
         onMenu={split ? undefined : menu.open}
         onAbout={() => router.push(`/agent/${agent.id}`)}
+        onCall={() => startCall(agent.id)}
         onJobs={() => router.push({ pathname: "/agent/[id]", params: { id: agent.id, tab: "jobs" } })}
         onFreshStart={() => void freshStart(agent.id).catch((failure) => problem("Couldn't start fresh", failure))}
       />
+      <CallBar agentId={agent.id} />
       <KeyboardStickyView offset={{ closed: 0, opened: keyboardOffset }} style={styles.sticky}>
         {/* The composer's strip is the page colour, as Assist's, so the messages pass under it instead of showing through. */}
         <View style={{ paddingBottom: insets.bottom, paddingHorizontal: margin, backgroundColor: theme.bg }} onLayout={(event) => setComposerHeight(Math.round(event.nativeEvent.layout.height))}>

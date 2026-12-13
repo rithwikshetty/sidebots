@@ -31,7 +31,8 @@ const config: ForgeConfig = {
     icon: "../mac/AppIcon.icns",
     appCategoryType: "public.app-category.productivity",
     asar: true,
-    extendInfo: { LSMinimumSystemVersion: "26.0" },
+    // The words the Mac shows when it asks for the microphone, which a voice call with an agent uses.
+    extendInfo: { LSMinimumSystemVersion: "26.0", NSMicrophoneUsageDescription: "Sidebots uses the microphone while you're on a voice call with an agent." },
     extraResource: process.platform === "darwin" ? [signIn] : [],
   },
   plugins: [

@@ -5,6 +5,7 @@ import { useSharedValue, type SharedValue } from "react-native-reanimated";
 import { Dictation } from "../../modules/dictation/src";
 import { problem } from "./alerts";
 import { haptics } from "./haptics";
+import { holdForDictation, onCall } from "./voice";
 
 /** Whether this phone can turn speech into text, which takes iOS 26. */
 export const canDictate = Dictation.isAvailable();
@@ -28,6 +29,8 @@ const NOISE_FLOOR = 10 ** (NOISE_FLOOR_DB / 20);
  * phone and resolves with the words, or with nothing when there were none or
  * it didn't work, which the person is told. `cancel` drops the recording, or
  * the text still being made from it. Either way the recording is deleted.
+ * It won't start while a voice call holds the microphone, and a call won't
+ * start while it listens.
  */
 export function useDictation(): {
   state: DictationState;
@@ -46,14 +49,17 @@ export function useDictation(): {
   // Counts cancels, so text made from a cancelled recording is dropped.
   const generation = useRef(0);
 
-  // Leaving the screen while it listens gives the microphone back. The recorder itself goes with the screen.
-  const listening = useRef(false);
-  useEffect(() => {
-    listening.current = state === "listening";
-  }, [state]);
+  // Whether it holds the microphone, from the moment it checks for a call until recording is off again.
+  const holding = useRef(false);
+  // Turns recording off, and only then lets a call have the microphone, so the change can't land in the call's audio.
+  const giveBack = () => {
+    holding.current = false;
+    return setAudioModeAsync({ allowsRecording: false }).finally(() => holdForDictation(false));
+  };
+  // Leaving the screen while it holds the microphone gives it back. The recorder itself goes with the screen.
   useEffect(
     () => () => {
-      if (listening.current) void setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+      if (holding.current) void giveBack().catch(() => {});
     },
     [],
   );
@@ -71,12 +77,18 @@ export function useDictation(): {
 
   // Stops the recorder and gives the microphone back, resolving with the recording.
   const release = async () => {
-    await recorder.stop();
-    await setAudioModeAsync({ allowsRecording: false });
+    try {
+      await recorder.stop();
+    } finally {
+      await giveBack();
+    }
     return recorder.uri;
   };
 
   const start = async () => {
+    if (onCall()) return problem("Couldn't start listening", new Error("Hang up the call to dictate."));
+    holding.current = true;
+    holdForDictation(true);
     try {
       const permission = await requestRecordingPermissionsAsync();
       if (!permission.granted) throw new Error("Allow Sidebots to use the microphone in Settings to dictate a message.");
@@ -93,6 +105,7 @@ export function useDictation(): {
       setState("listening");
       haptics.listen();
     } catch (failure) {
+      void giveBack().catch(() => {});
       problem("Couldn't start listening", failure);
     }
   };

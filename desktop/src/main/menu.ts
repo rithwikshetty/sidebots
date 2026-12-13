@@ -23,6 +23,7 @@ export function setMenu(run: (action: MenuAction) => void, development: boolean)
     {
       label: "View",
       submenu: [
+        { label: "Today", accelerator: "CmdOrCtrl+T", click: () => run("today") },
         { label: "Toggle Sidebar", accelerator: "CmdOrCtrl+B", click: () => run("toggle-sidebar") },
         { label: "Search", accelerator: "CmdOrCtrl+K", click: () => run("search") },
         { label: "Write a Message", accelerator: "CmdOrCtrl+/", click: () => run("write") },

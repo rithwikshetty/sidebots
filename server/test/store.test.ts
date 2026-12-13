@@ -57,7 +57,10 @@ test("what runs with every message, and with every look at the chat list or a ch
     assert.ok(sql, asks);
     return plan(sql);
   };
-  assert.match(served("order by rowid desc limit 1"), /INDEX messages_agent \(/);
+  assert.match(served("and not (interim = 1 and ask is not null) order by rowid desc limit 1"), /INDEX messages_agent \(/);
+  assert.match(served("ask = 'waiting' and interim = 0 order by rowid"), /INDEX messages_decision \(/);
+  assert.match(served("status = 'failed' and created_at >"), /INDEX messages_failure \(/);
+  assert.match(served("interim = 0 and status = 'done' order by rowid"), /INDEX messages_result \(/);
   assert.match(served("count(*) as unread"), /INDEX messages_agent_created \(/);
   assert.match(served("select 1 from messages"), /INDEX messages_unfinished \(/);
   assert.match(served("indexed by messages_unfinished"), /INDEX messages_unfinished \(/);
@@ -371,7 +374,9 @@ test("several that open a new database at once all open it", async () => {
   }
 });
 
-const BEFORE_SENDS = "alter table messages drop column request_id; drop index messages_send; alter table messages drop column send_id;";
+// Takes the jobs table back to before a job could wait for meetings, when what its checks found and why they failed were of Gmail alone.
+const BEFORE_MEETINGS = "alter table jobs drop column meeting_minutes; alter table jobs rename column last_check to gmail_check; alter table jobs rename column check_error to gmail_error;";
+const BEFORE_SENDS = "drop index messages_progress; alter table messages drop column request_id; drop index messages_send; alter table messages drop column send_id;";
 
 test("version 24 keeps chat history and sends, refreshes Codex tools once and retires a started job", () => {
   const { home, store, person, maya } = withAgents();
@@ -382,7 +387,7 @@ test("version 24 keeps chat history and sends, refreshes Codex tools once and re
   const first = store.addMessage(maya.id, "person", "hello", "done");
   store.close();
   const old = new DatabaseSync(join(home, "sidebots.sqlite"));
-  old.exec(`${BEFORE_SENDS} alter table jobs drop column scheduled_runs; alter table jobs drop column gmail_error; alter table jobs drop column gmail_check; alter table jobs drop column gmail_query;
+  old.exec(`${BEFORE_SENDS} ${BEFORE_MEETINGS} alter table jobs drop column scheduled_runs; drop index jobs_failed; alter table jobs drop column gmail_error; alter table jobs drop column gmail_check; alter table jobs drop column gmail_query;
     update jobs set last_run_status = 'running', last_run_at = 21;
     pragma user_version = 24`);
   old.close();
@@ -413,7 +418,7 @@ test("existing jobs keep their history and Codex sessions pick up calendar sched
   store.jobEnded(job.id, null, 10);
   store.close();
   const old = new DatabaseSync(join(home, "sidebots.sqlite"));
-  old.exec("alter table messages drop column request_id; alter table jobs drop column scheduled_runs; pragma user_version = 26");
+  old.exec(`${BEFORE_MEETINGS} drop index messages_progress; alter table messages drop column request_id; alter table jobs drop column scheduled_runs; pragma user_version = 26`);
   old.close();
 
   const upgraded = openStore(home);
@@ -426,6 +431,47 @@ test("existing jobs keep their history and Codex sessions pick up calendar sched
   const reopened = openStore(home);
   assert.equal(reopened.nextQueued(agent.id), undefined);
   reopened.close();
+});
+
+test("a Gmail job keeps what its last check found and why it failed once jobs can wait for meetings, and Codex sessions start fresh once for the new tools", () => {
+  const { home, store, person, maya } = withAgents();
+  store.addAccount(person.id, "codex", "/tmp/codex");
+  const codex = store.createAgent(person, "Ruby", "cog", "codex");
+  store.setSession(codex.id, "thread-1");
+  const job = store.addJob(maya.id, { title: "Invoices", what: "Check invoices.", schedule: { type: "every", minutes: 5 }, gmail_query: "subject:invoice", enabled: true }, 10);
+  const check = { account: "alex@example.com", at: 5, ids: ["one"] };
+  store.jobStarted(job.id, 5, false, check);
+  store.jobEnded(job.id, null, 10);
+  store.skipJob(job.id, 15, "Couldn't check Gmail. Offline");
+  store.close();
+  const old = new DatabaseSync(join(home, "sidebots.sqlite"));
+  old.exec(`${BEFORE_MEETINGS} pragma user_version = 29`);
+  old.close();
+
+  const upgraded = openStore(home);
+  const saved = upgraded.job(maya.id, job.id)!;
+  assert.deepEqual([saved.gmail_query, saved.meeting_minutes, saved.last_run_status, saved.last_run_error], ["subject:invoice", null, "failed", "Couldn't check Gmail. Offline"]);
+  assert.deepEqual(upgraded.lastCheck(job.id), check);
+  const refresh = upgraded.nextQueued(codex.id)!;
+  assert.equal(refresh.body, "Fresh start");
+  upgraded.setStatus(refresh.id, "done");
+  upgraded.close();
+  const reopened = openStore(home);
+  assert.equal(reopened.nextQueued(codex.id), undefined);
+  reopened.close();
+});
+
+test("a job's check starts afresh when its condition changes, and keeps the meetings it prepared for when only the minutes ahead change", () => {
+  const { store, maya } = withAgents();
+  const fields = { title: "Prep", what: "Prepare.", schedule: { type: "every" as const, minutes: 5 }, enabled: true };
+  const job = store.addJob(maya.id, { ...fields, meeting_minutes: 30 }, 10);
+  const check = { account: "alex@example.com", at: 5, ids: ["meeting 100"] };
+  store.jobStarted(job.id, 5, false, check);
+  store.updateJob(maya.id, job.id, { ...fields, meeting_minutes: 60 }, 10);
+  assert.deepEqual(store.lastCheck(job.id), check);
+  assert.equal(store.job(maya.id, job.id)?.meeting_minutes, 60);
+  store.updateJob(maya.id, job.id, { ...fields, gmail_query: "from:anna", meeting_minutes: null }, 10);
+  assert.equal(store.lastCheck(job.id), undefined);
 });
 
 // The jobs table as it was before jobs had titles, could be paused, and kept how their last run went.
@@ -600,6 +646,18 @@ test("a paused job doesn't come due, and a run that a stopped server left runnin
   assert.equal(after.next_at, 30 + 5 * 60_000);
 });
 
+test("a restart keeps meeting checks anchored to the Calendar search even after a slow response", () => {
+  const { home, store, maya } = withAgents();
+  const due = Date.UTC(2027, 0, 1, 9);
+  const job = store.addJob(maya.id, { title: "Brief", what: "Prepare.", schedule: { type: "every", minutes: 15 }, meeting_minutes: 15, enabled: true }, due);
+  store.jobStarted(job.id, due + 12_000, false, { account: "alex@example.com", at: due, ids: ["meeting"] });
+  store.close();
+  const reopened = openStore(home);
+  reopened.requeueInterrupted(due + 20_000);
+  assert.equal(reopened.job(maya.id, job.id)?.next_at, due + 15 * 60_000);
+  reopened.close();
+});
+
 test("the last scheduled start survives a restart even if the run never finished", () => {
   const { home, store, maya } = withAgents();
   const at = new Date(2027, 0, 1, 9).getTime();
@@ -674,4 +732,48 @@ test("restarting cancels only requests from the interrupted run of a recurring j
   assert.equal(saved.message(maya.id, interrupted.id)?.status, "failed");
   assert.equal(saved.message(maya.id, previous.id)?.status, "queued");
   saved.close();
+});
+
+test("Today keeps decisions until answered, failures until read, and completed results separate from chatter", () => {
+  const { store, maya, theo } = withAgents();
+  const shown = () => store.agentWithLatest(maya.id)!;
+  const result = store.addMessage(maya.id, "agent", "Your itinerary", "done");
+  const failed = store.addMessage(maya.id, "sidebots", "Interrupted", "failed");
+  const ask = store.addMessage(maya.id, "agent", "Allow?", "done", { ask: "waiting" });
+  store.addMessage(maya.id, "agent", "Draft", "done", { interim: true, ask: "waiting" });
+  store.addMessage(maya.id, "agent", "Ask Theo", "done", { peerId: theo.id });
+  store.addMessage(maya.id, "agent", "Working", "done", { interim: true });
+  assert.deepEqual(shown().result, result);
+  assert.deepEqual(shown().attention, ask);
+  store.answerAsk(ask.id, "allowed");
+  assert.deepEqual(shown().attention, failed);
+  store.markRead(maya.id);
+  assert.equal(shown().attention, null);
+  const pending = store.addMessage(maya.id, "agent", "Another", "done", { ask: "waiting" });
+  store.markRead(maya.id);
+  assert.deepEqual(shown().attention, pending);
+  store.close();
+});
+
+test("Today follows changes to the next scheduled job and failures without loading agent pages", () => {
+  const { store, maya } = withAgents();
+  const events: (string | undefined)[][] = [];
+  store.onChange((event) => {
+    if ("agent" in event && !event.deleted) events.push([event.agent.next_job?.title, event.agent.failed_job?.title]);
+  });
+  const fields = { title: "Later", what: "Report", enabled: true, schedule: { type: "every" as const, minutes: 3 } };
+  const later = store.addJob(maya.id, fields, 200);
+  const check = store.addJob(maya.id, { ...fields, title: "Now", gmail_query: "is:unread" }, 100);
+  store.skipJob(check.id, 300, "Disconnected");
+  store.removeJob(maya.id, check.id);
+  assert.deepEqual(events, [["Later", undefined], ["Now", undefined], ["Later", "Now"], ["Later", undefined]]);
+  store.jobStarted(later.id, 200);
+  const summary = store.agentsFor(maya.person_id).find((agent) => agent.id === maya.id)!;
+  assert.equal(summary.next_job, null);
+  assert.equal(summary.running_job?.id, later.id);
+  store.jobEnded(later.id, null, null);
+  const finished = store.agentsFor(maya.person_id).find((agent) => agent.id === maya.id)!;
+  assert.equal(finished.running_job, null);
+  assert.equal(finished.has_jobs, true);
+  store.close();
 });

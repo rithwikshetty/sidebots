@@ -3,10 +3,11 @@ import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import Animated, { LayoutAnimationConfig, useAnimatedStyle, withTiming } from "react-native-reanimated";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { BellOff, ChevronRight, CircleAlert, MessageCircleQuestion, Plus, Search, Settings, X } from "lucide-react-native";
+import { BellOff, ChevronRight, CircleAlert, MessageCircleQuestion, Plus, Search, Settings, Sun, X } from "lucide-react-native";
 import { asksPerson, avatarStateOf, type AgentWithLatest, type Found } from "@server/contract";
 import { foundLine, preview } from "@client/messages";
 import { listTime } from "@client/time";
+import { needsYou, summary, today } from "@client/today";
 import { IconButton } from "@/components/IconButton";
 import { AvatarView } from "@/components/AvatarView";
 import { Choices } from "@/components/Choices";
@@ -19,7 +20,7 @@ import { useWorkingLine } from "@/lib/lines";
 import { EASE, HIDE, MOVE, POP_IN, POP_OUT, SHOW } from "@/lib/motion";
 import { changeAgent, findMessages, useAgent, useAgents, useAvatars, useBehind, useOnline } from "@/lib/state";
 import { useSplit, useToday, useWindowControls } from "@/lib/layout";
-import { openChat, useChatOnScreen } from "@/lib/push";
+import { openChat, openToday, useChatOnScreen } from "@/lib/push";
 import { useTheme } from "@/lib/theme";
 import { MessageMenuView, type MessageMenuAction } from "../../modules/message-menu/src";
 import { ScrollWaitsForMenuSwipe } from "../../modules/side-menu-swipe/src";
@@ -44,7 +45,8 @@ type Row = { agent: AgentWithLatest; found?: Found };
  * The person's agents: the side menu a window of one column keeps them in,
  * which is also its home screen while no chat is open, or in a split window
  * the column beside the chat. The agent whose chat is open is marked. At the top are the app's name and buttons for search
- * and a new agent. Search puts a search field in their place, with the
+ * and a new agent, and under them Today, which is marked while no chat is
+ * open and counts what waits on the person. Search puts a search field in their place, with the
  * keyboard up and a button to close it. A long press on an agent opens what
  * can be done to it: mute, hide and delete. Hidden agents wait under a line
  * at the list's end, which a tap opens. A person with no agents yet is
@@ -119,6 +121,7 @@ export function AgentList() {
           ListHeaderComponent={
             <>
               {split ? null : <ScrollWaitsForMenuSwipe />}
+              {searching || behind || empty ? null : <TodayRow agents={agents} marked={open === null ? theme.field : undefined} />}
               {filtering ? (
                 <View style={styles.filters}>
                   <Choices options={FILTERS} value={filter} onChange={setFilter} />
@@ -219,6 +222,37 @@ export function AgentList() {
         <Settings size={21} strokeWidth={2} color={theme.ink} />
       </Pressable>
     </View>
+  );
+}
+
+function TodayRow({ agents, marked }: { agents: AgentWithLatest[]; marked?: string }) {
+  const theme = useTheme();
+  const sections = today(agents, useToday());
+  const needs = needsYou(sections);
+  return (
+    <Pressable
+      onPress={openToday}
+      accessibilityRole="button"
+      accessibilityLabel={`Today, ${summary(sections)}`}
+      accessibilityState={{ selected: marked !== undefined }}
+      style={({ pressed }) => [styles.row, { backgroundColor: marked ?? (pressed ? theme.line : "transparent") }]}>
+      <View style={[styles.portrait, styles.today, { backgroundColor: theme.field }]}>
+        <Sun size={24} strokeWidth={2} color={theme.ink} />
+      </View>
+      <View style={[styles.body, styles.todayBody]}>
+        <Text style={[styles.name, { color: theme.ink }]}>Today</Text>
+        <View style={styles.bottom}>
+          <FadingText numberOfLines={1} style={[styles.preview, { color: needs ? theme.ink : theme.ink2 }]}>
+            {summary(sections)}
+          </FadingText>
+          {needs ? (
+            <Animated.View entering={POP_IN} exiting={POP_OUT} style={[styles.count, { backgroundColor: theme.tint }]}>
+              <Text maxFontSizeMultiplier={FIXED_MAX_SCALE} style={[styles.countText, { color: theme.onTint }]}>{needs > 99 ? "99+" : needs}</Text>
+            </Animated.View>
+          ) : null}
+        </View>
+      </View>
+    </Pressable>
   );
 }
 
@@ -374,6 +408,8 @@ const styles = StyleSheet.create({
   computer: { flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: 20, paddingTop: 12 },
   hidden: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 20, paddingVertical: 14 },
   hiddenText: { fontSize: 15 },
+  today: { height: 48, borderRadius: 24 },
+  todayBody: { minHeight: 68 },
   time: { maxWidth: "52%", fontSize: 13, fontVariant: ["tabular-nums"] },
   bottom: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 5 },
   preview: { flex: 1, fontSize: 15, lineHeight: 20 },

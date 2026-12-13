@@ -70,6 +70,7 @@ const desktop: Desktop = {
   welcome: false,
   fullScreen: () => fullScreen,
   onFullScreen: (listener) => listen(listeners.fullScreen, listener),
+  onClose: () => () => undefined,
   present: () => true,
   onPresent: () => () => undefined,
   connection: async () => connection,
@@ -93,8 +94,8 @@ const desktop: Desktop = {
   cancelSignIn: () => record("cancelSignIn"),
   openExternal: async (url) => record("openExternal", url),
   openFile: async (agentId, path) => record("openFile", agentId, path),
-  saveFile: async (agentId, path) => {
-    record("saveFile", agentId, path);
+  saveFile: async (agentId, path, edited) => {
+    record("saveFile", agentId, path, ...(edited === undefined ? [] : [edited]));
     return true;
   },
   notify: (notice) => record("notify", notice),

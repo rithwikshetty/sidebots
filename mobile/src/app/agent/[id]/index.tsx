@@ -4,7 +4,7 @@ import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
 import { AudioLines, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, NotebookText, Pencil, Play, Plus, Square, Trash2 } from "lucide-react-native";
 import { JOB_RUN, USAGE_DAYS, scheduleWords, type About, type AgentWithLatest, type Job, type Message } from "@server/contract";
-import { agenda, nextWords } from "@client/jobs";
+import { agenda, conditionWords, nextWords } from "@client/jobs";
 import { WORK } from "@client/suggestions";
 import { listTime } from "@client/time";
 import { COST_NOTE, KINDS, dollars, usedBy } from "@client/usage";
@@ -237,7 +237,16 @@ function MemoryTab({ agentId, about }: { agentId: string; about: About }) {
         </Pressable>
       </Section>
 
-      <Section title="Memory" note={about.memories.length ? undefined : "What this agent learns as you chat appears here."}>
+      <Section title="Shared memory" note="What all your agents know. Only you change it.">
+        <Pressable onPress={() => router.push({ pathname: "/agent/[id]/shared-memory", params: { id: agentId } })} accessibilityRole="button" accessibilityLabel="Edit shared memory" style={styles.row}>
+          <FadingText numberOfLines={4} style={[styles.rowText, styles.rowTitle, { color: about.shared_memory ? theme.ink : theme.ink2 }]}>
+            {about.shared_memory || "Nothing yet. Tell all your agents something once."}
+          </FadingText>
+          <ChevronRight size={18} color={theme.ink2} />
+        </Pressable>
+      </Section>
+
+      <Section title="Memory" note={about.memories.length ? "Only this agent reads these." : "What this agent learns as you chat appears here."}>
         {about.memories.map((memory) => (
           <Animated.View key={memory.name} entering={SHOW} exiting={HIDE} layout={MOVE}>
             <Pressable onPress={() => router.push({ pathname: "/agent/[id]/note", params: { id: agentId, memory: memory.name } })} accessibilityRole="button" style={styles.row}>
@@ -340,6 +349,7 @@ function JobRow({ job, timed, first, last, expanded, onPress, disabled, onRun, o
   const schedule = scheduleWords(job.schedule);
   const cadence = job.schedule.type === "once" ? "Once" : schedule.split(" at ")[0];
   const note = failed && job.enabled ? job.last_run_error || JOB_RUN.failed : timed ? cadence : schedule;
+  const condition = conditionWords(job);
   const time = timed && job.next_at !== null ? new Date(job.next_at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : null;
   const stacked = fontScale > 1.35 || width / fontScale < 365;
   const timeWidth = stacked ? 0 : Math.ceil(46 * fontScale);
@@ -365,7 +375,7 @@ function JobRow({ job, timed, first, last, expanded, onPress, disabled, onRun, o
           {time && stacked ? <Text style={[styles.time, { color: theme.ink2 }]}>{time}</Text> : null}
           <Text numberOfLines={expanded ? undefined : 2} style={[styles.rowTitle, styles.jobTitle, { color: theme.ink }]}>{job.title}</Text>
           <Text numberOfLines={expanded ? undefined : 2} style={[styles.rowNote, { color: failed && job.enabled ? theme.danger : theme.ink2 }]}>{note}</Text>
-          {job.gmail_query ? <Text numberOfLines={expanded ? undefined : 1} style={[styles.rowNote, { color: theme.ink2 }]}>Gmail · {job.gmail_query}</Text> : null}
+          {condition ? <Text numberOfLines={expanded ? undefined : 1} style={[styles.rowNote, { color: theme.ink2 }]}>{condition}</Text> : null}
           {running && stacked ? <Text style={[styles.rowNote, { color: theme.tintInk }]}>{JOB_RUN.running}</Text> : null}
         </View>
         {running && !stacked ? <Text style={[styles.rowNote, { color: theme.tintInk }]}>{JOB_RUN.running}</Text> : <Chevron size={16} color={theme.ink2} />}

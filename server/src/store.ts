@@ -1,8 +1,8 @@
 // The store owns the database and the agent folders. Nothing else touches
 // SQLite or ~/.sidebots.
 
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
@@ -39,6 +39,7 @@ export type Change =
   | { agent: Agent; deleted: true }
   | { person_id: string; plan: Plan }
   | { person_id: string; connections: true }
+  | { person_id: string; shared_memory: string }
   | { person_id: string; job: Job }
   | { person_id: string; removedJob: string; agentId: string };
 /** How this server is known to the relay: its signing key, and the id, the address phones reach it at and the token its tunnel runs with, which the relay gives it once it has registered. */
@@ -128,6 +129,10 @@ update jobs set next_at = null where last_run_status = 'running' and next_at <= 
   "alter table jobs add column scheduled_runs integer not null default 0",
   REFRESH_CODEX_TOOLS,
   "alter table messages add column request_id text",
+  `alter table jobs add column meeting_minutes integer;
+alter table jobs rename column gmail_check to last_check;
+alter table jobs rename column gmail_error to check_error;`,
+  REFRESH_CODEX_TOOLS,
 ];
 
 const SCHEMA = `
@@ -178,7 +183,7 @@ create table if not exists messages (
   request_id  text,
   created_at  integer not null
 );
-create table if not exists jobs (${JOB_COLUMNS}, gmail_query text, gmail_check text, gmail_error text, scheduled_runs integer not null default 0);
+create table if not exists jobs (${JOB_COLUMNS}, gmail_query text, meeting_minutes integer, last_check text, check_error text, scheduled_runs integer not null default 0);
 create table if not exists devices (
   id          text primary key,
   person_id   text not null references people(id),
@@ -238,6 +243,15 @@ create table if not exists settings (
 const INDEXES = `
 -- An agent's own messages in the order they came: the latest, a page of its chat, what was said before a turn.
 create index if not exists messages_agent on messages (agent_id);
+create index if not exists messages_progress on messages (request_id) where interim = 1 and ask is null;
+create index if not exists messages_decision on messages (agent_id) where ask = 'waiting' and interim = 0;
+create index if not exists messages_failure on messages (agent_id, created_at) where sender = 'sidebots' and status = 'failed';
+create index if not exists messages_result on messages (agent_id) where sender = 'agent' and peer_id is null and ask is null and interim = 0 and status = 'done';
+create index if not exists jobs_agent on jobs (agent_id);
+create index if not exists jobs_running on jobs (agent_id) where last_run_status = 'running';
+create index if not exists jobs_next on jobs (agent_id, next_at) where enabled = 1 and next_at is not null;
+create index if not exists jobs_due on jobs (next_at, agent_id) where enabled = 1 and next_at is not null;
+create index if not exists jobs_failed on jobs (agent_id, last_run_at) where enabled = 1 and (last_run_status = 'failed' or check_error is not null);
 create unique index if not exists messages_send on messages (agent_id, send_id) where send_id is not null;
 -- An agent's messages by when they came: the ones since the person last read its chat.
 create index if not exists messages_agent_created on messages (agent_id, created_at);
@@ -328,13 +342,20 @@ const toAgent = (row: AgentRow): Agent => ({
   ran_on: row.ran_on === null ? null : (JSON.parse(row.ran_on) as Selection),
 });
 export const jobRunId = (job: Job) => `${job.id}/${job.run_count}`;
-export type MailCheck = { account: string; at: number; ids: string[] };
-type JobRow = Omit<Job, "schedule" | "enabled"> & { schedule: string; enabled: number; gmail_check: string | null; gmail_error: string | null };
-const toJob = ({ gmail_check, gmail_error, ...row }: JobRow): Job => ({
+
+export function nextScheduledRun(job: Job, now: number, checkedAt = job.next_at): number | null {
+  if (!job.meeting_minutes || job.schedule.type !== "every") return nextRun(job.schedule, now, job.scheduled_runs);
+  const due = checkedAt ?? job.last_run_at ?? now;
+  return Math.max(now, due + job.schedule.minutes * 60_000);
+}
+/** What a job's last check for its condition found: the account it looked as, when, and the ids of the mail that matched or of the meetings about to start. */
+export type ConditionCheck = { account: string; at: number; ids: string[] };
+type JobRow = Omit<Job, "schedule" | "enabled"> & { schedule: string; enabled: number; last_check: string | null; check_error: string | null };
+const toJob = ({ last_check, check_error, ...row }: JobRow): Job => ({
   ...row,
   schedule: JSON.parse(row.schedule) as Schedule,
   enabled: row.enabled === 1,
-  ...(gmail_error ? { last_run_status: "failed", last_run_error: gmail_error } : {}),
+  ...(check_error ? { last_run_status: "failed", last_run_error: check_error } : {}),
 });
 
 /** A memory file as an agent writes one: a name and a description between `---` lines, then the memory itself. */
@@ -394,9 +415,9 @@ export function openStore(home: string) {
    * people who have one. A key saved on its own, as Sidebots 1.0.2 saved one,
    * is a Claude Code key.
    */
-  const apiKeys = (): Record<string, Partial<Record<Provider, string>>> => {
+  const apiKeys = (): Record<string, Partial<Record<Provider | "voice", string>>> => {
     if (!existsSync(apiKeysPath)) return {};
-    const saved = JSON.parse(readFileSync(apiKeysPath, "utf8")) as Record<string, string | Partial<Record<Provider, string>>>;
+    const saved = JSON.parse(readFileSync(apiKeysPath, "utf8")) as Record<string, string | Partial<Record<Provider | "voice", string>>>;
     return Object.fromEntries(Object.entries(saved).map(([personId, keys]) => [personId, typeof keys === "string" ? { claude: keys } : keys]));
   };
   const connectionsPath = join(home, "connections.json");
@@ -408,8 +429,13 @@ export function openStore(home: string) {
     writeFileSync(written, JSON.stringify(contents), { mode: 0o600 });
     renameSync(written, path);
   };
-  const listeners = new Set<(change: Change) => void>();
-  const changed = (change: Change) => listeners.forEach((listener) => listener(change));
+  type Listener = (change: Change, paired: ReadonlySet<string>) => void;
+  const listeners = new Set<Listener>();
+  const deviceIds = db.prepare("select id from devices");
+  const changed = (change: Change) => {
+    const ids = new Set(deviceIds.all().map((row) => String(row.id)));
+    listeners.forEach((listener) => listener(change, ids));
+  };
   // The logins a provider last said are API keys since the server started, each as the person and the provider.
   const keyLogins = new Set<string>();
   const limitsOf = db.prepare(
@@ -427,6 +453,7 @@ export function openStore(home: string) {
   };
   const many = (sql: string, ...values: (string | number)[]): Message[] => (db.prepare(sql).all(...values) as Row[]).map(toMessage);
 
+  const paired = db.prepare("select 1 from devices where id = ? and person_id = ?");
   const pendingTurn = db.prepare(`select 1 from messages where ${FOR_AGENT} and ${UNFINISHED} limit 1`);
   // What waits to be read: the agent's replies, its asks that still wait, and Sidebots' failure notices. An ask the person answered, which they may have done in another agent's chat, is read.
   const unread = db.prepare(
@@ -448,20 +475,42 @@ export function openStore(home: string) {
   const jobChanged = (row: JobRow | undefined) => {
     if (!row) return;
     const job = toJob(row);
-    changed({ person_id: agentById(job.agent_id)!.person_id, job });
+    const agent = agentWithLatest(job.agent_id)!;
+    changed({ person_id: agent.person_id, job });
+    changed({ agent, deleted: false });
     return job;
   };
   // The suggestions the person started that haven't ended, the one whose run began first, then the ones that wait for it.
   const work = (agentId: string): Message[] => many(`select ${MESSAGE} from messages indexed by messages_unfinished where agent_id = ? and ${SUGGESTION} and ${UNFINISHED} order by status = 'queued', rowid`, agentId);
-  const withLatest = (agent: Agent): AgentWithLatest => ({
-    ...agent,
-    // A suggestion comes under the reply it was offered with, which is what the agent said last.
-    latest: one(`select ${MESSAGE} from messages where agent_id = ? and ${WITH_PERSON} and not ${SUGGESTION} order by rowid desc limit 1`, agent.id) ?? null,
-    working: pendingTurn.get(agent.id) !== undefined,
-    work: work(agent.id),
-    unread: (unread.get(agent.id, agent.read_at) as { unread: number }).unread,
-    waiting_on: asked(agent.id).find((ask) => !ask.job_id)?.peer_id ?? null,
-  });
+  const decision = db.prepare(`select ${MESSAGE} from messages where agent_id = ? and ask = 'waiting' and interim = 0 order by rowid limit 1`);
+  const failure = db.prepare(`select ${MESSAGE} from messages indexed by messages_failure where agent_id = ? and sender = 'sidebots' and status = 'failed' and created_at > ? order by created_at desc, rowid desc limit 1`);
+  const result = db.prepare(`select ${MESSAGE} from messages where agent_id = ? and sender = 'agent' and peer_id is null and ask is null and interim = 0 and status = 'done' order by rowid desc limit 1`);
+  const anyJob = db.prepare("select 1 from jobs where agent_id = ? limit 1");
+  const runningJob = db.prepare("select * from jobs where agent_id = ? and last_run_status = 'running' order by last_run_at desc limit 1");
+  const nextJob = db.prepare("select * from jobs where agent_id = ? and enabled = 1 and next_at is not null order by next_at limit 1");
+  const failedJob = db.prepare("select * from jobs where agent_id = ? and enabled = 1 and (last_run_status = 'failed' or check_error is not null) order by last_run_at desc limit 1");
+  const withLatest = (agent: Agent): AgentWithLatest => {
+    const attention = decision.get(agent.id) ?? failure.get(agent.id, agent.read_at);
+    const reply = result.get(agent.id);
+    const running = runningJob.get(agent.id);
+    const next = nextJob.get(agent.id);
+    const failed = failedJob.get(agent.id);
+    return {
+      ...agent,
+      attention: attention ? toMessage(attention as Row) : null,
+      result: reply ? toMessage(reply as Row) : null,
+      has_jobs: !!(next || running || failed || anyJob.get(agent.id)),
+      running_job: running ? toJob(running as JobRow) : null,
+      next_job: next ? toJob(next as JobRow) : null,
+      failed_job: failed ? toJob(failed as JobRow) : null,
+      // A suggestion comes under the reply it was offered with, which is what the agent said last.
+      latest: one(`select ${MESSAGE} from messages where agent_id = ? and ${WITH_PERSON} and not ${SUGGESTION} order by rowid desc limit 1`, agent.id) ?? null,
+      working: pendingTurn.get(agent.id) !== undefined,
+      work: work(agent.id),
+      unread: (unread.get(agent.id, agent.read_at) as { unread: number }).unread,
+      waiting_on: asked(agent.id).find((ask) => !ask.job_id)?.peer_id ?? null,
+    };
+  };
   const agentWithLatest = (id: string): AgentWithLatest | undefined => {
     const agent = agentById(id);
     return agent && withLatest(agent);
@@ -476,7 +525,7 @@ export function openStore(home: string) {
     agentHome,
 
     /** Calls `listener` with every message that is added, changes status or has its ask closed, and every agent that is added, changed or deleted. Returns a function that stops it. */
-    onChange(listener: (change: Change) => void): () => void {
+    onChange(listener: Listener): () => void {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
@@ -559,7 +608,7 @@ export function openStore(home: string) {
      * Has the person's agents on a provider run on this API key from their
      * next turn, or with no key, on the login in their config folder.
      */
-    setApiKey(personId: string, provider: Provider, key: string | null): void {
+    setApiKey(personId: string, provider: Provider | "voice", key: string | null): void {
       const keys = apiKeys();
       const theirs = { ...keys[personId] };
       if (key === null) delete theirs[provider];
@@ -569,7 +618,7 @@ export function openStore(home: string) {
     },
 
     /** The API key the person's agents on a provider run on. Without one, they use the login in the person's config folder. */
-    apiKey(personId: string, provider: Provider): string | undefined {
+    apiKey(personId: string, provider: Provider | "voice"): string | undefined {
       return apiKeys()[personId]?.[provider];
     },
 
@@ -694,7 +743,18 @@ export function openStore(home: string) {
       for (const { id } of talkedWith) changed({ agent: agentWithLatest(id)!, deleted: false });
     },
 
-    /** The instructions an agent follows, what it remembers, its jobs, and the time zone they run in. */
+    /** What the person keeps for all their agents to know, or nothing when they keep none. */
+    sharedMemory(personId: string): string | undefined {
+      return (db.prepare("select value from settings where name = ?").get(`shared-memory ${personId}`) as { value: string } | undefined)?.value;
+    },
+
+    /** Keeps what the person wrote for all their agents to know, in place of what they kept before. Nothing written removes it. */
+    setSharedMemory(personId: string, text: string): void {
+      db.prepare("insert or replace into settings (name, value) values (?, ?)").run(`shared-memory ${personId}`, text);
+      changed({ person_id: personId, shared_memory: text });
+    },
+
+    /** The instructions an agent follows, what it remembers and what its person keeps for all their agents, its jobs, and the time zone they run in. */
     about(agent: Agent): About {
       const folder = agentHome(agent.id);
       const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
@@ -704,6 +764,7 @@ export function openStore(home: string) {
       return {
         instructions: read(join(folder, PROVIDERS[agent.provider].instructions)),
         memories: files.sort().map((file) => toMemory(file, read(join(memory, file)))),
+        shared_memory: this.sharedMemory(agent.person_id) ?? "",
         jobs: jobsFor(agent.id),
         work: many(`select ${MESSAGE} from messages where agent_id = ? and ${SUGGESTION} and ask = 'allowed' order by rowid desc limit ?`, agent.id, WORK_LISTED),
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -712,7 +773,7 @@ export function openStore(home: string) {
 
     addJob(agentId: string, fields: JobFields, nextAt: number | null): Job {
       const id = randomUUID().slice(0, 8);
-      const row = db.prepare("insert into jobs (id, agent_id, title, what, schedule, enabled, gmail_query, next_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?) returning *").get(
+      const row = db.prepare("insert into jobs (id, agent_id, title, what, schedule, enabled, gmail_query, meeting_minutes, next_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) returning *").get(
         id,
         agentId,
         fields.title,
@@ -720,6 +781,7 @@ export function openStore(home: string) {
         JSON.stringify(fields.schedule),
         fields.enabled ? 1 : 0,
         fields.gmail_query ?? null,
+        fields.meeting_minutes ?? null,
         nextAt,
         Date.now(),
       );
@@ -729,11 +791,11 @@ export function openStore(home: string) {
     /** One of the agent's jobs. */
     job: jobOf,
 
-    /** Changes what is set of one of the agent's jobs and when it next runs. Undefined when the agent has no such job. */
+    /** Changes what is set of one of the agent's jobs and when it next runs. Undefined when the agent has no such job. A new condition starts its checks afresh, but meetings a job already prepared for stay prepared for when only its minutes change. */
     updateJob(agentId: string, jobId: string, fields: JobFields, nextAt: number | null): Job | undefined {
       const row = db
-        .prepare("update jobs set title = ?1, what = ?2, scheduled_runs = iif(schedule = ?3, scheduled_runs, 0), schedule = ?3, enabled = ?4, next_at = ?5, gmail_check = iif(gmail_query is ?6, gmail_check, null), gmail_error = iif(gmail_query is ?6, gmail_error, null), gmail_query = ?6 where id = ?7 and agent_id = ?8 returning *")
-        .get(fields.title, fields.what, JSON.stringify(fields.schedule), fields.enabled ? 1 : 0, nextAt, fields.gmail_query ?? null, jobId, agentId);
+        .prepare("update jobs set title = ?1, what = ?2, scheduled_runs = iif(schedule = ?3, scheduled_runs, 0), schedule = ?3, enabled = ?4, next_at = ?5, last_check = iif(gmail_query is ?6 and (meeting_minutes is null) = (?7 is null), last_check, null), check_error = iif(gmail_query is ?6 and meeting_minutes is ?7, check_error, null), gmail_query = ?6, meeting_minutes = ?7 where id = ?8 and agent_id = ?9 returning *")
+        .get(fields.title, fields.what, JSON.stringify(fields.schedule), fields.enabled ? 1 : 0, nextAt, fields.gmail_query ?? null, fields.meeting_minutes ?? null, jobId, agentId);
       return jobChanged(row as JobRow | undefined);
     },
 
@@ -743,25 +805,27 @@ export function openStore(home: string) {
     /** Removes one of the agent's jobs. False when the agent has no such job. */
     removeJob(agentId: string, jobId: string): boolean {
       if (!db.prepare("delete from jobs where id = ? and agent_id = ?").run(jobId, agentId).changes) return false;
-      changed({ person_id: agentById(agentId)!.person_id, removedJob: jobId, agentId });
+      const agent = agentWithLatest(agentId)!;
+      changed({ person_id: agent.person_id, removedJob: jobId, agentId });
+      changed({ agent, deleted: false });
       return true;
     },
 
-    mailCheck(jobId: string): MailCheck | undefined {
-      const row = db.prepare("select gmail_check from jobs where id = ?").get(jobId);
-      return row?.gmail_check ? (JSON.parse(String(row.gmail_check)) as MailCheck) : undefined;
+    lastCheck(jobId: string): ConditionCheck | undefined {
+      const row = db.prepare("select last_check from jobs where id = ?").get(jobId);
+      return row?.last_check ? (JSON.parse(String(row.last_check)) as ConditionCheck) : undefined;
     },
 
     skipJob(jobId: string, nextAt: number | null, error: string | null): void {
-      const row = db.prepare("update jobs set next_at = ?, gmail_error = ? where id = ? returning *").get(nextAt, error, jobId);
+      const row = db.prepare("update jobs set next_at = ?, check_error = ? where id = ? returning *").get(nextAt, error, jobId);
       jobChanged(row as JobRow | undefined);
     },
 
-    jobStarted(jobId: string, at: number, manual = false, mail?: MailCheck): void {
-      const row = db.prepare("update jobs set last_run_at = ?1, last_run_status = 'running', last_run_error = null, next_at = iif(?2, next_at, null), scheduled_runs = scheduled_runs + iif(?2, 0, 1), gmail_error = null, gmail_check = coalesce(?3, gmail_check) where id = ?4 returning *").get(
+    jobStarted(jobId: string, at: number, manual = false, check?: ConditionCheck): void {
+      const row = db.prepare("update jobs set last_run_at = ?1, last_run_status = 'running', last_run_error = null, next_at = iif(?2, next_at, null), scheduled_runs = scheduled_runs + iif(?2, 0, 1), check_error = null, last_check = coalesce(?3, last_check) where id = ?4 returning *").get(
         at,
         manual ? 1 : 0,
-        mail ? JSON.stringify(mail) : null,
+        check ? JSON.stringify(check) : null,
         jobId,
       );
       jobChanged(row as JobRow | undefined);
@@ -924,15 +988,17 @@ export function openStore(home: string) {
 
     /**
      * Saves a message, with any files sent with it written into the agent's
-     * `attachments/` folder. A reply, an ask or a failure notice brings a hidden
-     * agent back to the chat list, unless the agent is muted. An update while
-     * the agent works doesn't, and neither does what it says to another agent.
+     * `attachments/` folder, and into the other agent's too when the message
+     * is between two, at the same path in each. A reply, an ask or a failure
+     * notice brings a hidden agent back to the chat list, unless the agent is
+     * muted. An update while the agent works doesn't, and neither does what it
+     * says to another agent.
      */
     addMessage(agentId: string, sender: Sender, body: string, status: Status, { sendId, requestId, files = [], replyTo, jobId, interim = false, ask, question, peerId, switched }: Extras = {}): Message {
       const attachments = files.map((file) => {
         // A name keeps its letters, digits, dots and dashes. Anything else becomes a dash, as does a %20 the phone wrote for a space.
         const name = `${randomUUID().slice(0, 8)}-${basename(file.name).replace(/(?:%[0-9a-f]{2}|[^\w.-])+/gi, "-")}`;
-        writeFileSync(join(agentHome(agentId), "attachments", name), file.bytes);
+        for (const owner of peerId ? [agentId, peerId] : [agentId]) writeFileSync(join(agentHome(owner), "attachments", name), file.bytes);
         return `attachments/${name}`;
       });
       const said: Omit<Message, "order"> = {
@@ -981,13 +1047,16 @@ export function openStore(home: string) {
     /**
      * A file the agent names to send with a message, by its path in full or
      * from the agent's home folder, as it is now. Nothing when no file is
-     * there. A file of more than `room` bytes is sized and never read, and is
-     * answered as too big.
+     * there, or, for a file that has to be the agent's `own`, when it is
+     * outside the agent's home folder. A file of more than `room` bytes is
+     * sized and never read, and is answered as too big.
      */
-    fileToSend(agentId: string, path: string, room: number): Upload | "too big" | undefined {
+    fileToSend(agentId: string, path: string, room: number, own = false): Upload | "too big" | undefined {
       const full = resolve(agentHome(agentId), path);
       const file = statSync(full, { throwIfNoEntry: false });
       if (!file?.isFile()) return undefined;
+      const inside = own && relative(realpathSync(agentHome(agentId)), realpathSync(full));
+      if (own && (!inside || inside.startsWith("..") || isAbsolute(inside))) return undefined;
       return file.size > room ? "too big" : { name: basename(full), bytes: readFileSync(full) };
     },
 
@@ -1026,9 +1095,9 @@ export function openStore(home: string) {
       return many(`select ${MESSAGE} from messages where agent_id = ? and ${SUGGESTION} and ask = 'waiting' order by rowid`, agentId);
     },
 
-    /** Closes the suggestions an agent has waiting, unanswered, as its next ones take their place. */
+    /** New suggestions replace unanswered offers except interrupted work. */
     closeSuggestions(agentId: string): void {
-      for (const waiting of this.waitingSuggestions(agentId)) this.answerAsk(waiting.id, "unanswered");
+      for (const waiting of this.waitingSuggestions(agentId)) if (!waiting.question?.recovery) this.answerAsk(waiting.id, "unanswered");
     },
 
     /** The suggestion the person started that has waited longest for its run. */
@@ -1116,8 +1185,8 @@ export function openStore(home: string) {
     },
 
     /** The messages from the person that wait for the agent to read them, oldest first. */
-    waitingFromPerson(agentId: string): Message[] {
-      return many(`select ${MESSAGE} from messages where agent_id = ? and sender = 'person' and status = 'queued' order by rowid`, agentId);
+    waitingFromPerson(agentId: string, typedOnly = false): Message[] {
+      return many(`select ${MESSAGE} from messages where agent_id = ? and sender = 'person' and status = 'queued' ${typedOnly ? "and request_id is null" : ""} order by rowid`, agentId);
     },
 
     /** The oldest message that waits for the agent's turn: the person's, a fresh start, or another agent's to it. */
@@ -1125,18 +1194,25 @@ export function openStore(home: string) {
       return one(`select ${MESSAGE} from messages where ${FOR_AGENT} and status = 'queued' order by rowid limit 1`, agentId);
     },
 
-    requeueInterrupted(now = Date.now()): string[] {
+    requeueInterrupted(now = Date.now(), offer?: (work: Message, progress?: Message) => void): string[] {
       db.prepare("update messages set status = iif(switched is null, 'queued', 'done') where status = 'running' and sender = 'sidebots'").run();
       db.prepare("update messages set status = 'failed' where status = 'queued' and request_id in (select id from messages where status = 'running')").run();
-      const interrupted = db.prepare("update messages set status = 'failed' where status = 'running' returning agent_id").all();
+      const interrupted = db.prepare("update messages set status = 'failed' where status = 'running' returning agent_id, id, interim, ask").all();
       for (const agentId of new Set(interrupted.map((row) => String(row.agent_id)))) {
         this.addMessage(agentId, "sidebots", "Sidebots stopped during this task. Check what finished before trying again.", "failed");
+      }
+      for (const row of interrupted) {
+        if (!offer || row.interim !== 1 || row.ask !== "allowed") continue;
+        const work = this.message(String(row.agent_id), String(row.id));
+        if (work?.question?.kind !== "work") continue;
+        const progress = one(`select ${MESSAGE} from messages where request_id = ? and interim = 1 and ask is null order by rowid desc limit 1`, work.id);
+        offer(work, progress);
       }
       db.prepare(`update messages set ask = 'unanswered' where ask = 'waiting' and not ${SUGGESTION}`).run();
       for (const row of db.prepare("select * from jobs where last_run_status = 'running'").all() as JobRow[]) {
         const job = toJob(row);
         db.prepare("update messages set status = 'failed' where status = 'queued' and request_id = ?").run(jobRunId(job));
-        const next = job.next_at ?? nextRun(job.schedule, now, job.scheduled_runs);
+        const next = job.next_at ?? nextScheduledRun(job, now, job.meeting_minutes ? this.lastCheck(job.id)?.at : undefined);
         this.jobEnded(job.id, "Sidebots stopped while it ran. Check what finished before running it again.", next);
       }
       // A message one agent sent another waits in the other's queue. A suggestion the person started waits in its own agent's.
@@ -1185,6 +1261,10 @@ export function openStore(home: string) {
     /** Every paired device, the first to pair first. */
     devices(): Device[] {
       return db.prepare("select id, person_id, name, kind, paired_at from devices order by rowid").all() as Device[];
+    },
+
+    isPaired(device: Device): boolean {
+      return paired.get(device.id, device.person_id) !== undefined;
     },
 
     /** Unpairs a device, which is refused from its next request. Returns the device, or nothing when no device has the id. */

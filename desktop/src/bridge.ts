@@ -40,7 +40,7 @@ export type Notice = { title: string; body: string; agentId: string; messageId: 
 export type OpenChat = { agentId: string; messageId: string };
 
 /** What the app menu asks the window to do. */
-export type MenuAction = "new-agent" | "settings" | "toggle-sidebar" | "search" | "write";
+export type MenuAction = "new-agent" | "settings" | "today" | "toggle-sidebar" | "search" | "write";
 
 export type Desktop = {
   /** The system the app runs on, as Node names it: `darwin` for a Mac, `win32` for Windows. */
@@ -54,6 +54,8 @@ export type Desktop = {
   fullScreen(): boolean;
   /** Calls `listener` when the window starts or stops filling the screen. Returns a function that stops it. */
   onFullScreen(listener: (fullScreen: boolean) => void): () => void;
+  /** Calls `listener` when the person closes the window, which on a Mac only hides it. Returns a function that stops it. */
+  onClose(listener: () => void): () => void;
 
   /** Whether the person is at the computer: its screen isn't locked, and they have used it in the last two minutes. */
   present(): boolean;
@@ -85,8 +87,12 @@ export type Desktop = {
    * the agent's folder, as a message's `attachments` hold it.
    */
   openFile(agentId: string, path: string): Promise<void>;
-  /** Saves a file an agent sent where the person chooses. Resolves to whether it was saved. */
-  saveFile(agentId: string, path: string): Promise<boolean>;
+  /**
+   * Saves a file an agent sent where the person chooses. With `edited`, saves
+   * that text in its place, as the person's edited copy of a text file, under
+   * the copy's own name. Resolves to whether it was saved.
+   */
+  saveFile(agentId: string, path: string, edited?: string): Promise<boolean>;
 
   /** Shows a notification through the system. A click on it shows the window and tells `onOpenChat`. */
   notify(notice: Notice): void;
@@ -103,6 +109,7 @@ export type Desktop = {
 export const CHANNELS = {
   readStartup: "desktop:read-startup",
   changeFullScreen: "desktop:change-full-screen",
+  closeWindow: "desktop:close-window",
   changePresent: "desktop:change-present",
   readConnection: "desktop:read-connection",
   changeConnection: "desktop:change-connection",

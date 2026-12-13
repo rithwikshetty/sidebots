@@ -1,16 +1,30 @@
 import { Toast } from "@base-ui/react/toast";
 import { CircleAlert, X } from "lucide-react";
 import type { ReactNode } from "react";
+import { Button } from "./Button.tsx";
 
 const manager = Toast.createToastManager();
 
 /**
  * Shows a short message at the bottom right of the window, as when a message
  * wasn't sent. A `problem` stays a little longer, with the danger colour's
- * mark, and is read out at once to a screen reader.
+ * mark, and is read out at once to a screen reader. An `action` adds a button
+ * under the words. Returns the toast's id, for `closeToast`.
  */
-export function showToast({ title, description, problem = false }: { title: string; description?: string; problem?: boolean }): void {
-  manager.add({ title, description, type: problem ? "problem" : undefined, priority: problem ? "high" : "low", timeout: problem ? 7000 : 4000 });
+export function showToast({ title, description, problem = false, action }: { title: string; description?: string; problem?: boolean; action?: { label: string; onClick: () => void } }): string {
+  return manager.add({
+    title,
+    description,
+    type: problem ? "problem" : undefined,
+    priority: problem ? "high" : "low",
+    timeout: problem ? 7000 : 4000,
+    actionProps: action ? { children: action.label, onClick: action.onClick } : undefined,
+  });
+}
+
+/** Takes a toast away before its time is up. */
+export function closeToast(id: string): void {
+  manager.close(id);
 }
 
 /** Where the window's toasts show. Everything that raises one sits inside it. */
@@ -41,6 +55,7 @@ function Toasts() {
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <Toast.Title className="text-sm font-semibold" />
           <Toast.Description className="text-sm text-ink2" />
+          <Toast.Action render={<Button size="sm" />} className="mt-1.5 self-start" />
         </div>
         <Toast.Close aria-label="Dismiss" className="-my-0.5 grid size-6 shrink-0 place-items-center rounded-sm text-ink3 transition-colors hover:bg-hover hover:text-ink active:bg-press">
           <X className="size-3.5" strokeWidth={2.25} />

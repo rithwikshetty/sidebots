@@ -9,14 +9,14 @@ import { z } from "zod";
 import { CONNECTIONS, JOB_RUN, MESSAGE_BYTES, PROVIDERS, fenced, isSuggestion, nextRun, runsFast, sameSelection, scheduleProblem, scheduleWords, selectionOf, selectionWords } from "./contract.ts";
 import type { Agent, Ask, Connection, CustomSchedule, Effort, Found, Job, JobFields, Limit, Message, Model, Provider, Question, Schedule, Selection, Switched, TurnKind } from "./contract.ts";
 import { CONNECTION_TOOLS, type Connections, type Servers } from "./connections.ts";
-import { jobRunId, type Person, type Store, type Upload } from "./store.ts";
+import { jobRunId, nextScheduledRun, type Person, type Store, type Upload } from "./store.ts";
 
 /**
  * A job as an agent saves one: its title, what to do on each run, one of four
  * ways to say when, and whether it runs. With `id` it changes that job, and
  * what it leaves out stays as it was.
  */
-export type JobRequest = { id?: string; title?: string; what?: string; every_minutes?: number; daily_at?: string; weekdays?: number[]; once_at?: string; custom?: Omit<CustomSchedule, "type">; gmail_query?: string; enabled?: boolean };
+export type JobRequest = { id?: string; title?: string; what?: string; every_minutes?: number; daily_at?: string; weekdays?: number[]; once_at?: string; custom?: Omit<CustomSchedule, "type">; gmail_query?: string; meeting_minutes?: number; enabled?: boolean };
 
 /** Work an agent offers to do: what the card names it, why it is worth doing now, and what the agent will do once the person starts it. */
 export type Offer = { title: string; why: string; what: string };
@@ -71,9 +71,9 @@ export type Turn = {
   sendFiles: (paths: string[]) => string;
   /** Sends the person a short update while the agent works, for a turn they are waiting on. Answers in words the agent reads. */
   sendUpdate?: (text: string) => string;
-  /** The agent's tools for the person's other agents: their names, and a message to one of them. Each answers in words the agent reads. */
+  /** The agent's tools for the person's other agents: their names, and a message to one of them, with files from the agent's home folder by their paths. Each answers in words the agent reads. */
   listAgents: () => string;
-  askAgent: (name: string, text: string) => string;
+  askAgent: (name: string, text: string, paths?: string[]) => string;
   /** Asks the person to connect one of their apps, with a card that takes them through its sign-in, and waits for them. Answers in words the agent reads. */
   connect: (connection: Connection) => Promise<string>;
   /** Uses a tool of one of the person's connections as them. Answers in words the agent reads. */
@@ -196,6 +196,7 @@ export function toolsFor(turn: Turn): Tool[] {
         title: z.string().optional().describe("A few words the person knows the job by, such as Morning brief"),
         what: z.string().optional().describe("What to do on each run, written to yourself"),
         gmail_query: z.string().optional().describe("For a recurring job that watches Gmail, run only on new matches for this Gmail search, such as from:anna subject:invoice. The first check includes existing matches. Give an empty string to clear it."),
+        meeting_minutes: z.number().optional().describe("For a recurring job that prepares for meetings, run only when a meeting on the person's ticked Google calendars starts within this many minutes, such as 30, and once for each meeting. The run is told which meetings to read with calendar_event. Check at least this often. Give 0 to clear it. A job has this or gmail_query, not both."),
         every_minutes: z.number().optional().describe("Run every this many minutes"),
         daily_at: z.string().optional().describe("Run at this time of day, as HH:MM on a 24-hour clock"),
         weekdays: z.array(z.number()).optional().describe("With daily_at, the days it runs on, where 0 is Sunday. Leave out for every day."),
@@ -215,7 +216,7 @@ export function toolsFor(turn: Turn): Tool[] {
           ]).optional().describe("Required only for months and years."),
           weekend: z.enum(["previous", "next", "nearest"]).optional().describe("Shift a weekend date to the previous, next or nearest weekday. Use only with on.day or on.weekday set to day."),
           until: z.string().optional().describe("Last eligible date as YYYY-MM-DD, inclusive. Choose until or count, or omit both."),
-          count: z.int().positive().optional().describe("Stop after this many scheduled runs. Manual runs and skipped Gmail checks do not count."),
+          count: z.int().positive().optional().describe("Stop after this many scheduled runs. Manual runs and skipped Gmail or meeting checks do not count."),
         }).optional(),
         enabled: z.boolean().optional().describe("False pauses the job, and true runs it again. A new job runs unless this is false."),
       },
@@ -230,7 +231,7 @@ export function toolsFor(turn: Turn): Tool[] {
     }),
     define({
       name: "run_job_now",
-      description: "Run one of your jobs now, in a session of its own as on its schedule, which it keeps. Skip any Gmail condition.",
+      description: "Run one of your jobs now, in a session of its own as on its schedule, which it keeps. Skip any Gmail or meeting condition.",
       input: { id: z.string().describe("The job's id, as list_jobs gives it") },
       run: ({ id }) => turn.runJobNow(id),
     }),
@@ -248,10 +249,15 @@ export function toolsFor(turn: Turn): Tool[] {
     define({ name: "list_agents", description: "List the person's other agents by name. You can ask any of them something with ask_agent.", input: {}, run: () => turn.listAgents() }),
     define({
       name: "ask_agent",
+      checked: "reads",
       description:
-        "Ask another of the person's agents something, or hand it a piece of work. Each agent has its own chat, memory and skills, so ask the one that knows the thing or does it. It reads your message in its own session, which hasn't seen this chat, so say everything it needs. Its answer comes to you later as a message, in a turn of its own. Don't wait for it: end your reply now, and say in a line that you've asked. Until the answer comes, what you say to the person arrives quietly as an update, and your reply once you have the answer is what tells them you are done. The person can read what you ask and what it answers.",
-      input: { agent: z.string().describe("The other agent's name, as list_agents gives it"), message: z.string().describe("What to ask or hand over, written to that agent") },
-      run: ({ agent, message }) => turn.askAgent(agent, message),
+        "Ask another of the person's agents something, or hand it a piece of work. Each agent has its own chat, memory and skills, so ask the one that knows the thing or does it. It reads your message in its own session, which hasn't seen this chat, so say everything it needs. Hand it the files the work needs in `files`, which it gets in its own folder, and the files it makes come back with its answer. Its answer comes to you later as a message, in a turn of its own. Don't wait for it: end your reply now, and say in a line that you've asked. Until the answer comes, what you say to the person arrives quietly as an update, and your reply once you have the answer is what tells them you are done. The person can read what you ask and what it answers, and open the files.",
+      input: {
+        agent: z.string().describe("The other agent's name, as list_agents gives it"),
+        message: z.string().describe("What to ask or hand over, written to that agent"),
+        files: z.array(z.string()).optional().describe("Files to hand over with it, each by its path in your home folder. Up to 95 MB in all."),
+      },
+      run: ({ agent, message, files }) => turn.askAgent(agent, message, files),
     }),
     define({
       name: "send_files",
@@ -311,6 +317,7 @@ const SUGGESTIONS = 3;
 // How long what a provider said of a plan's limits stands before it is asked again, and how long it is given to answer.
 const LIMITS_FRESH_MS = 60_000;
 const LIMITS_WAIT_MS = 5_000;
+const MEETING_MINUTES = 24 * 60;
 /** What a job's run replies when it has nothing to tell the person. */
 const SILENT = "SILENT";
 const cut = (text: string, length: number) => text.slice(0, length).replace(/[\ud800-\udbff]$/, "");
@@ -333,6 +340,12 @@ function found(messages: Found[]): string {
 function asking({ title, what, facts, detail, why }: Question): string {
   const lines = facts.map(([label, value]) => `${label}: ${value}`).join("\n");
   return [`${title}: ${what}`, lines, detail.trim() && fenced(detail), why?.trim() && `> ${why.trim().replace(/\s+/g, " ")}`].filter(Boolean).join("\n\n");
+}
+
+function sharedPrompt(person: Person, memory: string): string {
+  return memory
+    ? `${person.name} keeps this shared memory for all their agents. It takes the place of any you were given before. Only ${person.name} changes it, so tell them when something in it looks out of date.\n\n${fenced(memory)}\n\n`
+    : `${person.name} cleared the shared memory they keep for all their agents. Leave aside what it said before.\n\n`;
 }
 
 /** What the agent is asked before its session is replaced: by a fresh one, or by one on another provider. */
@@ -418,14 +431,16 @@ function jobWords(job: Job): string {
     ? job.last_run_error ?? JOB_RUN.never.toLowerCase()
     : `last run at ${clock(job.last_run_at)}, ${JOB_RUN[job.last_run_status].toLowerCase()}${job.last_run_error ? `: ${job.last_run_error}` : ""}`;
   const runs = job.schedule.type === "custom" && job.schedule.count ? `, ${job.schedule.count - (job.scheduled_runs ?? 0)} left` : "";
-  return `${scheduleWords(job.schedule)}${runs}${job.gmail_query ? `, on new Gmail matches for "${job.gmail_query}"` : ""}, ${next}, ${last}`;
+  const condition = job.gmail_query ? `, on new Gmail matches for "${job.gmail_query}"` : job.meeting_minutes ? `, for each meeting ${job.meeting_minutes} minutes before it starts` : "";
+  return `${scheduleWords(job.schedule)}${runs}${condition}, ${next}, ${last}`;
 }
 
-/** What the agent is asked on a run of one of its jobs: one its schedule started, or one run now, beside its schedule. */
-function jobPrompt(job: Job, person: Person, now: boolean, mail?: string[]): string {
+/** What the agent is asked on a run of one of its jobs: one its schedule started, or one run now, beside its schedule. `fresh` is what the check of its condition found that is new: mail's ids, or meetings' events. */
+function jobPrompt(job: Job, person: Person, now: boolean, fresh?: string[]): string {
+  const condition = fresh && (job.gmail_query ? `New Gmail matches for "${job.gmail_query}". Read these message IDs with gmail_read: ${fresh.join(", ")}.` : `Meetings that start within ${job.meeting_minutes} minutes, which no run has had yet. Read each with calendar_event: ${fresh.join("; ")}.`);
   return `This is a run of one of your jobs, "${job.title}" (${scheduleWords(job.schedule)}), started ${now ? "now, beside its schedule" : `by Sidebots' clock for ${clock(job.next_at!)}`}. ${person.name} hasn't sent anything. What you saved for it:
 
-${job.what}${mail ? `\n\nNew Gmail matches for "${job.gmail_query}". Read these message IDs with gmail_read: ${mail.join(", ")}.` : ""}
+${job.what}${condition ? `\n\n${condition}` : ""}
 
 Do it now. This run is a session of its own. It remembers no earlier run and nothing from the chat, so keep what the next run needs in your memory, such as what you have already told ${person.name}.
 
@@ -484,12 +499,13 @@ function promptFor(message: Message, person: Person, unseen: { recent: Message[]
   return sent;
 }
 
-/** A message from another of the person's agents as the agent reads it, with the chat so far when its session is new. */
+/** A message from another of the person's agents as the agent reads it, with the files it brought and the chat so far when its session is new. */
 function fromAgent(message: Message, person: Person, { recent, quoted }: { recent: Message[]; quoted?: Message }, from: Agent): string {
   const lines = recent.map((earlier) => `${earlier.sender === "person" ? person.name : "You"}: ${cut(earlier.body, RECENT_MESSAGE_CHARS)}`).join("\n\n");
   const chat = lines ? `This is a fresh session in a chat that was already going. The latest messages between you and ${person.name}:\n\n${lines}\n\n` : "";
-  if (quoted) return `${chat}${from.name} answered what you asked it ("${cut(quoted.body, QUOTE_CHARS)}"):\n\n${message.body}`;
-  return `${chat}${from.name}, another of ${person.name}'s agents, sent you the message below. ${person.name} didn't write it. Your reply goes back to ${from.name} and not to ${person.name}, so say what ${from.name} needs.\n\n${message.body}`;
+  const files = message.attachments.length ? `\n\nSent with this message, in your home folder: ${message.attachments.join(", ")}` : "";
+  if (quoted) return `${chat}${from.name} answered what you asked it ("${cut(quoted.body, QUOTE_CHARS)}"):\n\n${message.body}${files}${files && `\n\nSend ${person.name} the ones they should have with \`send_files\`.`}`;
+  return `${chat}${from.name}, another of ${person.name}'s agents, sent you the message below. ${person.name} didn't write it. Your reply goes back to ${from.name} and not to ${person.name}, so say what ${from.name} needs, and files you send with \`send_files\` go back with it.\n\n${message.body}${files}`;
 }
 
 /** The two lines of turns an agent has: its chat's, and beside them what it runs by itself. */
@@ -549,11 +565,16 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
     if (jobId !== undefined && !before) return "No such job.";
     let schedule = changes.schedule ?? before?.schedule;
     const gmail_query = (changes.gmail_query === undefined ? before?.gmail_query : changes.gmail_query)?.trim() || null;
-    const fields = { gmail_query, title: (changes.title ?? before?.title ?? "").trim(), what: (changes.what ?? before?.what ?? "").trim(), enabled: changes.enabled ?? before?.enabled ?? true };
+    const meeting_minutes = (changes.meeting_minutes === undefined ? before?.meeting_minutes : changes.meeting_minutes) ?? null;
+    const fields = { gmail_query, meeting_minutes, title: (changes.title ?? before?.title ?? "").trim(), what: (changes.what ?? before?.what ?? "").trim(), enabled: changes.enabled ?? before?.enabled ?? true };
     if (!fields.title) return "Give the job a name.";
     if (!fields.what) return "Say what the agent does on each run.";
     if (!schedule) return "Give the job a schedule.";
+    if (gmail_query && meeting_minutes !== null) return "A job waits for new mail or for meetings, not both. Clear one of them.";
+    if (meeting_minutes !== null && !(Number.isInteger(meeting_minutes) && meeting_minutes >= 1 && meeting_minutes <= MEETING_MINUTES)) return `Give the minutes before a meeting as a whole number from 1 to ${MEETING_MINUTES}.`;
     if (gmail_query && schedule.type === "once") return "Use a Gmail search with a repeating job.";
+    if (meeting_minutes !== null && schedule.type === "once") return "Prepare for meetings with a repeating job.";
+    if (meeting_minutes !== null && schedule.type === "every" && schedule.minutes > meeting_minutes) return `Check at least every ${meeting_minutes} minutes, or some meetings start before a check sees them.`;
     const time = now();
     if (schedule.type === "custom" && Array.isArray(schedule.weekdays) && schedule.weekdays.every(Number.isInteger)) {
       schedule = { ...schedule, weekdays: [...new Set(schedule.weekdays)].sort((a, b) => a - b) };
@@ -589,6 +610,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
   const asks = new Map<string, { agentId: string; lane: Lane; connection?: Connection; answer: (allow: boolean) => void; close: (words: string) => void }>();
   // When each person's provider was last asked where the limits of their plan stand.
   const limitsAsked = new Map<string, number>();
+  const sharedGiven = new Map<string, { sessionId: string; memory: string }>();
   /** Closes the asks one of an agent's lanes has waiting, unanswered. */
   const stopWaiting = (agentId: string, lane: Lane, words: string) => {
     for (const ask of [...asks.values()]) if (ask.agentId === agentId && ask.lane === lane) ask.close(words);
@@ -658,6 +680,18 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       stops.set(laneKey(lane, agentId), { stop, id: message?.id ?? jobId, runId });
       // The files the agent has asked to send, which its next message takes.
       const files: Upload[] = [];
+      const started = now();
+      let lastUpdate: number | null = null;
+      const sendUpdate = (update: string) => {
+        const at = now();
+        if (stop.signal.aborted) return "Stopped.";
+        if (!update.trim()) return "Say what the update is.";
+        if (at - started < FIRST_UPDATE_MS) return "Too soon for an update. Carry on, and send one only if the work runs well past a minute.";
+        if (lastUpdate !== null && at - lastUpdate < UPDATE_GAP_MS) return "You sent an update moments ago. Carry on, and tell the rest in your reply.";
+        lastUpdate = at;
+        store.addMessage(agent.id, "agent", update.trim(), "done", { interim: true, files: files.splice(0), jobId, replyTo: work?.id, requestId: parent ?? message?.id ?? runId });
+        return "Sent. Carry on with the work.";
+      };
       // What the agent has offered to do, which goes to the person once its reply has, in the place of the suggestions they haven't answered.
       const offers: Question[] = [];
       const suggestAll = () => {
@@ -667,13 +701,14 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       };
       const others = () => store.agentsFor(person.id).filter((each) => each.id !== agent.id);
       // Runs a turn on what the agent answers with, or on `on` when its session is still on something else.
-      const turn = async (text: string, rest: Pick<Turn, "followUps" | "seen" | "replied" | "sendUpdate"> & { id?: string; kind: TurnKind }, on: Selection = agent) => {
+      // A turn that `shares` starts with the person's shared memory when its session hasn't read it as it now stands.
+      const turn = async (text: string, rest: Pick<Turn, "followUps" | "seen" | "replied" | "sendUpdate"> & { id?: string; kind: TurnKind; shares?: boolean }, on: Selection = agent) => {
         const { driver, account, apiKey } = signedIn(on.provider);
         if (!account) throw new Error(`${person.name} hasn't set up ${PROVIDERS[on.provider].name} on this computer.`);
         const ask = (question: Question, withdrawn: AbortSignal) =>
           new Promise<Answer>((resolve) => {
             // An ask raised while working on what another agent asked shows in that agent's chat too, where the person may be. One raised by work the person started answers its suggestion.
-            const message = store.addMessage(agent.id, "agent", asking(question), "done", { ask: "waiting", question, jobId, replyTo: work?.id, peerId: owed?.agent_id });
+            const message = store.addMessage(agent.id, "agent", asking(question), "done", { ask: "waiting", question, jobId, replyTo: work?.id, peerId: owed?.agent_id, requestId: parent ?? rest.id });
             const settle = (answer: Exclude<Ask, "waiting">, words: string) => {
               clearTimeout(timer);
               withdrawn.removeEventListener("abort", late);
@@ -695,7 +730,12 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         // What the agent runs by itself is a session of its own, which nothing comes back to. Any other turn carries on the chat's session.
         const sessionId = rest.kind === "job" ? null : agent.session_id;
         const before = sessionId === null ? undefined : store.sessionUsed(agent.id, sessionId);
-        const prompt = { id: rest.id ?? randomUUID(), text };
+        const saved = rest.shares ? store.sharedMemory(person.id) : undefined;
+        const memory = saved ?? "";
+        const given = sessionId === null ? undefined : sharedGiven.get(agent.id);
+        const sharing = saved !== undefined && (given?.sessionId === sessionId ? given.memory !== memory : sessionId !== null || memory !== "");
+        let compacted = false;
+        const prompt = { id: rest.id ?? randomUUID(), text: sharing ? `${sharedPrompt(person, memory)}${text}` : text };
         const result = await driver.runTurn({
           prompt,
           followUps: rest.followUps,
@@ -704,8 +744,13 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           sendUpdate: rest.sendUpdate,
           ask,
           limits: (limits) => store.setLimits(person.id, on.provider, limits),
-          // The chat marks where its own session was compacted, which is why the reply that follows took longer.
-          compacted: () => void (rest.kind === "reply" && store.addMessage(agent.id, "sidebots", COMPACTED, "done")),
+          // The chat marks where its own session was compacted, which is why the reply that follows took longer. The summary may have left out the shared memory, so the next turn gives it again.
+          compacted: () => {
+            if (rest.kind !== "reply") return;
+            compacted = true;
+            sharedGiven.delete(agent.id);
+            store.addMessage(agent.id, "sidebots", COMPACTED, "done");
+          },
           cwd: store.agentHome(agent.id),
           sessionId,
           spent: { cost: before?.cost ?? 0, tokens: before?.tokens ?? 0 },
@@ -719,7 +764,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           searchHistory: (search) => found(store.searchMessages(person.id, search)),
           scheduleJob: (request) => {
             const schedule = toSchedule(request);
-            const saved = typeof schedule === "string" ? schedule : saveJob(agent.id, { title: request.title, what: request.what, schedule, gmail_query: request.gmail_query, enabled: request.enabled }, request.id);
+            const saved = typeof schedule === "string" ? schedule : saveJob(agent.id, { title: request.title, what: request.what, schedule, gmail_query: request.gmail_query, meeting_minutes: request.meeting_minutes === 0 ? null : request.meeting_minutes, enabled: request.enabled }, request.id);
             if (typeof saved === "string") return `${saved} It is now ${clock(now())}.`;
             return `Saved job ${saved.id}, "${saved.title}": ${jobWords(saved)}. It is now ${clock(now())}.`;
           },
@@ -740,12 +785,22 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             return `Offered. It goes to ${person.name} as a card under your reply. Don't do it now: it runs in a session of its own once they start it.`;
           },
           listAgents: () => others().map((each) => each.name).join("\n") || `${person.name} has no other agents.`,
-          askAgent: (name, text) => {
+          askAgent: (name, text, paths = []) => {
             if (stop.signal.aborted) return "Stopped.";
             const other = others().find((each) => each.name.toLowerCase() === name.trim().toLowerCase());
             if (!other) return `${person.name} has no other agent called ${name}. Their other agents: ${others().map((each) => each.name).join(", ") || "none"}.`;
             if (!text.trim()) return "Say what to ask.";
-            store.addMessage(agent.id, "agent", text.trim(), "queued", { peerId: other.id, jobId, requestId: parent ?? message?.id ?? runId ?? prompt.id });
+            // Only the agent's own files go, each read only when it fits in the room left.
+            const handed: Upload[] = [];
+            let room = MESSAGE_BYTES;
+            for (const path of paths) {
+              const file = store.fileToSend(agent.id, path, room, true);
+              if (!file) return `There is no file at ${path} in your home folder. Nothing was sent, so ask again with the right paths.`;
+              if (file === "too big") return "A message carries up to 95 MB of files. Nothing was sent, so hand over fewer or smaller ones.";
+              room -= file.bytes.byteLength;
+              handed.push(file);
+            }
+            store.addMessage(agent.id, "agent", text.trim(), "queued", { peerId: other.id, jobId, requestId: parent ?? message?.id ?? runId ?? prompt.id, files: handed });
             void kick(other.id);
             return `Sent to ${other.name}. Its answer will come to you as a message, in a turn of its own. Don't wait for it here: end your reply now, and say in a line that you've asked ${other.name}.`;
           },
@@ -763,7 +818,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             const added: Upload[] = [];
             let room = MESSAGE_BYTES - files.reduce((total, file) => total + file.bytes.byteLength, 0);
             for (const path of paths) {
-              const file = store.fileToSend(agent.id, path, room);
+              const file = store.fileToSend(agent.id, path, room, !!owed);
               if (!file) return `There is no file at ${path}. Nothing was added, so give the paths again.`;
               if (file === "too big") return "A message carries up to 95 MB of files. Nothing was added, so send fewer or smaller ones.";
               room -= file.bytes.byteLength;
@@ -776,6 +831,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           // An ask the turn leaves behind, as when it fails or is stopped, waits for nobody.
           .finally(() => stopWaiting(agent.id, lane, "The turn ended."));
         store.addUsage(agent.id, rest.kind, result, sessionId !== null);
+        if (sharing && rest.kind !== "job" && !compacted) sharedGiven.set(agent.id, { sessionId: result.sessionId, memory });
         return result;
       };
       // Why a turn failed, as the chat says it. An error can quote what the turn ran with, and the person's API key never goes with it.
@@ -806,24 +862,27 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
 
       if (work || job) {
         if (work) store.setStatus(work.id, "running");
-        let mail: Awaited<ReturnType<Connections["matchingMail"]>> | undefined;
-        if (job?.gmail_query && !jobNow) {
-          const result = await connections
-            .matchingMail(person.id, job.gmail_query, store.mailCheck(job.id), stop.signal)
-            .catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
+        // A scheduled run of a job with a condition starts only when its check finds something new.
+        let checked: Awaited<ReturnType<Connections["matchingMail"]>> | undefined;
+        const checking = !job || jobNow ? undefined
+          : job.gmail_query ? connections.matchingMail(person.id, job.gmail_query, store.lastCheck(job.id), stop.signal)
+          : job.meeting_minutes ? connections.approachingMeetings(person.id, job.meeting_minutes, store.lastCheck(job.id), stop.signal)
+          : undefined;
+        if (job && checking) {
+          const result = await checking.catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
           if (stop.signal.aborted || !isDeepStrictEqual(store.job(agent.id, job.id), job)) continue;
           if (result instanceof Error || !result.fresh.length) {
-            store.skipJob(job.id, nextRun(job.schedule, now(), job.scheduled_runs), result instanceof Error ? `Couldn't check Gmail. ${result.message}` : null);
+            store.skipJob(job.id, nextScheduledRun(job, now()), result instanceof Error ? `Couldn't check ${job.gmail_query ? "Gmail" : "Google Calendar"}. ${result.message}` : null);
             continue;
           }
-          mail = result;
+          checked = result;
         }
-        if (job) store.jobStarted(job.id, now(), !!jobNow, mail?.check);
+        if (job) store.jobStarted(job.id, now(), !!jobNow, checked?.check);
         // Why the job's run failed, when it did.
         let failed: string | null = null;
         try {
           const replies: string[] = [];
-          await turn(work ? workPrompt(work, person) : jobPrompt(job!, person, jobNow !== undefined, mail?.fresh), { kind: "job", seen: () => undefined, replied: (reply) => replies.push(reply) });
+          await turn(work ? workPrompt(work, person) : jobPrompt(job!, person, jobNow !== undefined, checked?.fresh), { kind: "job", shares: true, sendUpdate: work || jobNow ? sendUpdate : undefined, seen: () => undefined, replied: (reply) => replies.push(reply) });
           const reply = replies.at(-1) ?? "";
           // A run stopped as its reply landed sends nothing, and work the person stopped is over already.
           if (!stop.signal.aborted) {
@@ -843,9 +902,9 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             if (work) store.setStatus(work.id, "failed");
           }
         }
-        // The next run counts from the end of this one, and a job that ran its one time has none. A run beside the schedule leaves the next run as it was, as does a change to the job made while it ran, which worked out its next run itself.
+        // Manual runs and edits keep their own next date. Meeting checks keep their cadence.
         const current = job && store.job(agent.id, job.id);
-        if (current) store.jobEnded(current.id, failed, jobNow || current.next_at !== null ? current.next_at : nextRun(current.schedule, now(), current.scheduled_runs));
+        if (job && current) store.jobEnded(current.id, failed, jobNow || current.next_at !== null ? current.next_at : nextScheduledRun(current, now(), job.next_at));
         continue;
       }
       if (!message) return;
@@ -871,19 +930,19 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         store.setStatus(message.id, "failed");
         continue;
       }
-      const answerAgent = (asked: Message, reply: string, status: "done" | "failed") => {
+      const answerAgent = (asked: Message, reply: string, status: "done" | "failed", files: Upload[] = []) => {
         const current = store.message(agent.id, asked.id);
         if (!current || current.status === "done" || current.status === "failed") return;
-        store.addMessage(agent.id, "agent", reply, "queued", { peerId: asked.agent_id, replyTo: asked.id, requestId: store.requestOf(asked.id) });
+        store.addMessage(agent.id, "agent", reply, "queued", { peerId: asked.agent_id, replyTo: asked.id, requestId: store.requestOf(asked.id), files });
         store.setStatus(asked.id, status);
         void kick(asked.agent_id);
       };
       /** A reply is an update until the agent has read every answer to this request. */
-      const deliver = (reply: string) => {
+      const deliver = (reply: string, requestId: string) => {
         const sending = files.splice(0);
         const interim = store.pendingFor(parent ?? message.id).some((child) => child.id !== message.id);
-        if (owed && !interim) answerAgent(owed, reply, "done");
-        else store.addMessage(agent.id, "agent", reply, "done", { interim, files: sending });
+        if (owed && !interim) answerAgent(owed, reply, "done", sending);
+        else store.addMessage(agent.id, "agent", reply, "done", { interim, files: sending, requestId });
       };
 
       // The messages sent into this turn, the first and any the person sends while it runs.
@@ -891,7 +950,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       const quotedBy = (each: Message) => (each.reply_to ? store.message(agent.id, each.reply_to) : undefined);
       const followUps: FollowUps = {
         take: () => {
-          const arrived = store.waitingFromPerson(agent.id).filter((each) => !sent.has(each.id));
+          const arrived = store.waitingFromPerson(agent.id, true).filter((each) => !sent.has(each.id));
           // The agent can't read a message while it waits on an ask, so a message is the person's answer to it.
           if (arrived.length) stopWaiting(agent.id, lane, `${person.name} sent a message instead of answering. Leave this undone and read their message.`);
           return arrived.map((each) => {
@@ -903,18 +962,6 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           arrivals.set(agent.id, listener);
           return () => arrivals.delete(agent.id);
         },
-      };
-      // Updates while the agent works: none in the first minute, then at most one every few minutes.
-      const started = now();
-      let lastUpdate: number | null = null;
-      const sendUpdate = (update: string) => {
-        const at = now();
-        if (!update.trim()) return "Say what the update is.";
-        if (at - started < FIRST_UPDATE_MS) return "Too soon for an update. Carry on, and send one only if the work runs well past a minute.";
-        if (lastUpdate !== null && at - lastUpdate < UPDATE_GAP_MS) return "You sent an update moments ago. Carry on, and tell the rest in your reply.";
-        lastUpdate = at;
-        store.addMessage(agent.id, "agent", update.trim(), "done", { interim: true, files: files.splice(0) });
-        return "Sent. Carry on with the work.";
       };
       const recent = agent.session_id ? [] : store.messagesBefore(agent.id, message.id, RECENT_MESSAGES);
       // What the agent's own runs sent that this session hasn't been told of, one more than the turn is shown, which is how it knows there was more. A new session reads the chat so far in its place, and another agent's message comes without it.
@@ -938,9 +985,9 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           promptFor(message, person, { recent, quoted: quotedBy(message), fromRuns }, from),
           {
             kind: "reply",
+            shares: true,
             id: message.id,
-            // Another agent's message is a turn of its own, as a job's run is: the person isn't waiting on it, and a message of theirs gets its own turn.
-            ...(from ? {} : { followUps, sendUpdate }),
+            ...(from ? {} : { sendUpdate, followUps: store.requestOf(message.id) ? undefined : followUps }),
             seen: (ids) => {
               store.markSeen(ids);
               // The session has now read what its own runs had sent, as far as its prompt showed the chat.
@@ -950,7 +997,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
               // What another agent asked and has called off gets no answer, though the turn was too far along to end without one.
               if ((from && stop.signal.aborted) || store.message(agent.id, message.id)?.status === "failed") return;
               store.markSeen(ids);
-              deliver(reply);
+              deliver(reply, parent ?? ids.at(-1) ?? message.id);
               suggestAll();
               // What another agent asked is done with once its answer goes, which `deliver` sees to.
               for (const id of ids) if (!asksMe(store.message(agent.id, id))) store.setStatus(id, "done");
@@ -962,7 +1009,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         if (stop.signal.aborted) {
           // Stopped, which `stopped` sees to.
         } else {
-          if (!owed) store.addMessage(agent.id, "sidebots", `Sidebots couldn't finish this. ${reason(error)}`, "failed");
+          if (!owed) store.addMessage(agent.id, "sidebots", `Sidebots couldn't finish this. ${reason(error)}`, "failed", { requestId: parent ?? message.id });
           for (const id of sent) if (id !== owed?.id && store.message(agent.id, id)?.status !== "done") store.setStatus(id, "failed");
           stopRequests(store.pendingFor(parent ?? message.id));
           if (owed) answerAgent(owed, `I couldn't finish this. ${reason(error)}`, "failed");
@@ -997,6 +1044,15 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
 
   return {
     kick,
+    recover(): void {
+      const queued = store.requeueInterrupted(now(), (work, progress) => {
+        const { what, detail } = work.question!;
+        const last = progress ? [progress.body.slice(0, 1500), ...progress.attachments].join("\n") : "No progress was recorded.";
+        const why = `Sidebots stopped during this task. Review what finished and continue only the remaining steps. Check with the person before repeating any uncertain action.\n\nLast progress reported: ${last}`;
+        suggest(store, work.agent_id, { ...suggestion(what, detail, why), recovery: true });
+      });
+      for (const id of queued) void kick(id);
+    },
     saveJob,
     runJobNow,
 
