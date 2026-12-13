@@ -8,7 +8,8 @@ import type { About, Agent, AgentWithLatest, Avatar, Connected, Connection, Effo
 import { ApiError, behind, type Behind } from "./api.ts";
 import { preview } from "./messages.ts";
 
-type Draft<Picked> = { text: string; files: Picked[]; replyTo: Message | null };
+type SavedDraft = { text: string; replyTo: Message | null; sendId?: string };
+type Draft<Picked> = Omit<SavedDraft, "sendId"> & { files: Picked[] };
 export type OutgoingMessage<Picked> = { body: string; files: Picked[]; quote?: string; after: string | undefined };
 
 type State = {
@@ -79,6 +80,7 @@ export type Platform<Picked> = {
 
 // The number changes when the shape of what is saved does.
 const CACHE_KEY = "cache-9";
+const DRAFTS_KEY = "drafts-1";
 const SAVE_DELAY_MS = 300;
 // The computer says something on the stream within every keepalive, and a slow connection may bring it late. A stream quiet for longer than this has dropped.
 const QUIET_MS = KEEPALIVE_MS + 10_000;
@@ -104,19 +106,35 @@ function holesIn(messages: State["messages"], holes: State["holes"]): State["hol
 export function createStore<Picked>(platform: Platform<Picked>) {
   const { request, storage, useSyncExternalStore } = platform;
 
-  function saved(): Partial<State> {
+  function saved<T>(key: string): Partial<T> {
     try {
-      return JSON.parse(storage.getItem(CACHE_KEY) ?? "{}");
+      return JSON.parse(storage.getItem(key) ?? "{}") ?? {};
     } catch {
       return {};
     }
   }
 
-  const copy = { ...EMPTY, ...saved() };
+  const copy = { ...EMPTY, ...saved<State>(CACHE_KEY) };
   let state: State = { ...copy, messages: newestOf(copy.messages, () => false), online: true, behind: null };
   const listeners = new Set<() => void>();
   const empty: Draft<Picked> = { text: "", files: [], replyTo: null };
-  const drafts = new Map<string, Draft<Picked> & { sendId?: string }>();
+  const drafts = new Map<string, SavedDraft & { files: Picked[] }>();
+  const savedDrafts = new Map<string, SavedDraft>();
+  for (const [id, draft] of Object.entries(saved<Record<string, SavedDraft>>(DRAFTS_KEY))) {
+    if (!draft || typeof draft.text !== "string") continue;
+    savedDrafts.set(id, draft);
+    drafts.set(id, { ...draft, files: [] });
+  }
+  let draftTimer: ReturnType<typeof setTimeout> | undefined;
+  function saveDrafts() {
+    clearTimeout(draftTimer);
+    try {
+      storage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(savedDrafts)));
+    } catch {
+      // A full cache must not prevent a send.
+    }
+  }
+
   const outgoing = new Map<string, OutgoingMessage<Picked>>();
   // The chats on screen, each with how many parts of the app show it.
   const shown = new Map<string, number>();
@@ -327,6 +345,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   /** Lets go of everything the app kept of an agent that is gone. */
   function forget(agentId: string): void {
     abouts.delete(agentId);
+    if (savedDrafts.delete(agentId)) saveDrafts();
     drafts.delete(agentId);
     outgoing.delete(agentId);
     const { [agentId]: _messages, ...messages } = state.messages;
@@ -537,11 +556,14 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     // What the app kept of an agent that is gone, as one deleted on another device, goes with it.
     const kept = new Set(agents.map((agent) => agent.id));
     const ofKept = <T>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([agentId]) => kept.has(agentId)));
+    let removedDraft = false;
     for (const id of drafts.keys()) {
       if (kept.has(id)) continue;
+      if (savedDrafts.delete(id)) removedDraft = true;
       drafts.delete(id);
       outgoing.delete(id);
     }
+    if (removedDraft) saveDrafts();
     set({ pending: ofKept(state.pending), messages: ofKept(state.messages), caughtUp: ofKept(state.caughtUp), about: ofKept(state.about) });
     set({ agents: agents.map(withPending), avatars });
     // The apps the agents can use come too, for the logo an ask for one wears. A computer that has none leaves the list as it was.
@@ -576,6 +598,13 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     const { text, files, replyTo } = { ...current, ...(typeof change === "function" ? change(current) : change) };
     if (text === current.text && replyTo?.id === current.replyTo?.id && files.length === current.files.length && files.every((file, i) => file === current.files[i])) return;
     drafts.set(agentId, { text, files, replyTo });
+    if (files.length || (!text && !replyTo)) {
+      if (savedDrafts.delete(agentId)) saveDrafts();
+    } else {
+      savedDrafts.set(agentId, { text, replyTo });
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(saveDrafts, SAVE_DELAY_MS);
+    }
     listeners.forEach((listener) => listener());
   }
 
@@ -593,6 +622,10 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     const sendId = draft.sendId ?? platform.newSendId();
     const next = { ...empty };
     const sending = { body, files, quote: replyTo ? preview(replyTo) : undefined, after: state.messages[agentId]?.findLast((message) => message.sender === "person")?.id };
+    if (!files.length) {
+      savedDrafts.set(agentId, { text: draft.text, replyTo, sendId });
+      saveDrafts();
+    }
     drafts.set(agentId, next);
     outgoing.set(agentId, sending);
     listeners.forEach((listener) => listener());
@@ -605,6 +638,10 @@ export function createStore<Picked>(platform: Platform<Picked>) {
           if (replyTo) form.append("replyTo", replyTo.id);
           for (const file of files) platform.attach(form, file);
           const message = await request<Message>(`/agents/${agentId}/messages`, { method: "POST", body: form });
+          if (savedDrafts.get(agentId)?.sendId === sendId) {
+            savedDrafts.delete(agentId);
+            saveDrafts();
+          }
           if (drafts.has(agentId)) keep(message);
           return true;
         } catch (failure) {
@@ -1004,6 +1041,8 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     signingIn?.cancel?.();
     connectionsVersion++;
     abouts.clear();
+    savedDrafts.clear();
+    saveDrafts();
     drafts.clear();
     outgoing.clear();
     set({ ...EMPTY, online: true, behind: null });

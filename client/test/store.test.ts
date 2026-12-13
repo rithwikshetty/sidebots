@@ -111,8 +111,8 @@ async function settle(): Promise<void> {
  * showing what the test last read of the store is called, until the function
  * it returns is called, as when the screen closes.
  */
-function app(t: TestContext, saved: object = {}) {
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+function app(t: TestContext, saved: object = {}, disk?: Record<string, string>) {
+  if (!disk) t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const calls: Call[] = [];
   const answers: Record<string, (call: Call) => unknown> = {
     "GET /avatars": () => [],
@@ -120,7 +120,7 @@ function app(t: TestContext, saved: object = {}) {
   };
   const streams: (() => Promise<Response> | Response)[] = [];
   const opened: AbortSignal[] = [];
-  const kept: Record<string, string> = { "cache-9": JSON.stringify(saved) };
+  const kept: Record<string, string> = disk ?? { "cache-9": JSON.stringify(saved) };
   const heard = { front: (_dropped = false) => {}, refused: 0, signIn: null as string | null | Promise<string | null>, cancelled: 0, changed: (_listener: () => void) => () => {} };
   const store = createStore<string>({
     async request<T>(path: string, init: { method?: string; body?: unknown } = {}) {
@@ -159,7 +159,7 @@ function app(t: TestContext, saved: object = {}) {
     return JSON.parse(kept["cache-9"]);
   };
   const asked = () => calls.map((call) => `${call.method} ${call.path}`);
-  return { store, calls, asked, answers, streams, opened, heard, savedNow, tick: (ms: number) => t.mock.timers.tick(ms) };
+  return { store, calls, asked, answers, streams, opened, heard, savedNow, restart: () => app(t, {}, kept), tick: (ms: number) => t.mock.timers.tick(ms) };
 }
 
 test("a store starts from the copy the app saved, and saves what it learns under the same key without what is only true for now", async (t) => {
@@ -1744,4 +1744,41 @@ test("the schedule follows other devices, fast runs and missed changes without p
   assert.deepEqual(jobs(), [job]);
   close();
   store.stopSync();
+});
+
+test("text and quotes survive closing the app and a send interrupted before its receipt keeps its ID", async (t) => {
+  const first = app(t);
+  const question = row("Which invoice?");
+  first.store.updateDraft("mochi", { text: "December", replyTo: question });
+  first.tick(300);
+  const second = first.restart();
+  assert.equal(second.store.useDraft("mochi", "text"), "December");
+  assert.deepEqual(second.store.useDraft("mochi", "replyTo"), question);
+  second.answers["POST /agents/mochi/messages"] = () => new Promise(() => {});
+  void second.store.send("mochi");
+  const third = second.restart();
+  assert.deepEqual(third.asked(), []);
+  third.answers["POST /agents/mochi/messages"] = () => row("December");
+  await third.store.send("mochi");
+  assert.deepEqual([...(third.calls[0].body as FormData)], [...(second.calls[0].body as FormData)]);
+  assert.equal(third.restart().store.useDraft("mochi", "text"), "");
+});
+
+test("an old receipt leaves newer writing on disk and unpairing clears it immediately", async (t) => {
+  const { store, answers, restart, tick } = app(t);
+  const sent = Promise.withResolvers<Message>();
+  answers["POST /agents/mochi/messages"] = () => sent.promise;
+  store.updateDraft("mochi", { text: "Hello" });
+  const sending = store.send("mochi");
+  store.updateDraft("mochi", { text: "Next" });
+  store.updateDraft("cog", { text: "See attached" });
+  tick(300);
+  store.updateDraft("cog", { files: ["a.png"] });
+  sent.resolve(row("Hello"));
+  await sending;
+  const reopened = restart().store;
+  assert.equal(reopened.useDraft("mochi", "text"), "Next");
+  assert.equal(reopened.useDraft("cog", "text"), "");
+  reopened.clear();
+  assert.equal(restart().store.useDraft("mochi", "text"), "");
 });
