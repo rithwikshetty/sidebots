@@ -40,7 +40,8 @@ test("what runs with every message, and with every look at the chat list or a ch
   store.closeSuggestions(maya.id);
   store.waitingFromPerson(maya.id);
   store.asked(maya.id);
-  store.askedOf(theo.id);
+  store.requestOf(first.id);
+  store.pendingFor(first.id);
   store.setStatus(first.id, "done");
   const statements = [...new Set(compiled.mock.calls.map((call) => call.arguments[0] as string))].filter((sql) => /\bmessages\b/.test(sql));
   store.close();
@@ -370,7 +371,7 @@ test("several that open a new database at once all open it", async () => {
   }
 });
 
-const BEFORE_SENDS = "drop index messages_send; alter table messages drop column send_id;";
+const BEFORE_SENDS = "alter table messages drop column request_id; drop index messages_send; alter table messages drop column send_id;";
 
 test("version 24 keeps chat history and sends, refreshes Codex tools once and retires a started job", () => {
   const { home, store, person, maya } = withAgents();
@@ -412,7 +413,7 @@ test("existing jobs keep their history and Codex sessions pick up calendar sched
   store.jobEnded(job.id, null, 10);
   store.close();
   const old = new DatabaseSync(join(home, "sidebots.sqlite"));
-  old.exec("alter table jobs drop column scheduled_runs; pragma user_version = 26");
+  old.exec("alter table messages drop column request_id; alter table jobs drop column scheduled_runs; pragma user_version = 26");
   old.close();
 
   const upgraded = openStore(home);
@@ -638,5 +639,22 @@ test("a restart keeps unsent work and future schedules but never repeats a start
   assert.equal(saved.job(maya.id, due.id)?.last_run_status, "failed");
   saved.requeueInterrupted(40);
   assert.equal(saved.job(maya.id, due.id)?.run_count, 1);
+  saved.close();
+});
+
+test("restarting retires a delegated request's unfinished children without losing independent requests", () => {
+  const { home, store, maya, theo, person } = withAgents();
+  const ruby = store.createAgent(person, "Ruby", "mochi", "claude");
+  const interrupted = store.addMessage(maya.id, "agent", "Book it", "running", { peerId: theo.id });
+  const nested = store.addMessage(theo.id, "agent", "Send the booking", "queued", { peerId: ruby.id, requestId: interrupted.id });
+  const separate = store.addMessage(theo.id, "person", "Find my receipt", "done");
+  const other = store.addMessage(theo.id, "agent", "Check receipts", "queued", { peerId: ruby.id, requestId: separate.id });
+  store.close();
+  const saved = openStore(home);
+  assert.deepEqual(saved.requeueInterrupted(), [ruby.id]);
+  assert.equal(saved.message(theo.id, nested.id)?.status, "failed");
+  assert.equal(saved.nextQueued(ruby.id)?.id, other.id);
+  assert.equal(saved.requestOf(other.id), separate.id);
+  assert.deepEqual(saved.pendingFor(separate.id), [other]);
   saved.close();
 });

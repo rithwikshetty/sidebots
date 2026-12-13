@@ -23,7 +23,7 @@ export type Kept = { account: string; token: string; client?: string };
 /** A file as it arrives with a message. */
 export type Upload = { name: string; bytes: Uint8Array };
 /** What a message can carry besides its text: files, the message it answers, the job that sent it, when it is an ask, where the ask stands and what it asks, the other agent when it is between two, and the change it tells of when it is a notice of one. */
-export type Extras = { sendId?: string; files?: Upload[]; replyTo?: string; jobId?: string; interim?: boolean; ask?: Ask; question?: Question; peerId?: string; switched?: Switched };
+export type Extras = { sendId?: string; requestId?: string; files?: Upload[]; replyTo?: string; jobId?: string; interim?: boolean; ask?: Ask; question?: Question; peerId?: string; switched?: Switched };
 /** What the person can change about an agent. */
 export type AgentChanges = Partial<Pick<Agent, "name" | "avatar_id" | "provider" | "model" | "effort" | "fast" | "muted" | "hidden" | "color">>;
 /**
@@ -127,6 +127,7 @@ update jobs set next_at = null where last_run_status = 'running' and next_at <= 
   "alter table messages add column send_id text",
   "alter table jobs add column scheduled_runs integer not null default 0",
   REFRESH_CODEX_TOOLS,
+  "alter table messages add column request_id text",
 ];
 
 const SCHEMA = `
@@ -174,6 +175,7 @@ create table if not exists messages (
   peer_id     text references agents(id),
   switched    text,
   send_id     text,
+  request_id  text,
   created_at  integer not null
 );
 create table if not exists jobs (${JOB_COLUMNS}, gmail_query text, gmail_check text, gmail_error text, scheduled_runs integer not null default 0);
@@ -308,8 +310,8 @@ const UNTOLD = `agent_id = ?1 and (job_id is not null and seen_at is null) and $
 // The place a new message takes: above every message there is, and above every one there has been. Left to itself SQLite gives a new row the place after the last one there is, which a deleted agent's message had when its messages were the last.
 const NEXT_ORDER = "(select max((select coalesce(max(rowid), 0) from messages), coalesce((select cast(value as integer) from settings where name = 'order'), 0)) + 1)";
 /** A message as SQLite holds it, with its attachments, its question and its change as JSON text and yes and no as 1 and 0. */
-type Row = Omit<Message, "attachments" | "interim" | "question" | "switched"> & { send_id: string | null; attachments: string; interim: number; question: string | null; switched: string | null };
-const toMessage = ({ send_id: _sendId, ...row }: Row): Message => ({
+type Row = Omit<Message, "attachments" | "interim" | "question" | "switched"> & { send_id: string | null; request_id: string | null; attachments: string; interim: number; question: string | null; switched: string | null };
+const toMessage = ({ send_id: _sendId, request_id: _requestId, ...row }: Row): Message => ({
   ...row,
   attachments: JSON.parse(row.attachments) as string[],
   interim: row.interim === 1,
@@ -924,7 +926,7 @@ export function openStore(home: string) {
      * agent back to the chat list, unless the agent is muted. An update while
      * the agent works doesn't, and neither does what it says to another agent.
      */
-    addMessage(agentId: string, sender: Sender, body: string, status: Status, { sendId, files = [], replyTo, jobId, interim = false, ask, question, peerId, switched }: Extras = {}): Message {
+    addMessage(agentId: string, sender: Sender, body: string, status: Status, { sendId, requestId, files = [], replyTo, jobId, interim = false, ask, question, peerId, switched }: Extras = {}): Message {
       const attachments = files.map((file) => {
         // A name keeps its letters, digits, dots and dashes. Anything else becomes a dash, as does a %20 the phone wrote for a space.
         const name = `${randomUUID().slice(0, 8)}-${basename(file.name).replace(/(?:%[0-9a-f]{2}|[^\w.-])+/gi, "-")}`;
@@ -948,7 +950,7 @@ export function openStore(home: string) {
         switched: switched ?? null,
         created_at: Date.now(),
       };
-      const { lastInsertRowid } = db.prepare(`insert into messages (rowid, id, agent_id, sender, body, attachments, status, reply_to, job_id, interim, ask, question, peer_id, switched, created_at, send_id) values (${NEXT_ORDER}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      const { lastInsertRowid } = db.prepare(`insert into messages (rowid, id, agent_id, sender, body, attachments, status, reply_to, job_id, interim, ask, question, peer_id, switched, created_at, send_id, request_id) values (${NEXT_ORDER}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         said.id,
         said.agent_id,
         said.sender,
@@ -964,6 +966,7 @@ export function openStore(home: string) {
         switched ? JSON.stringify(switched) : null,
         said.created_at,
         sendId ?? null,
+        requestId ?? null,
       );
       const message: Message = { ...said, order: Number(lastInsertRowid) };
       if ((sender === "agent" && !interim && !betweenAgents(message)) || (sender === "sidebots" && status === "failed")) {
@@ -1058,9 +1061,13 @@ export function openStore(home: string) {
     /** What the agent asked other agents and hasn't heard back on, oldest first. */
     asked,
 
-    /** What other agents asked the agent that it has read and not answered, oldest first. */
-    askedOf(agentId: string): Message[] {
-      return many(`select ${MESSAGE} from messages where peer_id = ? and ${ASKED} and status = 'running' order by rowid`, agentId);
+    requestOf(id: string): string | undefined {
+      const row = db.prepare("select request_id from messages where id = ?").get(id);
+      return row?.request_id ? String(row.request_id) : undefined;
+    },
+
+    pendingFor(requestId: string): Message[] {
+      return many(`select ${MESSAGE} from messages indexed by messages_unfinished where request_id = ? and ${UNFINISHED}`, requestId);
     },
 
     /**
@@ -1118,6 +1125,7 @@ export function openStore(home: string) {
 
     requeueInterrupted(now = Date.now()): string[] {
       db.prepare("update messages set status = iif(switched is null, 'queued', 'done') where status = 'running' and sender = 'sidebots'").run();
+      db.prepare("update messages set status = 'failed' where status = 'queued' and request_id in (select id from messages where status = 'running')").run();
       const interrupted = db.prepare("update messages set status = 'failed' where status = 'running' returning agent_id").all();
       for (const agentId of new Set(interrupted.map((row) => String(row.agent_id)))) {
         this.addMessage(agentId, "sidebots", "Sidebots stopped during this task. Check what finished before trying again.", "failed");

@@ -524,17 +524,6 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
   const stops = new Map<string, { stop: AbortController; id?: string }>();
   // The lanes kicked while they ran, by `laneKey`. Each looks once more as it ends, for what came as its loop was ending.
   const kicked = new Set<string>();
-  const parents = new Map<string, string>();
-  store.onChange((change) => {
-    if (!("message" in change)) return;
-    const { id, peer_id, reply_to, status } = change.message;
-    if (!peer_id) return;
-    if (status === "done" || status === "failed") parents.delete(id);
-    else if (status === "queued" && reply_to) {
-      const parent = parents.get(reply_to);
-      if (parent) parents.set(id, parent);
-    }
-  });
   // The jobs to run now, beside their schedules, by agent, in the order they were asked for.
   const runsNow = new Map<string, string[]>();
   /** The next of the agent's jobs to run now that it still has. */
@@ -605,24 +594,15 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
     for (const ask of [...asks.values()]) if (ask.agentId === agentId && ask.lane === lane) ask.close(words);
   };
 
-  const children = (requestId: string) => parents.entries().filter(([, parent]) => parent === requestId).map(([id]) => id);
   function stopRequests(agentId: string, requestId?: string): void {
-    const pending = new Map<string, Message>();
-    const includeChildren = (peer: string, parent: string) => {
-      for (const id of children(parent)) {
-        if (pending.has(id)) continue;
-        const child = store.message(peer, id);
-        if (child) pending.set(id, child);
-      }
-    };
-    if (requestId) includeChildren(agentId, requestId);
-    else for (const asked of store.asked(agentId)) pending.set(asked.id, asked);
+    const requests = requestId ? store.pendingFor(requestId) : store.asked(agentId);
+    const pending = new Map(requests.map((asked) => [asked.id, asked]));
     for (const asked of pending.values()) {
       const peer = asked.peer_id!;
       const current = stops.get(laneKey("chat", peer));
       if (current?.id === asked.id) current.stop.abort([]);
       if (asked.status === "queued" || current?.id !== asked.id) store.setStatus(asked.id, "failed");
-      includeChildren(peer, asked.id);
+      for (const child of store.pendingFor(asked.id)) pending.set(child.id, child);
     }
   }
 
@@ -650,7 +630,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       // What the agent's session is on: what its last turn ran on.
       const ranOn = agent.ran_on ?? selectionOf(agent);
       const message = lane === "chat" ? store.nextQueued(agentId) : undefined;
-      const parent = message?.peer_id && message.reply_to ? parents.get(message.id) : undefined;
+      const parent = message?.peer_id && message.reply_to ? store.requestOf(message.id) : undefined;
       const request = parent ? store.message(agent.id, parent) : message;
       const owed = asksMe(request) ? request : undefined;
       const work = lane === "own" ? store.nextWork(agentId) : undefined;
@@ -745,8 +725,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             const other = others().find((each) => each.name.toLowerCase() === name.trim().toLowerCase());
             if (!other) return `${person.name} has no other agent called ${name}. Their other agents: ${others().map((each) => each.name).join(", ") || "none"}.`;
             if (!text.trim()) return "Say what to ask.";
-            const asked = store.addMessage(agent.id, "agent", text.trim(), "queued", { peerId: other.id });
-            parents.set(asked.id, parent ?? message?.id ?? prompt.id);
+            store.addMessage(agent.id, "agent", text.trim(), "queued", { peerId: other.id, requestId: parent ?? message?.id ?? prompt.id });
             void kick(other.id);
             return `Sent to ${other.name}. Its answer will come to you as a message, in a turn of its own. Don't wait for it here: end your reply now, and say in a line that you've asked ${other.name}.`;
           },
@@ -874,14 +853,14 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       const answerAgent = (asked: Message, reply: string, status: "done" | "failed") => {
         const current = store.message(agent.id, asked.id);
         if (!current || current.status === "done" || current.status === "failed") return;
-        store.addMessage(agent.id, "agent", reply, "queued", { peerId: asked.agent_id, replyTo: asked.id });
+        store.addMessage(agent.id, "agent", reply, "queued", { peerId: asked.agent_id, replyTo: asked.id, requestId: store.requestOf(asked.id) });
         store.setStatus(asked.id, status);
         void kick(asked.agent_id);
       };
       /** A reply is an update until the agent has read every answer to this request. */
       const deliver = (reply: string) => {
         const sending = files.splice(0);
-        const interim = children(parent ?? message.id).some((id) => id !== message.id);
+        const interim = store.pendingFor(parent ?? message.id).some((child) => child.id !== message.id);
         if (owed && !interim) answerAgent(owed, reply, "done");
         else store.addMessage(agent.id, "agent", reply, "done", { interim, files: sending });
       };
@@ -1080,7 +1059,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       removed.add(agent.id);
       for (const lane of LANES) stops.get(laneKey(lane, agent.id))?.stop.abort();
       await Promise.all(LANES.map((lane) => busy.get(laneKey(lane, agent.id))?.catch(() => undefined)));
-      for (const id of parents.keys()) if (store.message(agent.id, id)) parents.delete(id);
+      stopRequests(agent.id);
       try {
         for (const { provider, config_dir } of store.accounts(agent.person_id)) await drivers[provider].forget(store.agentHome(agent.id), config_dir);
       } finally {
