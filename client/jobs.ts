@@ -37,10 +37,11 @@ export type CustomDraft = {
 const two = (value: number) => String(value).padStart(2, "0");
 export const clock = (at: Date) => `${two(at.getHours())}:${two(at.getMinutes())}`;
 export const localDate = (at: Date) => `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
+const calendarDay = (date: string) => new Date(`${date}T12:00`);
 
 function customDraft(schedule: CustomSchedule | undefined, today: Date): CustomDraft {
   const start = schedule?.start ?? localDate(today);
-  const date = new Date(`${start}T12:00`);
+  const date = calendarDay(start);
   const on = schedule?.on;
   return {
     unit: schedule?.unit ?? "month",
@@ -60,6 +61,25 @@ function customDraft(schedule: CustomSchedule | undefined, today: Date): CustomD
 
 export function repeatUnits(interval: string) {
   return UNITS.map((unit) => [unit, Number(interval) === 1 ? unit : `${unit}s`] as const);
+}
+
+/** Move default days with the start date and keep an explicit end date. */
+export function startChange(custom: CustomDraft, start: string): Partial<CustomDraft> {
+  const patch: Partial<CustomDraft> = { start };
+  const before = calendarDay(custom.start);
+  const after = calendarDay(start);
+  if (!start || Number.isNaN(after.getTime())) return patch;
+  if (!Number.isNaN(before.getTime())) {
+    if (custom.day === String(before.getDate())) patch.day = String(after.getDate());
+    if (custom.weekdays.length === 1 && custom.weekdays[0] === before.getDay()) patch.weekdays = [after.getDay()];
+  }
+  if (custom.ends !== "until" && custom.until < start) patch.until = localDate(new Date(after.getFullYear() + 1, after.getMonth(), after.getDate()));
+  return patch;
+}
+
+export function startMonth(custom: CustomDraft) {
+  const date = calendarDay(custom.start);
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleString("en", { month: "long" });
 }
 
 export function shiftWeekends(custom: CustomDraft) {
@@ -134,24 +154,38 @@ export function jobChanges(draft: JobDraft, job: Job | null): Partial<JobFields>
   return changes;
 }
 
+const PREVIEW_LIMIT = 500;
+const runWhen = (at: Date) => `${WEEKDAYS[at.getDay()]} ${localDate(at)} · ${clock(at)}`;
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
 export function schedulePreview(draft: JobDraft, job: Job | null, now = Date.now()) {
   const schedule = draftSchedule(draft);
   const changed = scheduleChanged(schedule, job);
-  const title = !draft.enabled ? "Schedule preview (paused)" : draft.gmailQuery.trim() ? "Upcoming checks" : "Upcoming runs";
+  const checks = !!draft.gmailQuery.trim();
+  const title = !draft.enabled ? "Schedule preview (paused)" : checks ? "Upcoming checks" : "Upcoming runs";
   const problem = scheduleProblem(schedule, now);
   const dates: string[] = [];
-  if (problem) return { title, problem, dates };
-  let after = now;
+  if (problem) return { title, problem, dates, remaining: null };
   const runs = changed ? 0 : job?.scheduled_runs ?? 0;
-  while (dates.length < 3) {
-    const next = nextRun(schedule, after, runs + dates.length);
+  const { count, until }: Partial<CustomSchedule> = schedule.type === "custom" ? schedule : {};
+  const limit = count || until ? PREVIEW_LIMIT : 3;
+  let after = now;
+  let left = 0;
+  for (; left < limit; left++) {
+    const next = nextRun(schedule, after, runs + left);
     if (next === null) break;
-    const at = new Date(next);
-    dates.push(`${WEEKDAYS[at.getDay()]} ${localDate(at)} · ${clock(at)}`);
+    if (dates.length < 3) dates.push(runWhen(new Date(next)));
     after = next;
   }
+  const last = left && left < limit && !(checks && count) ? `, the last on ${runWhen(new Date(after))}` : "";
+  let remaining: string | null = null;
+  if (count) {
+    const restarts = changed && job?.schedule.type === "custom" && !!job.schedule.count && !!job.scheduled_runs;
+    if (runs >= count) remaining = `All ${plural(count, "run")} done`;
+    else remaining = `${restarts ? "Saving restarts the count. " : ""}${runs ? `${count - runs} of ${count} runs` : plural(count, "run")} left${last}${checks ? ". Only checks that find mail count" : ""}`;
+  } else if (last) remaining = `${plural(left, checks ? "check" : "run")} left${last}`;
   const resumed = draft.enabled && job?.enabled === false;
-  return { title, problem: (changed || resumed) && !dates.length ? "This schedule has no runs left. Pick a new schedule." : null, dates };
+  return { title, problem: (changed || resumed) && !dates.length ? "This schedule has no runs left. Pick a new schedule." : null, dates, remaining };
 }
 
 /** Where a job's next run stands, as its row says: paused, nothing to come, or when. */

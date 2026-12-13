@@ -4,7 +4,7 @@ import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
 import { ChevronDown, Clock3, Repeat2 } from "lucide-react-native";
 import { WEEK, WEEKDAYS, type Job } from "@server/contract";
-import { DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, ORDINALS, WEEKENDS, clock, jobChanges, jobDraft, localDate, repeatUnits, schedulePreview, shiftWeekends, toggleDay, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs";
+import { DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, ORDINALS, WEEKENDS, clock, jobChanges, jobDraft, localDate, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs";
 import { MessageMenuView } from "../../modules/message-menu/src";
 import { Choices } from "@/components/Choices";
 import { FadingText } from "@/components/FadingText";
@@ -169,6 +169,7 @@ function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
             <>
               <SectionTitle style={title}>{preview.title}</SectionTitle>
               <Text style={[styles.note, { color: theme.ink2 }]}>{preview.dates.join("\n") || "None remaining"}</Text>
+              {preview.remaining ? <Text style={[styles.note, { color: theme.ink2, marginTop: 6 }]}>{preview.remaining}</Text> : null}
             </>
           )
         ) : null}
@@ -286,7 +287,7 @@ function CustomRepeat({ custom, change }: { custom: CustomDraft; change: (patch:
       </View>
       <View style={styles.row}>
         <Text style={label}>{custom.unit === "year" ? "Starts (sets the month)" : "Starts"}</Text>
-        <DateTimePicker value={new Date(custom.start + "T12:00")} mode="date" display="compact" accentColor={theme.tint} onValueChange={(_, picked) => change({ start: localDate(picked) })} />
+        <DateTimePicker value={new Date(custom.start + "T12:00")} mode="date" display="compact" accentColor={theme.tint} onValueChange={(_, picked) => change(startChange(custom, localDate(picked)))} />
       </View>
       {custom.unit === "week" ? <Weekdays weekdays={custom.weekdays} onChange={(weekdays) => change({ weekdays })} /> : null}
       {custom.unit === "month" || custom.unit === "year" ? (
@@ -298,6 +299,7 @@ function CustomRepeat({ custom, change }: { custom: CustomDraft; change: (patch:
           ) : (
             <RepeatMenu label="Day" options={DAYS} value={custom.weekday} onChange={(weekday) => change({ weekday })} />
           )}
+          {custom.unit === "year" && startMonth(custom) ? <Text style={[styles.unit, { color: theme.ink2 }]}>in {startMonth(custom)}</Text> : null}
         </View>
       ) : null}
       {shiftWeekends(custom) ? (
@@ -314,7 +316,7 @@ function CustomRepeat({ custom, change }: { custom: CustomDraft; change: (patch:
         <Text style={label}>Ends</Text>
         <RepeatMenu label="Ends" options={ENDS} value={custom.ends} onChange={(ends) => change({ ends })} />
         {custom.ends === "until" ? (
-          <DateTimePicker value={new Date(custom.until + "T12:00")} mode="date" display="compact" accentColor={theme.tint} onValueChange={(_, picked) => change({ until: localDate(picked) })} />
+          <DateTimePicker value={new Date(custom.until + "T12:00")} mode="date" display="compact" minimumDate={new Date(custom.start + "T00:00")} accentColor={theme.tint} onValueChange={(_, picked) => change({ until: localDate(picked) })} />
         ) : custom.ends === "count" ? (
           <>
             <NumberField label="Scheduled runs" value={custom.count} onChange={(count) => change({ count })} />

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AudioLines, ChevronDown, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, Clock3, Pencil, Play, Plus, Repeat2, Trash2 } from "lucide-react";
 import { JOB_RUN, WEEK, WEEKDAYS, plainText, scheduleWords, type Job } from "@server/contract.ts";
-import { DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, ORDINALS, WEEKENDS, agenda, clock, jobChanges, jobDraft, localDate, nextWords, repeatUnits, schedulePreview, shiftWeekends, toggleDay, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs.ts";
+import { DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, ORDINALS, WEEKENDS, agenda, clock, jobChanges, jobDraft, localDate, nextWords, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs.ts";
 import { confirmDeleteJob, problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
 import { loadAbout, runJob, saveJob } from "../lib/store.ts";
@@ -187,7 +187,7 @@ function CustomRepeat({ custom, change }: { custom: CustomDraft; change: (patch:
       </div>
       <label className={row}>
         <span className="mr-auto">{custom.unit === "year" ? "Starts (sets the month)" : "Starts"}</span>
-        <Input type="date" value={custom.start} onChange={(event) => change({ start: event.target.value })} className="w-40" />
+        <Input type="date" value={custom.start} onChange={(event) => change(startChange(custom, event.target.value))} className="w-40" />
       </label>
       {custom.unit === "week" ? <Weekdays weekdays={custom.weekdays} onChange={(weekdays) => change({ weekdays })} /> : null}
       {custom.unit === "month" || custom.unit === "year" ? (
@@ -199,6 +199,7 @@ function CustomRepeat({ custom, change }: { custom: CustomDraft; change: (patch:
           ) : (
             <RepeatMenu label="Day" options={DAYS} value={custom.weekday} onChange={(weekday) => change({ weekday })} />
           )}
+          {custom.unit === "year" && startMonth(custom) ? <span>in {startMonth(custom)}</span> : null}
         </div>
       ) : null}
       {shiftWeekends(custom) ? (
@@ -333,6 +334,7 @@ export function JobEditor({ agentId, job, onDone }: { agentId: string; job: Job 
                   <>
                     <SectionTitle>{preview.title}</SectionTitle>
                     {preview.dates.length ? preview.dates.map((date) => <p key={date}>{date}</p>) : "None remaining"}
+                    {preview.remaining ? <p className="mt-1 text-pretty">{preview.remaining}</p> : null}
                   </>
                 )}
               </div>

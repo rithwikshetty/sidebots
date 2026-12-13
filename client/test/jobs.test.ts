@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Job } from "../../server/src/contract.ts";
-import { agenda, draftSchedule, jobChanges, jobDraft, nextWords, schedulePreview, toggleDay } from "../jobs.ts";
+import { agenda, draftSchedule, jobChanges, jobDraft, nextWords, schedulePreview, startChange, startMonth, toggleDay } from "../jobs.ts";
 
 const NOW = new Date(2026, 10, 16, 9, 30).getTime(); // A Monday.
 const brief: Job = {
@@ -120,6 +120,7 @@ test("Custom starts monthly at nine and previews the nearest weekday to the 24th
   assert.deepEqual(jobChanges(draft, null).schedule, schedule);
   assert.deepEqual(schedulePreview(draft, null, now), {
     title: "Upcoming checks", problem: null, dates: ["Wed 2027-02-24 · 09:00", "Wed 2027-03-24 · 09:00", "Fri 2027-04-23 · 09:00"],
+    remaining: "3 checks left, the last on Fri 2027-04-23 · 09:00",
   });
   const saved = { ...brief, schedule };
   assert.deepEqual(draftSchedule(jobDraft(saved, now)), schedule);
@@ -153,12 +154,31 @@ test("only a changed repeat resets the scheduled run count in a preview", () => 
   draft.title = "Updated";
   draft.custom.weekdays = [1, 5];
   assert.equal(jobChanges(draft, job).schedule, undefined);
-  assert.deepEqual(schedulePreview(draft, job, NOW).dates, ["Fri 2026-11-20 · 08:30"]);
+  assert.deepEqual(schedulePreview(draft, job, NOW), { title: "Upcoming runs", problem: null, dates: ["Fri 2026-11-20 · 08:30"], remaining: "1 of 4 runs left, the last on Fri 2026-11-20 · 08:30" });
   const finished = { ...job, scheduled_runs: 4 };
-  assert.deepEqual(schedulePreview(draft, finished, NOW), { title: "Upcoming runs", dates: [], problem: null });
+  assert.deepEqual(schedulePreview(draft, finished, NOW), { title: "Upcoming runs", dates: [], problem: null, remaining: "All 4 runs done" });
   assert.ok(schedulePreview(draft, { ...finished, enabled: false }, NOW).problem);
   draft.custom.interval = "2";
-  assert.equal(schedulePreview(draft, job, NOW).dates.length, 3);
+  const restarted = schedulePreview(draft, job, NOW);
+  assert.equal(restarted.dates.length, 3);
+  assert.equal(restarted.remaining, "Saving restarts the count. 4 runs left, the last on Fri 2026-12-11 · 08:30");
+  assert.equal(schedulePreview({ ...draft, gmailQuery: "label:receipts" }, job, NOW).remaining, "Saving restarts the count. 4 runs left. Only checks that find mail count");
+});
+
+test("a custom repeat with no end says nothing of runs left", () => {
+  const draft = { ...jobDraft(null, NOW), kind: "custom" as const };
+  assert.equal(schedulePreview(draft, null, NOW).remaining, null);
+});
+
+test("a new start carries the day and weekday it set, and an end date it passes", () => {
+  const custom = jobDraft(null, NOW).custom;
+  assert.deepEqual([custom.day, custom.weekdays, custom.until], ["16", [1], "2027-11-16"]);
+  assert.deepEqual(startChange(custom, "2028-03-24"), { start: "2028-03-24", day: "24", weekdays: [5], until: "2029-03-24" });
+  assert.deepEqual(startChange({ ...custom, day: "1", weekdays: [1, 3] }, "2026-11-24"), { start: "2026-11-24" });
+  assert.equal(startChange({ ...custom, ends: "until" }, "2028-03-24").until, undefined);
+  assert.deepEqual(startChange(custom, ""), { start: "" });
+  assert.equal(startMonth({ ...custom, start: "2027-03-24" }), "March");
+  assert.equal(startMonth({ ...custom, start: "" }), null);
 });
 
 test("incomplete or impossible custom dates have a problem and no preview", () => {
