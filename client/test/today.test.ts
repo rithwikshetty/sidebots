@@ -101,7 +101,7 @@ test("in progress are the chats an agent answers in, the work beside them, the a
   const running = job("digest", { last_run_status: "running", last_run_at: NOW - MIN });
   const going = keys([
     agent("ruby", { working: true, latest: said("hi", { sender: "person", body: "Plan **Friday**", created_at: NOW - 3 * MIN }) }),
-    agent("moss", { working: true, waiting_on: "ruby", work: [started, queued], next_job: running }),
+    agent("moss", { working: true, waiting_on: "ruby", work: [started, queued], running_job: running }),
   ]).going;
   assert.deepEqual(new Map(going), new Map([["chat/ruby", "Working"], ["chat/moss", "Waiting on ruby"], ["message/plumber", "Working"], ["message/dentist", "Waiting its turn"], ["job/digest", "Running"]]));
   const chat = today([agent("ruby", { working: true, latest: said("hi", { sender: "person", body: "Plan **Friday**" }) })], NOW)[0].items[0];
@@ -114,12 +114,33 @@ test("a turn held open for the person's OK, and work whose ask waits on them, sh
   assert.deepEqual(keys([agent("ruby", { work: [started], attention: asked("call", NOW, { reply_to: "plumber", job_id: "plumber" }) })]), { decide: [["message/call", "Needs your OK"]] });
 });
 
+test("a job run now by hand is in progress and still coming up, and a paused or one-off job shows while it finishes", () => {
+  const digest = job("digest", { last_run_status: "running", last_run_at: NOW - MIN });
+  assert.deepEqual(keys([agent("ruby", { running_job: digest, next_job: digest })]), { going: [["job/digest", "Running"]], next: [["next/digest", "Next run"]] });
+  const paused = job("paused", { enabled: false, last_run_status: "running", last_run_at: NOW - MIN });
+  const once = job("once", { next_at: null, schedule: { type: "once", at: NOW - MIN }, last_run_status: "running", last_run_at: NOW - MIN });
+  assert.deepEqual(keys([agent("ruby", { running_job: paused, next_job: job("digest") }), agent("moss", { running_job: once })]), {
+    going: [["job/paused", "Running"], ["job/once", "Running"]],
+    next: [["next/digest", "Next run"]],
+  });
+});
+
+test("a job's run held open for the person's OK shows only as what needs them", () => {
+  const digest = job("digest", { last_run_status: "running", last_run_at: NOW - MIN });
+  assert.deepEqual(keys([agent("ruby", { running_job: digest, attention: asked("send", NOW, { job_id: "digest" }) })]), { decide: [["message/send", "Needs your OK"]] });
+});
+
+test("a hidden agent's work and jobs show, and its last reply, which the person put away, doesn't", () => {
+  const running = job("digest", { last_run_status: "running", last_run_at: NOW - MIN });
+  assert.deepEqual(keys([agent("ruby", { hidden: true, result: said("old"), running_job: running, next_job: job("brief") })]), { going: [["job/digest", "Running"]], next: [["next/brief", "Next run"]] });
+});
+
 test("the jobs coming up are the soonest first, and only a few of them", () => {
   const agents = Array.from({ length: NEXT_LISTED + 2 }, (_, at) => agent(`a${at}`, { next_job: job(`j${at}`, { next_at: NOW + (10 - at) * MIN }) }));
   const next = today(agents, NOW)[0];
   assert.equal(next.id, "next");
   assert.equal(next.items.length, NEXT_LISTED);
-  assert.deepEqual(next.items.slice(0, 2).map((item) => item.key), ["job/j6", "job/j5"]);
+  assert.deepEqual(next.items.slice(0, 2).map((item) => item.key), ["next/j6", "next/j5"]);
   assert.deepEqual(keys([agent("ruby", { next_job: job("done", { next_at: null }) })]), {});
 });
 
@@ -152,4 +173,5 @@ test("getting started waits for the connections, then marks the steps the person
   assert.equal(fresh[1].note, "Let your agents read Gmail and Notion.");
   const going = quickStart([agent("ruby", { next_job: job("digest") })], [{ ...gmail, account: "me@example.com" }]);
   assert.deepEqual(going.map((step) => step.done), [true, true, true]);
+  assert.equal(quickStart([agent("ruby", { running_job: job("once", { next_at: null, last_run_status: "running" }) })], [gmail])[2].done, true);
 });

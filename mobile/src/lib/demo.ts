@@ -229,6 +229,7 @@ start();
 
 function shown(agent: Agent): AgentWithLatest {
   const chat = chats[agent.id];
+  const scheduled = abouts[agent.id].jobs.filter((each) => each.enabled && each.next_at !== null);
   return {
     ...agent,
     latest: chat.at(-1) ?? null,
@@ -236,6 +237,8 @@ function shown(agent: Agent): AgentWithLatest {
     work: [],
     unread: chat.filter((each) => each.sender === "agent" && each.created_at > agent.read_at).length,
     waiting_on: null,
+    result: chat.findLast((each) => each.sender === "agent" && each.status === "done") ?? null,
+    next_job: scheduled.sort((a, b) => (a.next_at ?? 0) - (b.next_at ?? 0))[0] ?? null,
   };
 }
 
@@ -408,6 +411,7 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
       const saved = before ? { ...before, ...fields, next_at: fields.schedule === before.schedule ? before.next_at : nextRun(fields.schedule, Date.now()) } : job(agent!.id, `job-${++made}`, { ...fields, enabled: fields.enabled ?? true }, Date.now(), Date.now());
       abouts[agent!.id].jobs = before ? jobs.map((each) => (each === before ? saved : each)) : [...jobs, saved];
       hearing.forEach((hear) => hear({ job: saved }));
+      tell(agent!, null);
       return answer(saved, before ? 200 : 201);
     }
     case "POST /agents/:id/jobs/:job/run": {
@@ -415,10 +419,12 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
       abouts[agent!.id].jobs = abouts[agent!.id].jobs.map((each) => (rest === `/jobs/${each.id}/run` ? { ...each, last_run_at: Date.now(), last_run_status: "succeeded", last_run_error: null, run_count: each.run_count + 1 } : each));
       const ran = abouts[agent!.id].jobs.find((each) => rest === `/jobs/${each.id}/run`);
       if (ran) hearing.forEach((hear) => hear({ job: ran }));
+      tell(agent!, null);
       return answer({});
     }
     case "DELETE /agents/:id/jobs/:job":
       abouts[agent!.id].jobs = abouts[agent!.id].jobs.filter((job) => `/jobs/${job.id}` !== rest);
+      tell(agent!, null);
       return answer({});
     default:
       return refuse();

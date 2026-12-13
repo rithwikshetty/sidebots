@@ -69,9 +69,7 @@ export default function Layout() {
     Keyboard.dismiss();
   }, [menuOpen]);
   // The menu shuts when there is nothing for it to be over: the phone has disconnected, or the window has split.
-  useEffect(() => {
-    if (!paired || split) setMenuOpen(false);
-  }, [paired, split]);
+  if (menuOpen && (!paired || split)) setMenuOpen(false);
   useEffect(() => onOpenChat(() => setMenuOpen(false)), []);
 
   const base = theme.dark ? DarkTheme : DefaultTheme;

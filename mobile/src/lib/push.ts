@@ -24,6 +24,8 @@ import { onAgents, useAgents } from "./state";
 let chatOnScreen: string | null = null;
 // Where the phone keeps the agent whose chat was open last, which the app opens on.
 const LAST_CHAT = "last-chat";
+// Whether a chat has been on screen since the app started, after which the app opens none by itself.
+let chatShown = false;
 const listeners = new Set<() => void>();
 // The chat opened last, and what hears that a chat or Today is being opened, as the side menu, which shuts.
 let opened: OpenChat | null = null;
@@ -146,17 +148,22 @@ export function onOpenChat(listener: () => void): () => void {
 
 function setChatOnScreen(agentId: string | null): void {
   chatOnScreen = agentId;
-  if (agentId) void Storage.setItem(LAST_CHAT, agentId);
+  if (agentId) {
+    chatShown = true;
+    void Storage.setItem(LAST_CHAT, agentId);
+  }
   listeners.forEach((listener) => listener());
 }
 
 /**
  * Opens the chat the person was last in on this phone, or their first
- * agent's, when they have agents and no chat is on its way to the screen
- * already, as one a notification's tap opens is.
+ * agent's, when they have agents, no chat has been on screen since the app
+ * started, and none is on its way to the screen already, as one a
+ * notification's tap opens is. After that, the home screen stays Today, as
+ * when the open chat's agent is deleted.
  */
 export function openLastChat(agents: AgentWithLatest[]): void {
-  if (agents.length === 0 || agents.some((agent) => agent.id === opened?.agentId)) return;
+  if (chatShown || agents.length === 0 || agents.some((agent) => agent.id === opened?.agentId)) return;
   const last = Storage.getItemSync(LAST_CHAT);
   openChat(agents.some((agent) => agent.id === last) ? last! : agents[0].id);
 }

@@ -25,7 +25,7 @@ export type TodaySection = { id: SectionId; title: string; items: TodayItem[] };
 const TITLES: Record<SectionId, string> = { decide: "Needs you", failed: "Didn't finish", going: "In progress", next: "Coming up", results: "Recent results" };
 
 function jobItem(agent: AgentWithLatest, job: Job, state: string, at: number | null, ahead = false): TodayItem {
-  return { key: `job/${job.id}`, agent, state, text: job.title, at, ahead, jump: { agentId: agent.id, jobId: job.id }, unread: false };
+  return { key: `${ahead ? "next" : "job"}/${job.id}`, agent, state, text: job.title, at, ahead, jump: { agentId: agent.id, jobId: job.id }, unread: false };
 }
 
 function messageItem(agent: AgentWithLatest, message: Message, state: string, text = preview(message)): TodayItem {
@@ -41,15 +41,17 @@ function askState(message: Message): string {
 /**
  * What Today shows, from the agents as the chat list has them: what waits on
  * the person's answer, oldest first; work and job runs that didn't finish;
- * what the agents are doing now, in their chats, beside them and with each
- * other; the jobs that run next; and the replies of the last week before
- * `now`, newest first. Only the sections with something in them.
+ * what the agents are doing now, in their chats, beside them, with each
+ * other and in a job's run, a paused or one-off job's included; the jobs that
+ * run next, a job running now among them when it runs again; and the replies
+ * of the last week before `now`, newest first, but for those of hidden
+ * agents, which the person put away. Only the sections with something in them.
  */
 export function today(agents: AgentWithLatest[], now = Date.now()): TodaySection[] {
   const sections: Record<SectionId, TodayItem[]> = { decide: [], failed: [], going: [], next: [], results: [] };
   const names = new Map(agents.map((agent) => [agent.id, agent.name]));
   for (const agent of agents) {
-    const { attention, failed_job: failedJob, next_job: nextJob, result } = agent;
+    const { attention, failed_job: failedJob, next_job: nextJob, running_job: runningJob, result } = agent;
     const asking = attention?.ask === "waiting" ? attention : null;
     if (asking) sections.decide.push(messageItem(agent, asking, askState(asking)));
     else if (attention) sections.failed.push(messageItem(agent, attention, "Didn't finish"));
@@ -58,7 +60,7 @@ export function today(agents: AgentWithLatest[], now = Date.now()): TodaySection
       sections.failed.push({ ...jobItem(agent, failedJob, "Job failed", failedJob.last_run_at), text: error ? `${failedJob.title}: ${error}` : failedJob.title });
     }
 
-    // A turn held open for the person's OK is already among what needs them.
+    // A turn or a job's run held open for the person's OK is already among what needs them.
     const held = asking !== null && asking.job_id === null;
     if (agent.waiting_on) {
       sections.going.push({ ...chatItem(agent), state: `Waiting on ${names.get(agent.waiting_on) ?? "another agent"}` });
@@ -69,10 +71,10 @@ export function today(agents: AgentWithLatest[], now = Date.now()): TodaySection
       if (asking?.reply_to === work.id) continue;
       sections.going.push(messageItem(agent, work, WORK[work.status], work.question?.what || preview(work)));
     }
-    if (nextJob?.last_run_status === "running") sections.going.push(jobItem(agent, nextJob, "Running", nextJob.last_run_at));
-    else if (nextJob?.next_at) sections.next.push(jobItem(agent, nextJob, "Next run", nextJob.next_at, true));
+    if (runningJob && asking?.job_id !== runningJob.id) sections.going.push(jobItem(agent, runningJob, "Running", runningJob.last_run_at));
+    if (nextJob?.next_at) sections.next.push(jobItem(agent, nextJob, "Next run", nextJob.next_at, true));
 
-    if (result && now - result.created_at <= RECENT_MS) {
+    if (result && !agent.hidden && now - result.created_at <= RECENT_MS) {
       sections.results.push({ ...messageItem(agent, result, result.job_id ? "Finished work" : "Replied"), unread: result.created_at > agent.read_at });
     }
   }
@@ -134,6 +136,6 @@ export function quickStart(agents: AgentWithLatest[], connections: Connected[] |
   return [
     { id: "agent", title: "Make an agent", note: "Give it a name and an avatar, then tell it what it's for.", done: agents.length > 0 },
     { id: "apps", title: "Connect your apps", note: `Let your agents read ${inWords(apps)}.`, done: connections.some((each) => each.account !== null) },
-    { id: "job", title: "Give an agent a job", note: "Tell it what to do and when, such as every weekday at 8, sum up my inbox.", done: agents.some((agent) => agent.next_job || agent.failed_job) },
+    { id: "job", title: "Give an agent a job", note: "Tell it what to do and when, such as every weekday at 8, sum up my inbox.", done: agents.some((agent) => agent.next_job || agent.running_job || agent.failed_job) },
   ];
 }
