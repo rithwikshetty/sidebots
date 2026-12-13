@@ -9,11 +9,12 @@ import { TopBar } from "../shell/TopBar.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Button, IconButton } from "../ui/Button.tsx";
 import { Menu } from "../ui/Menu.tsx";
+import { CallControls } from "./CallControls.tsx";
 
 /**
  * The top of a chat: the agent's avatar acting out how it is, and its name,
- * which open the agent in the panel, and a menu of what can be done to it:
- * a fresh start, mute, hide and delete. It lies over the messages, which
+ * which open the agent in the panel, the voice call with it, and a menu of
+ * what can be done to it: a fresh start, mute, hide and delete. It lies over the messages, which
  * show a line under it once they have scrolled under it.
  */
 export function ChatBar({ agent, scrolled }: { agent: AgentWithLatest; scrolled: boolean }) {
@@ -38,6 +39,7 @@ export function ChatBar({ agent, scrolled }: { agent: AgentWithLatest; scrolled:
         <ChevronDown aria-hidden className="size-3.5 shrink-0 text-ink2" />
       </button>
       <div className="flex-1" />
+      <CallControls agent={agent} online={online} />
       <Button
         variant="ghost"
         aria-expanded={jobs}

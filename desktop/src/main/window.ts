@@ -3,7 +3,7 @@
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BrowserWindow, type Rectangle, nativeTheme, screen, session, shell } from "electron";
+import { BrowserWindow, type Rectangle, nativeTheme, screen, session, shell, systemPreferences } from "electron";
 import { TOP_BAR } from "../bridge.ts";
 import { isAt, isWeb } from "./links.ts";
 import { APP_ORIGIN, PAGE_ORIGIN } from "./protocol.ts";
@@ -117,11 +117,18 @@ export function createWindow({ preload, userData, quitting, pageLink }: {
   return window;
 }
 
-/** Lets the window's own pages write to the clipboard, and refuses everything else a page can ask a person for. */
+/** Lets the window's own pages write to the clipboard and use the microphone for a voice call, and refuses everything else a page can ask a person for, the camera among it. */
 export function refusePermissions(): void {
-  const allowed = (permission: string, origin: string, mainFrame: boolean) => permission === "clipboard-sanitized-write" && mainFrame && isAt(APP_ORIGIN, origin.replace(/\/$/, ""));
-  session.defaultSession.setPermissionRequestHandler((_contents, permission, answer, details) => answer(allowed(permission, details.requestingUrl, details.isMainFrame)));
-  session.defaultSession.setPermissionCheckHandler((_contents, permission, origin, details) => allowed(permission, origin, details.isMainFrame));
+  const allowed = (permission: string, origin: string, mainFrame: boolean, audioOnly: boolean) =>
+    (permission === "clipboard-sanitized-write" || (permission === "media" && audioOnly)) && mainFrame && isAt(APP_ORIGIN, origin.replace(/\/$/, ""));
+  session.defaultSession.setPermissionRequestHandler((_contents, permission, answer, details) => {
+    const types = "mediaTypes" in details ? (details.mediaTypes ?? []) : [];
+    if (!allowed(permission, details.requestingUrl, details.isMainFrame, types.length > 0 && types.every((type) => type === "audio"))) return answer(false);
+    if (permission !== "media" || process.platform !== "darwin") return answer(true);
+    // The Mac asks the person the first time, and answers for them after.
+    void systemPreferences.askForMediaAccess("microphone").then(answer, () => answer(false));
+  });
+  session.defaultSession.setPermissionCheckHandler((_contents, permission, origin, details) => allowed(permission, origin, details.isMainFrame, details.mediaType === "audio"));
 }
 
 /** Brings the window to the front. */

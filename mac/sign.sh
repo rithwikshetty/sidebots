@@ -7,8 +7,9 @@ sign() { codesign --force --options runtime "$timestamp" --sign "$identity" "$@"
 
 # Signs the desktop app at $1 from the inside out: the programs inside Electron's
 # frameworks and every native module, then the frameworks, the four helper apps
-# and the app. The app and its helpers compile JavaScript as they run, and the
-# plugin helper also runs code that isn't signed with this identity.
+# and the app. The app and its helpers compile JavaScript as they run and record
+# the microphone for a voice call, and the plugin helper also runs code that
+# isn't signed with this identity.
 sign_desktop() {
   local desktop=$1
   local frameworks=$desktop/Contents/Frameworks

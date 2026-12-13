@@ -5,6 +5,7 @@ import { useSharedValue, type SharedValue } from "react-native-reanimated";
 import { Dictation } from "../../modules/dictation/src";
 import { problem } from "./alerts";
 import { haptics } from "./haptics";
+import { holdForDictation, onCall } from "./voice";
 
 /** Whether this phone can turn speech into text, which takes iOS 26. */
 export const canDictate = Dictation.isAvailable();
@@ -28,6 +29,8 @@ const NOISE_FLOOR = 10 ** (NOISE_FLOOR_DB / 20);
  * phone and resolves with the words, or with nothing when there were none or
  * it didn't work, which the person is told. `cancel` drops the recording, or
  * the text still being made from it. Either way the recording is deleted.
+ * It won't start while a voice call holds the microphone, and a call won't
+ * start while it listens.
  */
 export function useDictation(): {
   state: DictationState;
@@ -53,7 +56,9 @@ export function useDictation(): {
   }, [state]);
   useEffect(
     () => () => {
-      if (listening.current) void setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+      if (!listening.current) return;
+      holdForDictation(false);
+      void setAudioModeAsync({ allowsRecording: false }).catch(() => {});
     },
     [],
   );
@@ -71,6 +76,7 @@ export function useDictation(): {
 
   // Stops the recorder and gives the microphone back, resolving with the recording.
   const release = async () => {
+    holdForDictation(false);
     await recorder.stop();
     await setAudioModeAsync({ allowsRecording: false });
     return recorder.uri;
@@ -78,6 +84,7 @@ export function useDictation(): {
 
   const start = async () => {
     try {
+      if (onCall()) throw new Error("Hang up the call to dictate.");
       const permission = await requestRecordingPermissionsAsync();
       if (!permission.granted) throw new Error("Allow Sidebots to use the microphone in Settings to dictate a message.");
       const preparing = Dictation.prepare();
@@ -87,6 +94,7 @@ export function useDictation(): {
       // iOS records only in the mode that also plays with the ringer off.
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
       await recorder.prepareToRecordAsync();
+      holdForDictation(true);
       recorder.record();
       levels.set(SILENT);
       setSeconds(0);
