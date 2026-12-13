@@ -237,7 +237,16 @@ function MemoryTab({ agentId, about }: { agentId: string; about: About }) {
         </Pressable>
       </Section>
 
-      <Section title="Memory" note={about.memories.length ? undefined : "What this agent learns as you chat appears here."}>
+      <Section title="Shared memory" note="What all your agents know. Only you change it.">
+        <Pressable onPress={() => router.push({ pathname: "/agent/[id]/shared-memory", params: { id: agentId } })} accessibilityRole="button" accessibilityLabel="Edit shared memory" style={styles.row}>
+          <FadingText numberOfLines={4} style={[styles.rowText, styles.rowTitle, { color: about.shared_memory ? theme.ink : theme.ink2 }]}>
+            {about.shared_memory || "Nothing yet. Tell all your agents something once."}
+          </FadingText>
+          <ChevronRight size={18} color={theme.ink2} />
+        </Pressable>
+      </Section>
+
+      <Section title="Memory" note={about.memories.length ? "Only this agent reads these." : "What this agent learns as you chat appears here."}>
         {about.memories.map((memory) => (
           <Animated.View key={memory.name} entering={SHOW} exiting={HIDE} layout={MOVE}>
             <Pressable onPress={() => router.push({ pathname: "/agent/[id]/note", params: { id: agentId, memory: memory.name } })} accessibilityRole="button" style={styles.row}>

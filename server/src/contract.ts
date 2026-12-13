@@ -450,13 +450,17 @@ export type JobFields = Pick<Job, "title" | "what" | "schedule" | "gmail_query" 
 export type Memory = { name: string; description: string; body: string };
 /** How many of the suggestions the person started an agent's page lists. */
 export const WORK_LISTED = 20;
+/** The most characters the person's shared memory holds. */
+export const SHARED_MEMORY_CHARS = 4000;
 /**
  * What an agent's page shows about it: the instructions it follows, what it
  * remembers, its jobs, and the latest of the suggestions the person started,
- * newest first. `timezone` is the computer's time zone, such as
- * `Asia/Kolkata`, which jobs' times of day and dates follow.
+ * newest first. `shared_memory` is what the person keeps for all their agents
+ * to know, which only they change and every one of their agents reads.
+ * `timezone` is the computer's time zone, such as `Asia/Kolkata`, which jobs'
+ * times of day and dates follow.
  */
-export type About = { instructions: string; memories: Memory[]; jobs: Job[]; work: Message[]; timezone?: string };
+export type About = { instructions: string; memories: Memory[]; shared_memory?: string; jobs: Job[]; work: Message[]; timezone?: string };
 
 /** What a turn was for: a reply to the person, a run of one of the agent's jobs or of work the person started, or the memory save before a fresh start. */
 export type TurnKind = "reply" | "job" | "memory";

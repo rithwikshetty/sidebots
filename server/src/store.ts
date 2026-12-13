@@ -1,8 +1,8 @@
 // The store owns the database and the agent folders. Nothing else touches
 // SQLite or ~/.sidebots.
 
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
@@ -718,7 +718,18 @@ export function openStore(home: string) {
       for (const { id } of talkedWith) changed({ agent: agentWithLatest(id)!, deleted: false });
     },
 
-    /** The instructions an agent follows, what it remembers, its jobs, and the time zone they run in. */
+    /** What the person keeps for all their agents to know, or nothing when they keep none. */
+    sharedMemory(personId: string): string {
+      return (db.prepare("select value from settings where name = ?").get(`shared-memory ${personId}`) as { value: string } | undefined)?.value ?? "";
+    },
+
+    /** Keeps what the person wrote for all their agents to know, in place of what they kept before. Nothing written removes it. */
+    setSharedMemory(personId: string, text: string): void {
+      if (text) db.prepare("insert or replace into settings (name, value) values (?, ?)").run(`shared-memory ${personId}`, text);
+      else db.prepare("delete from settings where name = ?").run(`shared-memory ${personId}`);
+    },
+
+    /** The instructions an agent follows, what it remembers and what its person keeps for all their agents, its jobs, and the time zone they run in. */
     about(agent: Agent): About {
       const folder = agentHome(agent.id);
       const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
@@ -728,6 +739,7 @@ export function openStore(home: string) {
       return {
         instructions: read(join(folder, PROVIDERS[agent.provider].instructions)),
         memories: files.sort().map((file) => toMemory(file, read(join(memory, file)))),
+        shared_memory: this.sharedMemory(agent.person_id),
         jobs: jobsFor(agent.id),
         work: many(`select ${MESSAGE} from messages where agent_id = ? and ${SUGGESTION} and ask = 'allowed' order by rowid desc limit ?`, agent.id, WORK_LISTED),
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -950,15 +962,17 @@ export function openStore(home: string) {
 
     /**
      * Saves a message, with any files sent with it written into the agent's
-     * `attachments/` folder. A reply, an ask or a failure notice brings a hidden
-     * agent back to the chat list, unless the agent is muted. An update while
-     * the agent works doesn't, and neither does what it says to another agent.
+     * `attachments/` folder, and into the other agent's too when the message
+     * is between two, at the same path in each. A reply, an ask or a failure
+     * notice brings a hidden agent back to the chat list, unless the agent is
+     * muted. An update while the agent works doesn't, and neither does what it
+     * says to another agent.
      */
     addMessage(agentId: string, sender: Sender, body: string, status: Status, { sendId, requestId, files = [], replyTo, jobId, interim = false, ask, question, peerId, switched }: Extras = {}): Message {
       const attachments = files.map((file) => {
         // A name keeps its letters, digits, dots and dashes. Anything else becomes a dash, as does a %20 the phone wrote for a space.
         const name = `${randomUUID().slice(0, 8)}-${basename(file.name).replace(/(?:%[0-9a-f]{2}|[^\w.-])+/gi, "-")}`;
-        writeFileSync(join(agentHome(agentId), "attachments", name), file.bytes);
+        for (const owner of peerId ? [agentId, peerId] : [agentId]) writeFileSync(join(agentHome(owner), "attachments", name), file.bytes);
         return `attachments/${name}`;
       });
       const said: Omit<Message, "order"> = {
@@ -1007,13 +1021,16 @@ export function openStore(home: string) {
     /**
      * A file the agent names to send with a message, by its path in full or
      * from the agent's home folder, as it is now. Nothing when no file is
-     * there. A file of more than `room` bytes is sized and never read, and is
-     * answered as too big.
+     * there, or, for a file that has to be the agent's `own`, when it is
+     * outside the agent's home folder. A file of more than `room` bytes is
+     * sized and never read, and is answered as too big.
      */
-    fileToSend(agentId: string, path: string, room: number): Upload | "too big" | undefined {
+    fileToSend(agentId: string, path: string, room: number, own = false): Upload | "too big" | undefined {
       const full = resolve(agentHome(agentId), path);
       const file = statSync(full, { throwIfNoEntry: false });
       if (!file?.isFile()) return undefined;
+      const inside = own && relative(realpathSync(agentHome(agentId)), realpathSync(full));
+      if (own && (!inside || inside.startsWith("..") || isAbsolute(inside))) return undefined;
       return file.size > room ? "too big" : { name: basename(full), bytes: readFileSync(full) };
     },
 

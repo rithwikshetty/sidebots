@@ -6,7 +6,7 @@ import { Readable } from "node:stream";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
-import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, avatarStateOf, effortMoved } from "./contract.ts";
+import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, SHARED_MEMORY_CHARS, avatarStateOf, effortMoved } from "./contract.ts";
 import type { Connection, Effort, JobFields, Model, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
 import type { Connections } from "./connections.ts";
 import type { AgentChanges, Device, Person, Store } from "./store.ts";
@@ -192,6 +192,16 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     const agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent) return c.json({ error: "No such agent." }, 404);
     return c.json(store.about(agent));
+  });
+
+  /** Keeps what the person writes for all their agents to know, which each reads from its next turn on. Answers with it as kept. */
+  app.put("/shared-memory", async (c) => {
+    const { text } = (await c.req.json()) as { text?: unknown };
+    if (typeof text !== "string") return c.json({ error: "Say what your agents should know." }, 400);
+    const kept = text.replaceAll("\r\n", "\n").trim();
+    if (kept.length > SHARED_MEMORY_CHARS) return c.json({ error: `Shared memory holds up to ${SHARED_MEMORY_CHARS} characters.` }, 400);
+    store.setSharedMemory(c.var.person.id, kept);
+    return c.json({ text: kept });
   });
 
   /** Adds a job to an agent: its title, what it does, its schedule, and whether it runs, which it does unless `enabled` is false. */

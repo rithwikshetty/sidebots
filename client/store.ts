@@ -781,6 +781,17 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     }
   }
 
+  /**
+   * Keeps what the person writes for all their agents to know, and shows it
+   * as the computer kept it on every agent's page the app has. Each agent
+   * reads it from its next turn on.
+   */
+  async function saveSharedMemory(text: string): Promise<string> {
+    const kept = (await request<{ text: string }>("/shared-memory", { method: "PUT", body: { text } })).text;
+    set({ about: Object.fromEntries(Object.entries(state.about).map(([agentId, about]) => [agentId, { ...about, shared_memory: kept }])) });
+    return kept;
+  }
+
   // For each fetch of usage on its way, the plans the stream brought meanwhile, which are newer than what the fetch answers with.
   const plansHeard = new Set<Map<Provider, Plan>>();
 
@@ -1089,6 +1100,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     saveJob,
     runJob,
     removeJob,
+    saveSharedMemory,
     findMessages,
     markRead,
     startSync,

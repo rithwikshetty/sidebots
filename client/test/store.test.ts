@@ -1591,6 +1591,18 @@ test("an agent's page lists a suggestion the person starts as its work, and foll
   store.stopSync();
 });
 
+test("saving the shared memory shows it as the computer kept it on every agent's page the app has", async (t) => {
+  const { store, calls, answers } = app(t);
+  answers["GET /agents/mochi/about"] = () => ({ instructions: "", memories: [], shared_memory: "", jobs: [], work: [] });
+  answers["GET /agents/cog/about"] = () => ({ instructions: "", memories: [], shared_memory: "", jobs: [], work: [] });
+  answers["PUT /shared-memory"] = () => ({ text: "I live in Melbourne." });
+  await store.loadAbout("mochi");
+  await store.loadAbout("cog");
+  assert.equal(await store.saveSharedMemory(" I live in Melbourne. "), "I live in Melbourne.");
+  assert.deepEqual(calls.at(-1), { method: "PUT", path: "/shared-memory", body: { text: " I live in Melbourne. " } });
+  assert.deepEqual([store.useAbout("mochi")?.shared_memory, store.useAbout("cog")?.shared_memory], ["I live in Melbourne.", "I live in Melbourne."]);
+});
+
 test("an agent's page takes the answer to what it asked for last, so an older one that comes late is dropped", async (t) => {
   const { store, answers } = app(t);
   const page = (status: Message["status"]) => ({ instructions: "", memories: [], jobs: [], work: [row("Write a haiku", { ask: "allowed", status })] });

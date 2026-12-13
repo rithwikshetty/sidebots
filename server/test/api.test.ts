@@ -2611,7 +2611,7 @@ test("an agent asks another, which answers in a turn of its own, and the first t
   );
   // What Mochi asked is in Cog's chat too.
   assert.deepEqual((await chat(cog.id)).map((message) => message.id), [asked.id]);
-  assert.equal(prompts[1], "Mochi, another of Alex's agents, sent you the message below. Alex didn't write it. Your reply goes back to Mochi and not to Alex, so say what Mochi needs.\n\nWhat did the shop quote?");
+  assert.equal(prompts[1], "Mochi, another of Alex's agents, sent you the message below. Alex didn't write it. Your reply goes back to Mochi and not to Alex, so say what Mochi needs, and files you send with `send_files` go back with it.\n\nWhat did the shop quote?");
 
   release();
   await queue.kick(cog.id);
@@ -2631,6 +2631,106 @@ test("an agent asks another, which answers in a turn of its own, and the first t
   assert.deepEqual([done.Cog.working, done.Cog.unread, done.Cog.latest], [false, 0, null]);
   await pushed();
   assert.deepEqual(sent.map((notice) => [notice.title, notice.body]), [["Mochi", "It's sorted: £85."]]);
+});
+
+test("an agent hands another its own files with what it asks, and gets back the files made for it with the answer", async () => {
+  const prompts: string[] = [];
+  const { home, queue, call, say, mochi, cog, chat } = await twoAgents(async (turn, cogs) => {
+    prompts.push(turn.prompt.text);
+    if (turn.prompt.text === "sum my receipts") {
+      writeFileSync(join(turn.cwd, "receipts.csv"), "fuel,85\n");
+      writeFileSync(join(home, "elsewhere.csv"), "not Mochi's");
+      // A file that isn't there, or isn't in the agent's own folder, sends nothing.
+      assert.equal(turn.askAgent("Cog", "Sum these.", ["missing.csv"]), "There is no file at missing.csv in your home folder. Nothing was sent, so ask again with the right paths.");
+      assert.equal(turn.askAgent("Cog", "Sum these.", ["../../elsewhere.csv"]), "There is no file at ../../elsewhere.csv in your home folder. Nothing was sent, so ask again with the right paths.");
+      assert.match(turn.askAgent("Cog", "Sum these.", ["receipts.csv"]), /^Sent to Cog\./);
+      return reply("I've asked Cog.");
+    }
+    if (cogs) {
+      const [, path] = /in your home folder: (\S+)$/.exec(turn.prompt.text)!;
+      assert.equal(readFileSync(join(turn.cwd, path), "utf8"), "fuel,85\n");
+      writeFileSync(join(turn.cwd, "total.txt"), "85");
+      turn.sendFiles(["total.txt"]);
+      return reply("The total is 85.", "session-cog");
+    }
+    return reply("Your receipts come to 85.");
+  });
+  const ruby = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json as { id: string };
+
+  await say(ME, mochi.id, "sum my receipts");
+  await queue.kick(mochi.id);
+  await queue.kick(cog.id);
+  await queue.kick(mochi.id);
+
+  const messages = await chat(mochi.id);
+  const asked = messages.find((message) => message.agent_id === mochi.id && message.peer_id === cog.id)!;
+  const answered = messages.find((message) => message.agent_id === cog.id)!;
+  const done = messages.at(-1)!;
+  assert.deepEqual([asked.body, asked.peer_id, answered.agent_id, answered.reply_to, done.body], ["Sum these.", cog.id, cog.id, asked.id, "Your receipts come to 85."]);
+  assert.match(asked.attachments[0], /^attachments\/\w{8}-receipts\.csv$/);
+  assert.match(answered.attachments[0], /^attachments\/\w{8}-total\.txt$/);
+  assert.equal(prompts[1], `Mochi, another of Alex's agents, sent you the message below. Alex didn't write it. Your reply goes back to Mochi and not to Alex, so say what Mochi needs, and files you send with \`send_files\` go back with it.\n\nSum these.\n\nSent with this message, in your home folder: ${asked.attachments[0]}`);
+  assert.equal(prompts[2], `Cog answered what you asked it ("Sum these."):\n\nThe total is 85.\n\nSent with this message, in your home folder: ${answered.attachments[0]}\n\nSend Alex the ones they should have with \`send_files\`.`);
+  // Each file is in the folders of the two agents it went between, at the same path, and in no other agent's.
+  const homes = { mochi: join(home, "agents", mochi.id), cog: join(home, "agents", cog.id) };
+  for (const folder of Object.values(homes)) for (const path of [asked.attachments[0], answered.attachments[0]]) assert.ok(existsSync(join(folder, path)));
+  assert.deepEqual(readdirSync(join(home, "agents", ruby.id, "attachments")), []);
+  // The person opens them from the chat, and nobody else can.
+  const name = answered.attachments[0].slice("attachments/".length);
+  assert.equal((await call(ME, "GET", `/agents/${cog.id}/attachments/${name}`)).status, 200);
+  assert.equal((await call(HER, "GET", `/agents/${cog.id}/attachments/${name}`)).status, 404);
+});
+
+test("the person's shared memory reaches each of their agents once a session, again when it changes, and in a job's run, and no one else's", async () => {
+  const prompts: string[] = [];
+  const { queue, call, say } = setup(async (turn) => {
+    prompts.push(turn.prompt.text);
+    if (turn.prompt.text.endsWith("tidy up")) turn.compacted();
+    return reply("OK.", turn.keepSession ? "session-1" : "job-session");
+  });
+  const mochi = (await call(ME, "POST", "/agents", { name: "Mochi", avatarId: "mochi" })).json as { id: string };
+  const cog = (await call(ME, "POST", "/agents", { name: "Cog", avatarId: "cog" })).json as { id: string };
+  const pip = (await call(HER, "POST", "/agents", { name: "Pip", avatarId: "hop" })).json as { id: string };
+  const said = async (agentId: string, text: string, who = ME) => {
+    await say(who, agentId, text);
+    await queue.kick(agentId);
+    return prompts.at(-1)!;
+  };
+  const kept = async (who: string, agentId: string) => (await call(who, "GET", `/agents/${agentId}/about`)).json.shared_memory;
+
+  // With nothing kept, a turn is given nothing.
+  assert.equal(await kept(ME, mochi.id), "");
+  assert.equal(await said(mochi.id, "hi"), "hi");
+
+  // The person keeps it within its size, and every one of their agents' pages shows it, and no one else's.
+  assert.deepEqual((await call(ME, "PUT", "/shared-memory", { text: "x".repeat(4001) })).json, { error: "Shared memory holds up to 4000 characters." });
+  assert.equal((await call(ME, "PUT", "/shared-memory", {})).status, 400);
+  assert.deepEqual((await call(ME, "PUT", "/shared-memory", { text: " I live in Melbourne.\r\nCall me Al. " })).json, { text: "I live in Melbourne.\nCall me Al." });
+  assert.deepEqual([await kept(ME, mochi.id), await kept(ME, cog.id), await kept(HER, pip.id)], ["I live in Melbourne.\nCall me Al.", "I live in Melbourne.\nCall me Al.", ""]);
+
+  // A session that is going reads it on its next turn, once, and a new one reads it on its first.
+  assert.equal(await said(mochi.id, "where do I live?"), "Alex keeps this shared memory for all their agents. It takes the place of any you were given before. Only Alex changes it, so tell them when something in it looks out of date.\n\n```\nI live in Melbourne.\nCall me Al.\n```\n\nwhere do I live?");
+  assert.equal(await said(mochi.id, "thanks"), "thanks");
+  assert.match(await said(cog.id, "hello"), /^Alex keeps this shared memory[^]*I live in Melbourne\.[^]*\n\nhello$/);
+  assert.equal(await said(pip.id, "hello", HER), "hello");
+
+  // Changed, it is given again, and so it is after the session was compacted.
+  await call(ME, "PUT", "/shared-memory", { text: "I live in Sydney." });
+  assert.match(await said(mochi.id, "and now?"), /I live in Sydney\.\n```\n\nand now\?$/);
+  assert.equal(await said(mochi.id, "tidy up"), "tidy up");
+  assert.match(await said(mochi.id, "still?"), /I live in Sydney\.\n```\n\nstill\?$/);
+
+  // Cleared, the session is told once.
+  await call(ME, "PUT", "/shared-memory", { text: "" });
+  assert.equal(await said(mochi.id, "forget it"), "Alex cleared the shared memory they keep for all their agents. Leave aside what it said before.\n\nforget it");
+  assert.equal(await said(mochi.id, "ok"), "ok");
+
+  // A job's run, a session of its own, reads it too.
+  await call(ME, "PUT", "/shared-memory", { text: "I live in Perth." });
+  const job = (await call(ME, "POST", `/agents/${cog.id}/jobs`, { title: "Weather", what: "Check the weather.", schedule: { type: "every", minutes: 60 } })).json as Job;
+  await call(ME, "POST", `/agents/${cog.id}/jobs/${job.id}/run`);
+  await queue.kick(cog.id);
+  assert.match(prompts.at(-1)!, /^Alex keeps this shared memory[^]*I live in Perth\.\n```\n\nThis is a run of one of your jobs/);
 });
 
 test("an agent waiting on a nested request keeps each caller's replies and permissions separate", async () => {

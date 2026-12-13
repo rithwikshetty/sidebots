@@ -71,9 +71,9 @@ export type Turn = {
   sendFiles: (paths: string[]) => string;
   /** Sends the person a short update while the agent works, for a turn they are waiting on. Answers in words the agent reads. */
   sendUpdate?: (text: string) => string;
-  /** The agent's tools for the person's other agents: their names, and a message to one of them. Each answers in words the agent reads. */
+  /** The agent's tools for the person's other agents: their names, and a message to one of them, with files from the agent's home folder by their paths. Each answers in words the agent reads. */
   listAgents: () => string;
-  askAgent: (name: string, text: string) => string;
+  askAgent: (name: string, text: string, paths?: string[]) => string;
   /** Asks the person to connect one of their apps, with a card that takes them through its sign-in, and waits for them. Answers in words the agent reads. */
   connect: (connection: Connection) => Promise<string>;
   /** Uses a tool of one of the person's connections as them. Answers in words the agent reads. */
@@ -249,9 +249,13 @@ export function toolsFor(turn: Turn): Tool[] {
     define({
       name: "ask_agent",
       description:
-        "Ask another of the person's agents something, or hand it a piece of work. Each agent has its own chat, memory and skills, so ask the one that knows the thing or does it. It reads your message in its own session, which hasn't seen this chat, so say everything it needs. Its answer comes to you later as a message, in a turn of its own. Don't wait for it: end your reply now, and say in a line that you've asked. Until the answer comes, what you say to the person arrives quietly as an update, and your reply once you have the answer is what tells them you are done. The person can read what you ask and what it answers.",
-      input: { agent: z.string().describe("The other agent's name, as list_agents gives it"), message: z.string().describe("What to ask or hand over, written to that agent") },
-      run: ({ agent, message }) => turn.askAgent(agent, message),
+        "Ask another of the person's agents something, or hand it a piece of work. Each agent has its own chat, memory and skills, so ask the one that knows the thing or does it. It reads your message in its own session, which hasn't seen this chat, so say everything it needs. Hand it the files the work needs in `files`, which it gets in its own folder, and the files it makes come back with its answer. Its answer comes to you later as a message, in a turn of its own. Don't wait for it: end your reply now, and say in a line that you've asked. Until the answer comes, what you say to the person arrives quietly as an update, and your reply once you have the answer is what tells them you are done. The person can read what you ask and what it answers, and open the files.",
+      input: {
+        agent: z.string().describe("The other agent's name, as list_agents gives it"),
+        message: z.string().describe("What to ask or hand over, written to that agent"),
+        files: z.array(z.string()).optional().describe("Files to hand over with it, each by its path in your home folder. Up to 95 MB in all."),
+      },
+      run: ({ agent, message, files }) => turn.askAgent(agent, message, files),
     }),
     define({
       name: "send_files",
@@ -333,6 +337,17 @@ function found(messages: Found[]): string {
 function asking({ title, what, facts, detail, why }: Question): string {
   const lines = facts.map(([label, value]) => `${label}: ${value}`).join("\n");
   return [`${title}: ${what}`, lines, detail.trim() && fenced(detail), why?.trim() && `> ${why.trim().replace(/\s+/g, " ")}`].filter(Boolean).join("\n\n");
+}
+
+/**
+ * What the person keeps for all their agents to know, as a turn's prompt
+ * starts with it when the agent's session hasn't read it as it now stands.
+ * Empty, it says they cleared it.
+ */
+function sharedPrompt(person: Person, memory: string): string {
+  return memory
+    ? `${person.name} keeps this shared memory for all their agents. It takes the place of any you were given before. Only ${person.name} changes it, so tell them when something in it looks out of date.\n\n${fenced(memory)}\n\n`
+    : `${person.name} cleared the shared memory they keep for all their agents. Leave aside what it said before.\n\n`;
 }
 
 /** What the agent is asked before its session is replaced: by a fresh one, or by one on another provider. */
@@ -484,12 +499,13 @@ function promptFor(message: Message, person: Person, unseen: { recent: Message[]
   return sent;
 }
 
-/** A message from another of the person's agents as the agent reads it, with the chat so far when its session is new. */
+/** A message from another of the person's agents as the agent reads it, with the files it brought and the chat so far when its session is new. */
 function fromAgent(message: Message, person: Person, { recent, quoted }: { recent: Message[]; quoted?: Message }, from: Agent): string {
   const lines = recent.map((earlier) => `${earlier.sender === "person" ? person.name : "You"}: ${cut(earlier.body, RECENT_MESSAGE_CHARS)}`).join("\n\n");
   const chat = lines ? `This is a fresh session in a chat that was already going. The latest messages between you and ${person.name}:\n\n${lines}\n\n` : "";
-  if (quoted) return `${chat}${from.name} answered what you asked it ("${cut(quoted.body, QUOTE_CHARS)}"):\n\n${message.body}`;
-  return `${chat}${from.name}, another of ${person.name}'s agents, sent you the message below. ${person.name} didn't write it. Your reply goes back to ${from.name} and not to ${person.name}, so say what ${from.name} needs.\n\n${message.body}`;
+  const files = message.attachments.length ? `\n\nSent with this message, in your home folder: ${message.attachments.join(", ")}` : "";
+  if (quoted) return `${chat}${from.name} answered what you asked it ("${cut(quoted.body, QUOTE_CHARS)}"):\n\n${message.body}${files}${files && `\n\nSend ${person.name} the ones they should have with \`send_files\`.`}`;
+  return `${chat}${from.name}, another of ${person.name}'s agents, sent you the message below. ${person.name} didn't write it. Your reply goes back to ${from.name} and not to ${person.name}, so say what ${from.name} needs, and files you send with \`send_files\` go back with it.\n\n${message.body}${files}`;
 }
 
 /** The two lines of turns an agent has: its chat's, and beside them what it runs by itself. */
@@ -589,6 +605,8 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
   const asks = new Map<string, { agentId: string; lane: Lane; connection?: Connection; answer: (allow: boolean) => void; close: (words: string) => void }>();
   // When each person's provider was last asked where the limits of their plan stand.
   const limitsAsked = new Map<string, number>();
+  // The shared memory each agent's chat session was last given, by agent, with that session. A server that starts again gives it again.
+  const sharedGiven = new Map<string, { sessionId: string; memory: string }>();
   /** Closes the asks one of an agent's lanes has waiting, unanswered. */
   const stopWaiting = (agentId: string, lane: Lane, words: string) => {
     for (const ask of [...asks.values()]) if (ask.agentId === agentId && ask.lane === lane) ask.close(words);
@@ -680,7 +698,8 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       };
       const others = () => store.agentsFor(person.id).filter((each) => each.id !== agent.id);
       // Runs a turn on what the agent answers with, or on `on` when its session is still on something else.
-      const turn = async (text: string, rest: Pick<Turn, "followUps" | "seen" | "replied" | "sendUpdate"> & { id?: string; kind: TurnKind }, on: Selection = agent) => {
+      // A turn that `shares` starts with the person's shared memory when its session hasn't read it as it now stands.
+      const turn = async (text: string, rest: Pick<Turn, "followUps" | "seen" | "replied" | "sendUpdate"> & { id?: string; kind: TurnKind; shares?: boolean }, on: Selection = agent) => {
         const { driver, account, apiKey } = signedIn(on.provider);
         if (!account) throw new Error(`${person.name} hasn't set up ${PROVIDERS[on.provider].name} on this computer.`);
         const ask = (question: Question, withdrawn: AbortSignal) =>
@@ -708,7 +727,11 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         // What the agent runs by itself is a session of its own, which nothing comes back to. Any other turn carries on the chat's session.
         const sessionId = rest.kind === "job" ? null : agent.session_id;
         const before = sessionId === null ? undefined : store.sessionUsed(agent.id, sessionId);
-        const prompt = { id: rest.id ?? randomUUID(), text };
+        const memory = rest.shares ? store.sharedMemory(person.id) : "";
+        const given = sessionId === null ? undefined : sharedGiven.get(agent.id);
+        const sharing = rest.shares === true && (given?.sessionId === sessionId ? given.memory !== memory : memory !== "");
+        let compacted = false;
+        const prompt = { id: rest.id ?? randomUUID(), text: sharing ? `${sharedPrompt(person, memory)}${text}` : text };
         const result = await driver.runTurn({
           prompt,
           followUps: rest.followUps,
@@ -717,8 +740,13 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           sendUpdate: rest.sendUpdate,
           ask,
           limits: (limits) => store.setLimits(person.id, on.provider, limits),
-          // The chat marks where its own session was compacted, which is why the reply that follows took longer.
-          compacted: () => void (rest.kind === "reply" && store.addMessage(agent.id, "sidebots", COMPACTED, "done")),
+          // The chat marks where its own session was compacted, which is why the reply that follows took longer. The summary may have left out the shared memory, so the next turn gives it again.
+          compacted: () => {
+            if (rest.kind !== "reply") return;
+            compacted = true;
+            sharedGiven.delete(agent.id);
+            store.addMessage(agent.id, "sidebots", COMPACTED, "done");
+          },
           cwd: store.agentHome(agent.id),
           sessionId,
           spent: { cost: before?.cost ?? 0, tokens: before?.tokens ?? 0 },
@@ -753,12 +781,22 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             return `Offered. It goes to ${person.name} as a card under your reply. Don't do it now: it runs in a session of its own once they start it.`;
           },
           listAgents: () => others().map((each) => each.name).join("\n") || `${person.name} has no other agents.`,
-          askAgent: (name, text) => {
+          askAgent: (name, text, paths = []) => {
             if (stop.signal.aborted) return "Stopped.";
             const other = others().find((each) => each.name.toLowerCase() === name.trim().toLowerCase());
             if (!other) return `${person.name} has no other agent called ${name}. Their other agents: ${others().map((each) => each.name).join(", ") || "none"}.`;
             if (!text.trim()) return "Say what to ask.";
-            store.addMessage(agent.id, "agent", text.trim(), "queued", { peerId: other.id, jobId, requestId: parent ?? message?.id ?? runId ?? prompt.id });
+            // Only the agent's own files go, each read only when it fits in the room left.
+            const handed: Upload[] = [];
+            let room = MESSAGE_BYTES;
+            for (const path of paths) {
+              const file = store.fileToSend(agent.id, path, room, true);
+              if (!file) return `There is no file at ${path} in your home folder. Nothing was sent, so ask again with the right paths.`;
+              if (file === "too big") return "A message carries up to 95 MB of files. Nothing was sent, so hand over fewer or smaller ones.";
+              room -= file.bytes.byteLength;
+              handed.push(file);
+            }
+            store.addMessage(agent.id, "agent", text.trim(), "queued", { peerId: other.id, jobId, requestId: parent ?? message?.id ?? runId ?? prompt.id, files: handed });
             void kick(other.id);
             return `Sent to ${other.name}. Its answer will come to you as a message, in a turn of its own. Don't wait for it here: end your reply now, and say in a line that you've asked ${other.name}.`;
           },
@@ -789,6 +827,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           // An ask the turn leaves behind, as when it fails or is stopped, waits for nobody.
           .finally(() => stopWaiting(agent.id, lane, "The turn ended."));
         store.addUsage(agent.id, rest.kind, result, sessionId !== null);
+        if (sharing && rest.kind !== "job" && !compacted) sharedGiven.set(agent.id, { sessionId: result.sessionId, memory });
         return result;
       };
       // Why a turn failed, as the chat says it. An error can quote what the turn ran with, and the person's API key never goes with it.
@@ -836,7 +875,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         let failed: string | null = null;
         try {
           const replies: string[] = [];
-          await turn(work ? workPrompt(work, person) : jobPrompt(job!, person, jobNow !== undefined, mail?.fresh), { kind: "job", sendUpdate: work || jobNow ? sendUpdate : undefined, seen: () => undefined, replied: (reply) => replies.push(reply) });
+          await turn(work ? workPrompt(work, person) : jobPrompt(job!, person, jobNow !== undefined, mail?.fresh), { kind: "job", shares: true, sendUpdate: work || jobNow ? sendUpdate : undefined, seen: () => undefined, replied: (reply) => replies.push(reply) });
           const reply = replies.at(-1) ?? "";
           // A run stopped as its reply landed sends nothing, and work the person stopped is over already.
           if (!stop.signal.aborted) {
@@ -884,10 +923,10 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         store.setStatus(message.id, "failed");
         continue;
       }
-      const answerAgent = (asked: Message, reply: string, status: "done" | "failed") => {
+      const answerAgent = (asked: Message, reply: string, status: "done" | "failed", files: Upload[] = []) => {
         const current = store.message(agent.id, asked.id);
         if (!current || current.status === "done" || current.status === "failed") return;
-        store.addMessage(agent.id, "agent", reply, "queued", { peerId: asked.agent_id, replyTo: asked.id, requestId: store.requestOf(asked.id) });
+        store.addMessage(agent.id, "agent", reply, "queued", { peerId: asked.agent_id, replyTo: asked.id, requestId: store.requestOf(asked.id), files });
         store.setStatus(asked.id, status);
         void kick(asked.agent_id);
       };
@@ -895,7 +934,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       const deliver = (reply: string, requestId: string) => {
         const sending = files.splice(0);
         const interim = store.pendingFor(parent ?? message.id).some((child) => child.id !== message.id);
-        if (owed && !interim) answerAgent(owed, reply, "done");
+        if (owed && !interim) answerAgent(owed, reply, "done", sending);
         else store.addMessage(agent.id, "agent", reply, "done", { interim, files: sending, requestId });
       };
 
@@ -939,6 +978,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           promptFor(message, person, { recent, quoted: quotedBy(message), fromRuns }, from),
           {
             kind: "reply",
+            shares: true,
             id: message.id,
             // Another agent's message is a turn of its own, as a job's run is: the person isn't waiting on it, and a message of theirs gets its own turn.
             ...(from ? {} : { followUps, sendUpdate }),
