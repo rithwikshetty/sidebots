@@ -343,9 +343,9 @@ const toAgent = (row: AgentRow): Agent => ({
 });
 export const jobRunId = (job: Job) => `${job.id}/${job.run_count}`;
 
-export function nextScheduledRun(job: Job, now: number): number | null {
+export function nextScheduledRun(job: Job, now: number, checkedAt = job.next_at): number | null {
   if (!job.meeting_minutes || job.schedule.type !== "every") return nextRun(job.schedule, now, job.scheduled_runs);
-  const due = job.next_at ?? job.last_run_at ?? now;
+  const due = checkedAt ?? job.last_run_at ?? now;
   return Math.max(now, due + job.schedule.minutes * 60_000);
 }
 /** What a job's last check for its condition found: the account it looked as, when, and the ids of the mail that matched or of the meetings about to start. */
@@ -1212,7 +1212,7 @@ export function openStore(home: string) {
       for (const row of db.prepare("select * from jobs where last_run_status = 'running'").all() as JobRow[]) {
         const job = toJob(row);
         db.prepare("update messages set status = 'failed' where status = 'queued' and request_id = ?").run(jobRunId(job));
-        const next = job.next_at ?? nextScheduledRun(job, now);
+        const next = job.next_at ?? nextScheduledRun(job, now, job.meeting_minutes ? this.lastCheck(job.id)?.at : undefined);
         this.jobEnded(job.id, "Sidebots stopped while it ran. Check what finished before running it again.", next);
       }
       // A message one agent sent another waits in the other's queue. A suggestion the person started waits in its own agent's.

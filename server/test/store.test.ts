@@ -646,6 +646,18 @@ test("a paused job doesn't come due, and a run that a stopped server left runnin
   assert.equal(after.next_at, 30 + 5 * 60_000);
 });
 
+test("a restart keeps meeting checks anchored to the Calendar search even after a slow response", () => {
+  const { home, store, maya } = withAgents();
+  const due = Date.UTC(2027, 0, 1, 9);
+  const job = store.addJob(maya.id, { title: "Brief", what: "Prepare.", schedule: { type: "every", minutes: 15 }, meeting_minutes: 15, enabled: true }, due);
+  store.jobStarted(job.id, due + 12_000, false, { account: "alex@example.com", at: due, ids: ["meeting"] });
+  store.close();
+  const reopened = openStore(home);
+  reopened.requeueInterrupted(due + 20_000);
+  assert.equal(reopened.job(maya.id, job.id)?.next_at, due + 15 * 60_000);
+  reopened.close();
+});
+
 test("the last scheduled start survives a restart even if the run never finished", () => {
   const { home, store, maya } = withAgents();
   const at = new Date(2027, 0, 1, 9).getTime();

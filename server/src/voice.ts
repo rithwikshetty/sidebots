@@ -78,7 +78,7 @@ export function createVoice(store: Store, queue: Queue, open = connect) {
     const seen = new Set<string>();
     const requests = new Map<string, string>();
     const words: { text: string; start: number; end: number }[] = [];
-    let pending: { id: string; at?: number; received: number } | undefined;
+    const pending: { id: string; at?: number; received: number; length: number }[] = [];
 
     function send(type: string, content?: string, delegation_id?: string) {
       if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type, event_id: randomUUID(), content, delegation_id }));
@@ -92,7 +92,7 @@ export function createVoice(store: Store, queue: Queue, open = connect) {
       clearTimeout(timer);
       clearTimeout(flush);
       clearInterval(pairing);
-      if (pending && paired()) submit(true);
+      if (pending.length && paired()) submit(true);
       if (socket?.readyState === WebSocket.OPEN) {
         send("session.close");
         const drain = setTimeout(() => socket?.terminate(), 5000).unref();
@@ -110,9 +110,22 @@ export function createVoice(store: Store, queue: Queue, open = connect) {
     }
 
     function submit(ending: boolean) {
-      const next = pending;
-      if (!next) return;
       if (!paired()) return close();
+      while (pending.length > 1) {
+        const first = pending.shift()!;
+        const until = pending[0].at;
+        const cut = words.findLastIndex(({ text, end }, i) =>
+          /[.?!。？！]["”’')\]]*\s*$/u.test(text) &&
+          (first.at === undefined || !end ? i < first.length :
+            Math.abs(end - first.at) <= 500 && (until === undefined || end < until)));
+        if (cut < 0) continue;
+        const parts = words.splice(0, cut + 1);
+        for (const request of pending) request.length -= parts.length;
+        claimedUntil = Math.max(claimedUntil, parts.at(-1)!.end, first.at ?? 0);
+        dispatch(first.id, parts.map((part) => part.text).join("").trim(), ending);
+      }
+      const next = pending[0];
+      if (!next) return;
       const text = words.map((part) => part.text).join("").trim();
       const end = words.at(-1)?.end ?? 0;
       const incomplete = !text || (next.at !== undefined && end + 500 < next.at) || /[,，…]$/.test(text);
@@ -121,19 +134,23 @@ export function createVoice(store: Store, queue: Queue, open = connect) {
         flush = setTimeout(() => submit(false), left);
         return;
       }
-      pending = undefined;
+      pending.shift();
       claimedUntil = Math.max(claimedUntil, end, next.at ?? 0);
       words.length = 0;
+      dispatch(next.id, incomplete ? "" : text, ending);
+    }
+
+    function dispatch(id: string, text: string, ending: boolean) {
       const blocked = store.agentWithLatest(agent.id)?.attention?.ask === "waiting";
-      if (incomplete || blocked) {
+      if (!text || blocked) {
         const retry = blocked ? "A decision is waiting. Review it in chat, then ask again." : "I missed part of your voice request. Please ask again.";
         if (ending) store.addMessage(agent.id, "sidebots", retry, "failed");
-        else send("session.commentary.append", retry, next.id);
+        else send("session.commentary.append", retry, id);
         return;
       }
-      const message = store.addMessage(agent.id, "person", text, "queued", { requestId: next.id });
-      requests.set(message.id, next.id);
-      void queue.kick(agent.id).catch(() => send("session.commentary.append", "Check the chat. I couldn't finish the request.", next.id));
+      const message = store.addMessage(agent.id, "person", text, "queued", { requestId: id });
+      requests.set(message.id, id);
+      void queue.kick(agent.id).catch(() => send("session.commentary.append", "Check the chat. I couldn't finish the request.", id));
     }
 
     function receive(event: LiveEvent) {
@@ -150,17 +167,17 @@ export function createVoice(store: Store, queue: Queue, open = connect) {
         if (event.event_id) seen.add(event.event_id);
         const start = event.start_ms ?? 0;
         if (event.end_ms !== undefined && event.end_ms <= claimedUntil) return;
-        if (!pending && words.length && start - words.at(-1)!.end > 6000) words.length = 0;
+        if (!pending.length && words.length && start - words.at(-1)!.end > 6000) words.length = 0;
         words.push({ text: event.delta.slice(0, 2000), start, end: event.end_ms ?? start });
         if (words.length > 512) words.shift();
-        if (pending) settle();
+        if (pending.length) settle();
       }
       if (event.type === "session.delegation.created" && event.delegation?.target === "client") {
         const id = event.delegation.id;
         if (!id || seen.has(id)) return;
         seen.add(id);
         if (event.offset_ms !== undefined && event.offset_ms <= claimedUntil) return;
-        pending = { id, at: event.offset_ms, received: Date.now() };
+        pending.push({ id, at: event.offset_ms, received: Date.now(), length: words.length });
         settle();
       }
     }

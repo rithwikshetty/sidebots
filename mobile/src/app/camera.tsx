@@ -6,7 +6,7 @@ import { router, useLocalSearchParams, useNavigation, usePreventRemove } from "e
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Check, Share as ShareIcon, SwitchCamera, X, Zap, ZapOff } from "lucide-react-native";
 import { MAX_SCAN_PAGES, SCAN_LIMIT_NOTICE } from "@client/documents";
-import { FILE_LIMIT_NOTICE, MAX_FILES, SIZE_LIMIT_NOTICE, fitsInMessage } from "@client/files";
+import { FILE_LIMIT_NOTICE, MAX_BYTES, MAX_FILES, SIZE_LIMIT_NOTICE, fitsInMessage, remainingBytes } from "@client/files";
 import { AttachmentTray, TRAY_HEIGHT } from "@/components/AttachmentTray";
 import { CameraPreview } from "@/components/CameraPreview";
 import { IconButton } from "@/components/IconButton";
@@ -177,17 +177,19 @@ function Viewfinder({ id, attached }: { id: string | undefined; attached: readon
     setTaking(false);
   };
 
-  const scan = async (then: (pdf: Picked) => Promise<void> | void) => {
+  const scan = async (action: "add" | "share") => {
     if (making || count === 0) return;
     setMaking(true);
     setWarning(null);
     try {
-      const pdf = await scannedPdf(photos);
+      const pdf = await scannedPdf(photos, action === "add" ? remainingBytes(attached) : MAX_BYTES);
       setMaking(false);
-      await then(pdf);
+      if (action === "add") finish([pdf]);
+      else await Share.share({ url: pdf.uri }).catch(() => undefined);
     } catch (failure) {
       setMaking(false);
-      setWarning(failure instanceof Error && failure.message === SIZE_LIMIT_NOTICE ? SIZE_LIMIT_NOTICE : UNMADE);
+      const warning = action === "add" && attached.length ? CROWDED.document : SIZE_LIMIT_NOTICE;
+      setWarning(failure instanceof Error && failure.message === SIZE_LIMIT_NOTICE ? warning : UNMADE);
     }
   };
 
@@ -223,7 +225,7 @@ function Viewfinder({ id, attached }: { id: string | undefined; attached: readon
               size={40}
               iconSize={19}
               disabled={busy}
-              onPress={() => void scan((pdf) => Share.share({ url: pdf.uri }).then(() => undefined, () => undefined))}
+              onPress={() => void scan("share")}
             />
           ) : null}
           {facing === "back" ? (
@@ -307,7 +309,7 @@ function Viewfinder({ id, attached }: { id: string | undefined; attached: readon
             </Pressable>
           ) : count > 0 ? (
             <Pressable
-              onPress={() => (scanning ? void scan((pdf) => finish([pdf])) : finish(photos))}
+              onPress={() => (scanning ? void scan("add") : finish(photos))}
               disabled={busy || heavy}
               accessibilityRole="button"
               accessibilityState={{ disabled: busy || heavy, busy: making }}

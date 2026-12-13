@@ -904,7 +904,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         }
         // Manual runs and edits keep their own next date. Meeting checks keep their cadence.
         const current = job && store.job(agent.id, job.id);
-        if (job && current) store.jobEnded(current.id, failed, jobNow || current.next_at !== null ? current.next_at : nextScheduledRun({ ...current, next_at: job.next_at }, now()));
+        if (job && current) store.jobEnded(current.id, failed, jobNow || current.next_at !== null ? current.next_at : nextScheduledRun(current, now(), job.next_at));
         continue;
       }
       if (!message) return;

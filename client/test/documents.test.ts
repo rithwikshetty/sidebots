@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { columnWidths, editedName, jpegInfo, looksLikeText, parseTable, photosPdf, scanName, textFormat, textType } from "../documents.ts";
-import { SIZE_LIMIT_NOTICE } from "../files.ts";
+import { MAX_BYTES, remainingBytes, SIZE_LIMIT_NOTICE } from "../files.ts";
 
 function jpeg(width: number, height: number, channels = 3): Uint8Array {
   return new Uint8Array([
@@ -109,6 +109,14 @@ test("photos become one PDF, a page each in their order, with a cross-reference 
 test("a PDF reads each photo only once the one before it is written", async () => {
   const { steps } = await pdfOf([jpeg(10, 10), jpeg(20, 10), jpeg(10, 20)]);
   assert.deepEqual(steps, ["read 0", "words", "photo 0", "read 1", "words", "photo 1", "read 2", "words", "photo 2", "words"]);
+});
+
+test("a scan fits exactly beside a draft attachment and stops one byte over", async () => {
+  const pages = [jpeg(10, 10), jpeg(20, 20)];
+  const { pdf } = await pdfOf(pages);
+  const draft = [{ size: MAX_BYTES - pdf.length }];
+  assert.deepEqual((await pdfOf(pages, remainingBytes(draft))).pdf, pdf);
+  await assert.rejects(pdfOf(pages, remainingBytes([...draft, { size: 1 }])), { message: SIZE_LIMIT_NOTICE });
 });
 
 test("a PDF that would pass its limit stops before the part that passes it", async () => {

@@ -38,7 +38,7 @@ export function pickedPhoto(asset: { uri: string; fileName?: string | null; mime
   return { uri: asset.uri, name, type, size: asset.fileSize ?? null, photo: true };
 }
 
-export async function scannedPdf(pages: readonly Picked[]): Promise<Picked> {
+export async function scannedPdf(pages: readonly Picked[], limit: number): Promise<Picked> {
   const name = scanName(new Date());
   const folder = new Directory(Paths.cache, "scans", String(Date.now()));
   folder.create({ idempotent: true, intermediates: true });
@@ -47,7 +47,7 @@ export async function scannedPdf(pages: readonly Picked[]): Promise<Picked> {
     file.create();
     const handle = file.open(FileMode.WriteOnly);
     try {
-      const size = await photosPdf(pages.length, (index) => new File(pages[index].uri).bytes(), (part) => handle.writeBytes(part));
+      const size = await photosPdf(pages.length, (index) => new File(pages[index].uri).bytes(), (part) => handle.writeBytes(part), limit);
       return { uri: file.uri, name, type: "application/pdf", size, photo: false };
     } finally {
       handle.close();
