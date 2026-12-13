@@ -16,6 +16,7 @@ import { useTheme } from "@/lib/theme";
 
 const SHUTTER = 76;
 const FAILED = "The photo wasn't taken. Try again.";
+const BROKEN = "The camera couldn't start.";
 
 /**
  * The camera, full screen over the chat: a live preview on black
@@ -24,7 +25,8 @@ const FAILED = "The photo wasn't taken. Try again.";
  * the back and front cameras below. The shutter keeps the camera open and
  * adds each photo to the row, up to the room the message has left. Add hands
  * the photos to the composer and closes the camera. Closing it any other way
- * hands over nothing, and asks first once a photo has been taken.
+ * hands over nothing, and asks first once a photo has been taken. A camera that
+ * can't start says so and offers to try again, keeping the photos taken so far.
  */
 export default function Camera() {
   const theme = useTheme();
@@ -51,6 +53,10 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
   const navigation = useNavigation();
   const camera = useRef<CameraView>(null);
   const leaving = useRef(false);
+  const shooting = useRef(false);
+  // Each switch or retry starts a fresh camera, which says again when it is ready.
+  const [attempt, setAttempt] = useState(0);
+  const [broken, setBroken] = useState(false);
   const [facing, setFacing] = useState<CameraType>("back");
   const [flash, setFlash] = useState(false);
   const [ready, setReady] = useState(false);
@@ -59,7 +65,8 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
   const [photos, setPhotos] = useState<Picked[]>([]);
   const count = photos.length;
   const full = count >= limit;
-  const notice = failed ? FAILED : full ? FILE_LIMIT_NOTICE : null;
+  const live = ready && !broken;
+  const notice = broken ? BROKEN : failed ? FAILED : full ? FILE_LIMIT_NOTICE : null;
 
   // With photos taken, anything that would close the camera asks first.
   const [released, setReleased] = useState(false);
@@ -77,7 +84,7 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
     ]);
   });
 
-  // Add and a camera that can't start each answer the request; the first answer stands.
+  // Add answers the request with the photos and closes the camera, once.
   const finish = (files: Picked[]) => {
     settleCameraRequest(id, files);
     if (leaving.current || !navigation.isFocused()) return;
@@ -87,8 +94,17 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
     router.back();
   };
 
+  const restart = (side: CameraType) => {
+    setReady(false);
+    setBroken(false);
+    setFailed(false);
+    setFacing(side);
+    setAttempt((n) => n + 1);
+  };
+
   const take = async () => {
-    if (!ready || taking || full || !camera.current) return;
+    if (!live || shooting.current || full || !camera.current) return;
+    shooting.current = true;
     setTaking(true);
     setFailed(false);
     haptics.shutter();
@@ -102,13 +118,14 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
     } catch {
       setFailed(true);
     }
+    shooting.current = false;
     setTaking(false);
   };
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.viewer, paddingBottom: insets.bottom + 12 }]}>
       <View style={[styles.bar, { paddingTop: insets.top + 8, marginLeft: controls }]}>
-        <IconButton icon={X} label="Close" variant="overlay" size={40} iconSize={20} onPress={() => router.back()} />
+        <IconButton icon={X} label="Close" variant="overlay" size={40} iconSize={20} disabled={taking} onPress={() => router.back()} />
         {facing === "back" ? (
           <IconButton
             icon={flash ? Zap : ZapOff}
@@ -124,7 +141,28 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
         ) : null}
       </View>
       <View style={styles.stage}>
-        <CameraPreview ref={camera} facing={facing} flash={flash} backdrop={theme.viewerControl} onReady={() => setReady(true)} onMountError={() => finish(photos)} />
+        <CameraPreview
+          key={attempt}
+          ref={camera}
+          facing={facing}
+          flash={flash}
+          backdrop={theme.viewerControl}
+          onReady={() => setReady(true)}
+          onMountError={() => {
+            setReady(false);
+            setBroken(true);
+          }}>
+          {broken ? (
+            <View style={styles.retry}>
+              <Pressable
+                onPress={() => restart(facing)}
+                accessibilityRole="button"
+                style={({ pressed }) => [styles.pill, { backgroundColor: theme.viewerInk, opacity: pressed ? 0.85 : 1 }]}>
+                <Text style={[styles.pillLabel, { color: theme.viewer }]}>Try again</Text>
+              </Pressable>
+            </View>
+          ) : null}
+        </CameraPreview>
       </View>
       <Text style={[styles.notice, { color: theme.viewerInk }]}>{notice ?? " "}</Text>
       {/* The row's room is kept from the start, so the preview doesn't move when the first photo joins it. */}
@@ -138,19 +176,19 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
               onPress={() => finish(photos)}
               disabled={taking}
               accessibilityRole="button"
-              style={({ pressed }) => [styles.add, { backgroundColor: theme.viewerInk, opacity: taking ? 0.5 : pressed ? 0.85 : 1 }]}>
+              style={({ pressed }) => [styles.pill, { backgroundColor: theme.viewerInk, opacity: taking ? 0.5 : pressed ? 0.85 : 1 }]}>
               <Check size={18} strokeWidth={2.25} color={theme.viewer} />
-              <Text style={[styles.addLabel, { color: theme.viewer }]}>{`Add ${count}`}</Text>
+              <Text style={[styles.pillLabel, { color: theme.viewer }]}>{`Add ${count}`}</Text>
             </Pressable>
           ) : null}
         </View>
         <Pressable
           onPress={() => void take()}
-          disabled={!ready || taking || full}
+          disabled={!live || taking || full}
           accessibilityRole="button"
           accessibilityLabel="Take photo"
-          accessibilityState={{ disabled: !ready || taking || full }}
-          style={[styles.shutter, { borderColor: theme.viewerInk, opacity: ready && !full ? 1 : 0.4 }]}>
+          accessibilityState={{ disabled: !live || taking || full }}
+          style={[styles.shutter, { borderColor: theme.viewerInk, opacity: live && !full ? 1 : 0.4 }]}>
           {({ pressed }) => (
             <View style={[styles.shutterFace, { backgroundColor: theme.viewerInk, transform: [{ scale: pressed || taking ? 0.88 : 1 }] }]} />
           )}
@@ -165,7 +203,7 @@ function Viewfinder({ id, limit }: { id: string | undefined; limit: number }) {
             disabled={taking}
             onPress={() => {
               haptics.select();
-              setFacing((side) => (side === "back" ? "front" : "back"));
+              restart(facing === "back" ? "front" : "back");
             }}
           />
         </View>
@@ -185,8 +223,9 @@ const styles = StyleSheet.create({
   // The sides share what the shutter leaves, so it stays centred whether or not Add shows.
   side: { flex: 1, alignItems: "flex-start" },
   sideEnd: { alignItems: "flex-end" },
-  add: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 48, paddingHorizontal: 20, borderRadius: 999 },
-  addLabel: { fontWeight: "600", fontSize: 16, lineHeight: 20 },
+  retry: { ...StyleSheet.absoluteFill, alignItems: "center", justifyContent: "center" },
+  pill: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 48, paddingHorizontal: 20, borderRadius: 999 },
+  pillLabel: { fontWeight: "600", fontSize: 16, lineHeight: 20 },
   shutter: { width: SHUTTER, height: SHUTTER, borderRadius: SHUTTER / 2, borderWidth: 4, alignItems: "center", justifyContent: "center" },
   shutterFace: { width: SHUTTER - 14, height: SHUTTER - 14, borderRadius: (SHUTTER - 14) / 2 },
 });

@@ -22,6 +22,7 @@ import { Maximize2, Share as ShareIcon, X } from "lucide-react-native";
 import { fileKind, fileMeta, pageStyle, pageTitle } from "@client/files";
 import { EdgeFade } from "@/components/EdgeFade";
 import { IconButton } from "@/components/IconButton";
+import { problem } from "@/lib/alerts";
 import { FILE_ICONS } from "@/lib/files";
 import { haptics } from "@/lib/haptics";
 import { useWindowControls } from "@/lib/layout";
@@ -61,7 +62,7 @@ function photoFrame(shape: { width: number; height: number } | undefined, box: n
   return clamped > 1 ? { width: Math.round(box / clamped), height: box } : { width: box, height: Math.round(box * clamped) };
 }
 
-/** Saves a sent file on the phone, so the share sheet can hand it on and a page can be read. */
+/** Saves a sent file on the phone, so the share sheet can hand it on and a page can be read. It fails, with words for the person, when the computer doesn't send it. */
 async function local(item: Shown): Promise<string> {
   if (!item.uri.startsWith("http")) return item.uri;
   const folder = new Directory(Paths.cache, "sent");
@@ -70,12 +71,16 @@ async function local(item: Shown): Promise<string> {
   const kept = new File(folder, item.uri.split("/").pop() ?? item.name);
   if (kept.exists) return kept.uri;
   // Two fetches of one file at once both land, the second in the first's place.
-  const file = await File.downloadFileAsync(item.uri, kept, { idempotent: true, headers: item.headers });
+  const file = await File.downloadFileAsync(item.uri, kept, { idempotent: true, headers: item.headers }).catch(() => {
+    throw new Error("Your phone couldn't get it from your computer. Check that the computer is on and Sidebots is running there, then try again.");
+  });
   return file.uri;
 }
 
+/** Hands a sent file to the share sheet, and says why when the phone couldn't get it. */
 async function share(item: Shown): Promise<void> {
-  await Share.share({ url: await local(item) }).catch(() => undefined);
+  const file = await local(item).catch((failure) => problem("Couldn't open it", failure));
+  if (file) await Share.share({ url: file }).catch(() => undefined);
 }
 
 /**
