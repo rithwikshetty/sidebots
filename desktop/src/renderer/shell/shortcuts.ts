@@ -1,10 +1,10 @@
 import { useEffect, useRef } from "react";
 import type { MenuAction } from "../../bridge.ts";
 import { useAgents } from "../lib/store.ts";
-import { closeNewAgent, closeSettings, openChat, openNewAgent, openSearch, openSettings, toggleSidebar, write } from "../lib/view.ts";
+import { closeChat, closeNewAgent, closeSettings, openChat, openNewAgent, openSearch, openSettings, toggleSidebar, write } from "../lib/view.ts";
 import { withCommand } from "../lib/window.ts";
 
-/** What each item of the app menu does in the window. The menu holds their shortcuts: ⌘N, ⌘, ⌘B, ⌘K and ⌘/ on a Mac, with Ctrl elsewhere. */
+/** What each item of the app menu does in the window. The menu holds their shortcuts: ⌘N, ⌘, ⌘T, ⌘B, ⌘K and ⌘/ on a Mac, with Ctrl elsewhere. */
 const MENU: Record<MenuAction, () => void> = {
   "new-agent": () => {
     closeSettings();
@@ -14,6 +14,7 @@ const MENU: Record<MenuAction, () => void> = {
     closeNewAgent();
     openSettings();
   },
+  today: closeChat,
   "toggle-sidebar": toggleSidebar,
   search: openSearch,
   write,

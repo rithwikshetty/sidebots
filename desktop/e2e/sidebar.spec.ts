@@ -290,7 +290,7 @@ test.describe("the open chat and what a row's menus do", () => {
     await moreFor(page, tidy.id, "Tidy");
     await page.getByRole("menuitem", { name: "Delete agent…" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
-    await expect(page.getByText("Choose an agent to chat with.")).toBeVisible();
+    await expect(page.getByTestId("today-summary")).toBeVisible();
     await expect(page.getByTestId("chat")).toHaveCount(0);
   });
 });
@@ -325,7 +325,7 @@ test.describe("changes made on another device", () => {
     await expect(page.getByTestId("chat-name")).toHaveText("Pip");
     await server.api(`/agents/${pip.id}`, { method: "DELETE" });
     await expect(rowOf(page, pip.id)).toHaveCount(0);
-    await expect(page.getByText("Choose an agent to chat with.")).toBeVisible();
+    await expect(page.getByTestId("today-summary")).toBeVisible();
   });
 });
 

@@ -318,18 +318,20 @@ export function selectionWords(selection: Selection, other?: Selection): string[
  * first. `unread` counts the replies, the asks still waiting but for suggestions, and
  * the failure notices the person hasn't read. `latest` and `unread` leave out what agents say to
  * each other. `waiting_on` is the agent it asked something and hasn't heard
- * back from, when there is one.
+ * back from, when there is one. `attention` is the oldest open decision or the
+ * latest unread failure. `result` is the latest reply to the person.
+ * `next_job` and `failed_job` cover enabled jobs.
  */
 export type AgentWithLatest = Agent & {
-  attention?: Message | null;
-  result?: Message | null;
-  next_job?: Job | null;
-  failed_job?: Job | null;
   latest: Message | null;
   working: boolean;
   work: Message[];
   unread: number;
   waiting_on: string | null;
+  attention?: Message | null;
+  result?: Message | null;
+  next_job?: Job | null;
+  failed_job?: Job | null;
 };
 
 /** Whether a message is a suggestion: work the agent offers to do, which the person starts. */

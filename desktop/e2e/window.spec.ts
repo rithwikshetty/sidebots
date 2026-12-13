@@ -223,8 +223,14 @@ test.describe("the panel", () => {
 test.describe("the shortcuts and the chat's side", () => {
   test.use({ world: "seeded" });
 
-  test("with no chat open, the window asks for an agent", async ({ page }) => {
-    await expect(page.getByTestId("no-chat")).toContainText("Choose an agent to chat with.");
+  test("with no chat open, the window shows Today, and Today in the sidebar comes back to it from a chat", async ({ page, server }) => {
+    await expect(page.getByTestId("no-chat").getByRole("heading", { name: "Today" })).toBeVisible();
+    await expect(page.getByTestId("today-button")).toHaveAttribute("aria-current", "true");
+    await rowOf(page, (await agentNamed(server, "Atlas")).id).click();
+    await expect(page.getByTestId("today-button")).not.toHaveAttribute("aria-current", "true");
+    await page.getByTestId("today-button").click();
+    await expect(page.getByTestId("today-summary")).toBeVisible();
+    await expect(page.getByTestId("chat")).toHaveCount(0);
   });
 
   test("⌘1 to ⌘9 open the first nine agents of the sidebar", async ({ page, server }) => {

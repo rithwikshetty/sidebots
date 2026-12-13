@@ -25,7 +25,7 @@ let chatOnScreen: string | null = null;
 // Where the phone keeps the agent whose chat was open last, which the app opens on.
 const LAST_CHAT = "last-chat";
 const listeners = new Set<() => void>();
-// The chat opened last, and what hears that a chat is being opened, as the side menu, which shuts.
+// The chat opened last, and what hears that a chat or Today is being opened, as the side menu, which shuts.
 let opened: OpenChat | null = null;
 const opening = new Set<() => void>();
 const SILENT = { shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false, shouldSetBadge: false };
@@ -129,7 +129,16 @@ export function openChat(agentId: string, messageId?: string): void {
   else if (agentId !== chatOnScreen) router.replace(`/chat/${agentId}`);
 }
 
-/** Tells `listener` each time a chat is opened, the one already open included, until the returned call. */
+/**
+ * Goes to Today, the home screen under every chat. The side menu shuts, and
+ * the chat open and any sheet over it close.
+ */
+export function openToday(): void {
+  opening.forEach((listener) => listener());
+  if (router.canDismiss()) router.dismissTo("/");
+}
+
+/** Tells `listener` each time a chat or Today is opened, the one already open included, until the returned call. */
 export function onOpenChat(listener: () => void): () => void {
   opening.add(listener);
   return () => opening.delete(listener);

@@ -115,7 +115,7 @@ export function openChat(agentId: string, messageId?: string): void {
   keep();
 }
 
-/** Closes the open chat, and the panel with it, as when its agent is deleted. */
+/** Closes the open chat, and the panel with it, so Today shows in its place, as when the person goes to Today or the chat's agent is deleted. */
 export function closeChat(): void {
   set({ chat: null, panel: null });
   keep();
