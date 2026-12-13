@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, View, type ListViewToken } from "react-native";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -34,7 +34,7 @@ import { haptics } from "@/lib/haptics";
 import { useAppActive, useReadingMargin, useSideMenu, useSplit, useToday } from "@/lib/layout";
 import { useWorkingLine } from "@/lib/lines";
 import { HIDE, MOVE, SHOW, arrive } from "@/lib/motion";
-import { askForPush, showChatOnScreen, unreadOf, useOpenChat } from "@/lib/push";
+import { askForPush, showChatOnScreen, unreadOf, useOpenChat, type OpenChat } from "@/lib/push";
 import { answerAsk, backToNewest, connect, freshStart, loadAbout, loadMessages, loadOlder, markRead, newestPage, resend, send, stop, updateDraft, useAbout, useAgent, useAgents, useChatColor, useDraft, useHole, useMessages, useOnline, useOutgoing } from "@/lib/state";
 import { ChatColor, type Theme, useTheme } from "@/lib/theme";
 import { ScrollWaitsForMenuSwipe } from "../../../modules/side-menu-swipe/src";
@@ -45,9 +45,9 @@ export default function Chat() {
   const agent = useAgent(id);
   // A chat whose agent is deleted, here or on the computer, closes with anything over it. One opened before the agents have loaded waits for them.
   const seen = useRef(false);
-  if (agent) seen.current = true;
   useEffect(() => {
-    if (!agent && seen.current) router.dismissTo("/");
+    if (agent) seen.current = true;
+    else if (seen.current) router.dismissTo("/");
   }, [agent, router]);
   const color = useChatColor(agent);
   return agent ? (
@@ -113,12 +113,12 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
   }, [agent.id]);
 
   // While the chat is open with the app in front, everything in it counts as read. What comes after the person leaves the app waits, unread, and notifies them.
-  const latest = agent.latest?.id;
+  const unread = agent.unread;
   const active = useAppActive();
   useFocusEffect(
     useCallback(() => {
-      if (active) markRead(agent.id);
-    }, [agent.id, latest, active]),
+      if (active && unread) markRead(agent.id);
+    }, [agent.id, unread, active]),
   );
   // Opening the chat clears its notifications from the phone.
   useEffect(() => showChatOnScreen(agent.id), [agent.id]);
@@ -142,28 +142,30 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
   // The message the chat was opened at flashes, and the rows draw again when it does, as they do when the receipt moves to a newer message.
   const [flashing, setFlashing] = useState<string | null>(null);
   const drawnWith = useMemo(() => ({ newestMine, flashing, jobs }), [newestMine, flashing, jobs]);
-  // Whether the chat is on its way to a message it was opened at.
-  const [landing, setLanding] = useState(false);
+  // Whether the chat is on its way to a message it was opened at, until it has landed from that opening.
+  const opened = useOpenChat();
+  const target = opened?.agentId === agent.id ? opened.messageId : undefined;
+  const [landed, setLanded] = useState<OpenChat | null>(null);
+  const landing = target !== undefined && landed !== opened;
   // The rows the list has measured on screen, as it last said, and the newest row it draws, when that is among them.
   const onScreen = useRef(new Set<string>());
   const [newestShown, setNewestShown] = useState<string | undefined>();
-  const onRowsShown = useRef(({ viewableItems }: { viewableItems: ListViewToken[] }) => {
+  const onRowsShown = useCallback(({ viewableItems }: { viewableItems: ListViewToken[] }) => {
     onScreen.current = new Set(viewableItems.map((row) => row.key));
     setNewestShown(viewableItems.find((row) => row.index === 0)?.key);
-  }).current;
+  }, []);
 
   // Opened at a message it doesn't draw, the chat fetches the run of the chat from it, or, when it is among the newest messages past a hole, goes back to them. Then it scrolls to it and flashes it. A message that draws no row, as one between two agents, is opened at the nearest row to it, the one before it first. Opened again before a run has come, the chat lets that run go, so it can't land over the chat as it is opened now.
-  const opened = useOpenChat();
   const held = useRef({ chat, messages, newestFirst });
-  held.current = { chat, messages, newestFirst };
+  useLayoutEffect(() => {
+    held.current = { chat, messages, newestFirst };
+  }, [chat, messages, newestFirst]);
   useEffect(() => {
-    const id = opened?.agentId === agent.id ? opened.messageId : undefined;
-    if (!id) return;
+    if (!target) return;
     let going = true;
     let fetching = false;
     const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
-    const isIt = (message: Message) => message.id === id;
-    setLanding(true);
+    const isIt = (message: Message) => message.id === target;
     void (async () => {
       // The chat lands once its newest page has come, as when it opens or catches up on reconnecting: a newest page that doesn't join what the chat held takes the place of all of it, a run fetched before it too. What it holds is read a frame on, once a run the last landing let go of has gone from it.
       await newestPage(agent.id);
@@ -173,7 +175,7 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
         if (held.current.chat.some(isIt)) backToNewest(agent.id);
         else {
           fetching = true;
-          await loadOlder(agent.id, id).catch(() => false);
+          await loadOlder(agent.id, target).catch(() => false);
           fetching = false;
         }
         await frame();
@@ -196,14 +198,13 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
       if (!going) return;
       setFlashing(nearest.id);
       setTimeout(() => going && setFlashing(null), FLASH_HOLD_MS);
-    })().finally(() => going && setLanding(false));
+    })().finally(() => going && setLanded(opened));
     return () => {
       going = false;
       if (fetching) backToNewest(agent.id);
-      setLanding(false);
       setFlashing(null);
     };
-  }, [opened, agent.id]);
+  }, [opened, target, agent.id]);
 
   // The end of a stretch from further back fetches the run of the chat after it while it is on screen, and again when the computer is back in reach. While the chat lands on a message it was opened at, the list can be at that end for a moment on its way.
   const newestDrawn = newestFirst[0]?.id;
@@ -248,10 +249,10 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
 
   async function onAttach(source: PickSource) {
     if (KeyboardController.isVisible()) {
-      covered.value = true;
+      covered.set(true);
       const back = KeyboardEvents.addListener("keyboardDidShow", () => {
         back.remove();
-        covered.value = false;
+        covered.set(false);
       });
     }
     try {

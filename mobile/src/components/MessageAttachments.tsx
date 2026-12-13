@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -411,18 +411,17 @@ export function MessagePage({ page }: { page: Shown }) {
   const [failed, setFailed] = useState(false);
   const [measured, setMeasured] = useState(pageHeights.get(page.uri));
   const [full, setFull] = useState(false);
+  const fetchPage = useEffectEvent(() => local(page).then(async (file) => ({ html: await new File(file).text(), file })));
   useEffect(() => {
     if (pages.has(page.uri)) return;
     let showing = true;
-    local(page)
-      .then(async (file) => ({ html: await new File(file).text(), file }))
-      .then(
-        (fetched) => {
-          pages.set(page.uri, fetched);
-          if (showing) setSaved(fetched);
-        },
-        () => showing && setFailed(true),
-      );
+    fetchPage().then(
+      (fetched) => {
+        pages.set(page.uri, fetched);
+        if (showing) setSaved(fetched);
+      },
+      () => showing && setFailed(true),
+    );
     return () => {
       showing = false;
     };

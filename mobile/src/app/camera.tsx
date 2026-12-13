@@ -38,7 +38,7 @@ export default function Camera() {
   if (limit === undefined) {
     return (
       <View style={[styles.screen, styles.empty, { backgroundColor: theme.viewer }]}>
-        <Text style={[styles.notice, { color: theme.viewerInk }]}>The camera isn't open for a message.</Text>
+        <Text style={[styles.notice, { color: theme.viewerInk }]}>The camera isn&apos;t open for a message.</Text>
         <IconButton icon={X} label="Close" variant="overlay" size={40} iconSize={20} onPress={() => router.back()} />
       </View>
     );
