@@ -126,3 +126,38 @@ test("hanging up leaves accepted work running in chat and sends no more audio up
   assert.equal(store.messages(agent.id).at(-1)?.body, "The train leaves at noon.");
   assert.equal(received.some((event) => event.delegation_id), false);
 });
+
+test("spoken answers leave a pending decision in chat for the caller", { timeout: 5000 }, async (t) => {
+  const { store, person, agent, call, peer, turns, result, received } = await setup(t);
+  store.setApiKey(person.id, "voice", "voice-only");
+  const ask = store.addMessage(agent.id, "agent", "Send this?", "done", { ask: "waiting" });
+  await call();
+  const socket = await peer;
+  socket.send(JSON.stringify({ type: "session.input_transcript.delta", delta: "Yes" }));
+  socket.send(JSON.stringify({ type: "session.delegation.created", delegation: { target: "client", id: "d" } }));
+  await result.promise;
+  assert.match(received.at(-1)!.content, /Review it in chat/);
+  assert.equal(store.message(agent.id, ask.id)?.ask, "waiting");
+  assert.deepEqual(turns, []);
+  await call(undefined, "DELETE", "/live_call");
+});
+
+test("a late transcript of the first task stays out of the next task", { timeout: 5000 }, async (t) => {
+  const { store, person, agent, call, peer, finish, result, queue } = await setup(t);
+  store.setApiKey(person.id, "voice", "voice-only");
+  await call();
+  const socket = await peer;
+  const say = (delta: string, start_ms: number) => socket.send(JSON.stringify({ type: "session.input_transcript.delta", delta, start_ms, end_ms: start_ms + 500 }));
+  const ask = (id: string, offset_ms: number) => socket.send(JSON.stringify({ type: "session.delegation.created", delegation: { target: "client", id }, offset_ms }));
+  say("Check trains.", 0);
+  ask("first", 500);
+  finish.resolve();
+  await result.promise;
+  say("trains.", 0);
+  say("Check buses.", 1600);
+  ask("second", 2100);
+  await once(socket, "message");
+  await queue.kick(agent.id);
+  assert.deepEqual(store.messages(agent.id).filter((m) => m.sender === "person").map((m) => m.body), ["Check trains.", "Check buses."]);
+  await call(undefined, "DELETE", "/live_call");
+});
