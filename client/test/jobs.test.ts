@@ -67,10 +67,11 @@ test("a job waits for meetings or for mail, one at a time, and its row says whic
   assert.match(nextWords(job, NOW), /^Next check /);
 });
 
-test("clearing the search or switching to Once removes a saved condition", () => {
+test("a blank search cannot accidentally make a job unconditional", () => {
   const job = { ...brief, gmail_query: "label:receipts" };
   const draft = jobDraft(job, NOW);
-  assert.equal(jobChanges({ ...draft, gmailQuery: "   " }, job).gmail_query, null);
+  assert.throws(() => jobChanges({ ...draft, gmailQuery: "   " }, job), /Enter a Gmail search/);
+  assert.equal(jobChanges({ ...draft, condition: "none" }, job).gmail_query, null);
   const once = { ...draft, kind: "once" as const };
   assert.deepEqual(jobChanges(once, job), { schedule: { type: "once", at: draft.at }, gmail_query: null });
   assert.equal("gmail_query" in jobChanges(once, null), false);

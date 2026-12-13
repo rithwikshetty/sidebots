@@ -200,8 +200,10 @@ export function jobChanges(draft: JobDraft, job: Job | null): Partial<JobFields>
   if (scheduleChanged(schedule, job)) changes.schedule = schedule;
   const repeats = draft.kind !== "once";
   const query = repeats && draft.condition === "gmail" ? draft.gmailQuery.trim() || null : null;
+  if (repeats && draft.condition === "gmail" && !query) throw new Error("Enter a Gmail search or choose None under Condition.");
   if (query !== (job?.gmail_query ?? null)) changes.gmail_query = query;
   const minutes = repeats && draft.condition === "meeting" ? Number(draft.meetingMinutes) : null;
+  if (minutes !== null && !Number.isFinite(minutes)) throw new Error("Enter the number of minutes before the meeting.");
   if (minutes !== (job?.meeting_minutes ?? null)) changes.meeting_minutes = minutes;
   return changes;
 }

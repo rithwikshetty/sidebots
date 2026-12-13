@@ -405,11 +405,22 @@ test("a meeting check finds each meeting about to start on the person's ticked c
   assert.equal(first.check.account, "alex@example.com");
   assert.ok(!sent.some(([request]) => request.includes("/calendars/off/")));
   const looked = new URL(sent.at(-1)![0].replace(/^GET /, "")).searchParams;
-  assert.equal(Date.parse(looked.get("timeMax")!) - Date.parse(looked.get("timeMin")!), 30 * 60_000);
+  assert.equal(Date.parse(looked.get("timeMax")!) - Date.parse(looked.get("timeMin")!), 30 * 60_000 + 1000);
   const second = await meetings(30, first.check);
   assert.deepEqual(second.fresh, []);
   moved = 28;
   assert.deepEqual((await meetings(30, second.check)).fresh, ["id e7 on calendar team"]);
   // What another account's check found says nothing of this one's meetings.
   assert.equal((await meetings(30, { ...first.check, account: "other@example.com" })).fresh.length, 2);
+});
+
+test("a meeting at the end of the window is found despite Google's exclusive upper bound", async () => {
+  const { meetings } = setup((request) => {
+    if (request.includes("/calendarList")) return { items: [{ id: "primary", selected: true }] };
+    const query = new URL(request.slice(4)).searchParams;
+    const start = Date.parse(query.get("timeMin")!) + 15 * 60_000;
+    const before = Date.parse(query.get("timeMax")!);
+    return { items: [start, start + 500].filter((at) => at < before).map((at) => ({ id: at === start ? "due" : "later", start: { dateTime: new Date(at).toISOString() } })) };
+  });
+  assert.deepEqual((await meetings(15)).fresh, ["id due on calendar primary"]);
 });

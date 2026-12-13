@@ -759,13 +759,14 @@ export function createConnections(store: Store, clients: Partial<Record<Maker | 
       const at = now();
       const until = at + minutes * 60_000;
       const call = await callFor(personId, "calendar", AbortSignal.any([stop, AbortSignal.timeout(15_000)]));
-      const { events } = await eventsBetween(call, new Date(at).toISOString(), new Date(until).toISOString());
+      const { events, more, failed } = await eventsBetween(call, new Date(at).toISOString(), new Date(until + 1000).toISOString());
       if (account !== listed(personId, "calendar").account) throw new Error("The Google Calendar account changed during the check.");
       // Google answers what hasn't ended yet, so a meeting already under way comes too.
       const meetings = events.filter(({ event }) => event.start?.dateTime && starts(event) > at && starts(event) <= until && !event.attendees?.some((guest) => guest.self && guest.responseStatus === "declined"));
       const ids = meetings.map(({ event }) => `${event.iCalUID ?? event.id} ${starts(event)}`);
       const seen = new Set(before?.ids);
-      return { check: { account, at, ids }, fresh: meetings.flatMap(({ event, on }, index) => (seen.has(ids[index]) ? [] : [`id ${event.id} on calendar ${on.id}`])) };
+      const kept = more || failed.length ? [...new Set([...ids, ...Array.from(seen).filter((id) => Number(id.slice(id.lastIndexOf(" ") + 1)) > at)])] : ids;
+      return { check: { account, at, ids: kept }, fresh: meetings.flatMap(({ event, on }, index) => (seen.has(ids[index]) ? [] : [`id ${event.id} on calendar ${on.id}`])) };
     },
 
     /** Uses a tool of one of the person's connections as them. Answers in words the agent reads, also when the connection isn't made or its app refuses. */
