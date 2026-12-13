@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
 import { PAGE, RUN } from "../src/contract.ts";
-import { openStore } from "../src/store.ts";
+import { jobRunId, openStore } from "../src/store.ts";
 
 /** A new Sidebots with a person and two of their agents. */
 function withAgents() {
@@ -656,5 +656,22 @@ test("restarting retires a delegated request's unfinished children without losin
   assert.equal(saved.nextQueued(ruby.id)?.id, other.id);
   assert.equal(saved.requestOf(other.id), separate.id);
   assert.deepEqual(saved.pendingFor(separate.id), [other]);
+  saved.close();
+});
+
+test("restarting cancels only requests from the interrupted run of a recurring job", () => {
+  const { home, store, maya, theo } = withAgents();
+  const job = store.addJob(maya.id, { title: "Check", what: "Check.", schedule: { type: "every", minutes: 5 }, enabled: true }, 10);
+  const ask = () => store.addMessage(maya.id, "agent", "Check receipts", "queued", { peerId: theo.id, jobId: job.id, requestId: jobRunId(store.job(maya.id, job.id)!) });
+  store.jobStarted(job.id, 10);
+  const previous = ask();
+  store.jobEnded(job.id, null, 20);
+  store.jobStarted(job.id, 20);
+  const interrupted = ask();
+  store.close();
+  const saved = openStore(home);
+  assert.deepEqual(saved.requeueInterrupted(30), [theo.id]);
+  assert.equal(saved.message(maya.id, interrupted.id)?.status, "failed");
+  assert.equal(saved.message(maya.id, previous.id)?.status, "queued");
   saved.close();
 });

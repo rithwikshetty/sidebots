@@ -327,6 +327,7 @@ const toAgent = (row: AgentRow): Agent => ({
   hidden: row.hidden === 1,
   ran_on: row.ran_on === null ? null : (JSON.parse(row.ran_on) as Selection),
 });
+export const jobRunId = (job: Job) => `${job.id}/${job.run_count}`;
 export type MailCheck = { account: string; at: number; ids: string[] };
 type JobRow = Omit<Job, "schedule" | "enabled"> & { schedule: string; enabled: number; gmail_check: string | null; gmail_error: string | null };
 const toJob = ({ gmail_check, gmail_error, ...row }: JobRow): Job => ({
@@ -1134,6 +1135,7 @@ export function openStore(home: string) {
       db.prepare(`update messages set ask = 'unanswered' where ask = 'waiting' and not ${SUGGESTION}`).run();
       for (const row of db.prepare("select * from jobs where last_run_status = 'running'").all() as JobRow[]) {
         const job = toJob(row);
+        db.prepare("update messages set status = 'failed' where status = 'queued' and request_id = ?").run(jobRunId(job));
         const next = job.next_at ?? nextRun(job.schedule, now, job.scheduled_runs);
         this.jobEnded(job.id, "Sidebots stopped while it ran. Check what finished before running it again.", next);
       }

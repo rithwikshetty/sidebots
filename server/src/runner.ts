@@ -9,7 +9,7 @@ import { z } from "zod";
 import { CONNECTIONS, JOB_RUN, MESSAGE_BYTES, PROVIDERS, fenced, isSuggestion, nextRun, runsFast, sameSelection, scheduleProblem, scheduleWords, selectionOf, selectionWords } from "./contract.ts";
 import type { Agent, Ask, Connection, CustomSchedule, Effort, Found, Job, JobFields, Limit, Message, Model, Provider, Question, Schedule, Selection, Switched, TurnKind } from "./contract.ts";
 import { CONNECTION_TOOLS, type Connections, type Servers } from "./connections.ts";
-import type { Person, Store, Upload } from "./store.ts";
+import { jobRunId, type Person, type Store, type Upload } from "./store.ts";
 
 /**
  * A job as an agent saves one: its title, what to do on each run, one of four
@@ -654,7 +654,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       const job = jobNow ?? (lane === "own" && !work ? store.dueJob(agentId, now()) : undefined);
       // What the agent runs by itself, as its messages name it.
       const jobId = (work ?? job)?.id;
-      const runId = job ? randomUUID() : work?.id;
+      const runId = job ? jobRunId(job) : work?.id;
       stops.set(laneKey(lane, agentId), { stop, id: message?.id ?? jobId, runId });
       // The files the agent has asked to send, which its next message takes.
       const files: Upload[] = [];
@@ -695,7 +695,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         // What the agent runs by itself is a session of its own, which nothing comes back to. Any other turn carries on the chat's session.
         const sessionId = rest.kind === "job" ? null : agent.session_id;
         const before = sessionId === null ? undefined : store.sessionUsed(agent.id, sessionId);
-        const prompt = { id: rest.id ?? runId ?? randomUUID(), text };
+        const prompt = { id: rest.id ?? randomUUID(), text };
         const result = await driver.runTurn({
           prompt,
           followUps: rest.followUps,
@@ -745,7 +745,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             const other = others().find((each) => each.name.toLowerCase() === name.trim().toLowerCase());
             if (!other) return `${person.name} has no other agent called ${name}. Their other agents: ${others().map((each) => each.name).join(", ") || "none"}.`;
             if (!text.trim()) return "Say what to ask.";
-            store.addMessage(agent.id, "agent", text.trim(), "queued", { peerId: other.id, jobId, requestId: parent ?? message?.id ?? prompt.id });
+            store.addMessage(agent.id, "agent", text.trim(), "queued", { peerId: other.id, jobId, requestId: parent ?? message?.id ?? runId ?? prompt.id });
             void kick(other.id);
             return `Sent to ${other.name}. Its answer will come to you as a message, in a turn of its own. Don't wait for it here: end your reply now, and say in a line that you've asked ${other.name}.`;
           },
