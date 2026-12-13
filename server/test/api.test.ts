@@ -3397,3 +3397,26 @@ test("only stopping the job or suggestion stops its delegation, independent of c
     assert.equal((await chat(cog.id))[0].status, "failed");
   }
 });
+
+test("stopping while reading an answer cancels follow-up questions for that request", async () => {
+  const child = Promise.withResolvers<Turn>();
+  const { queue, call, say, mochi, rows, chat } = await twoAgents(async (turn, cogs) => {
+    if (turn.prompt.text === "book a repair") {
+      turn.askAgent("Cog", "Get the quote.");
+      return reply("Checking.");
+    }
+    if (cogs) return reply("£85.");
+    if (turn.prompt.text.endsWith("Check the date.")) child.resolve(turn);
+    else turn.askAgent("Ruby", "Check the date.");
+    return untilStopped(turn);
+  });
+  const ruby = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json;
+  await say(ME, mochi.id, "book a repair");
+  const checking = await child.promise;
+  queue.stop(mochi.id);
+  assert.equal(checking.stop.signal.aborted, true);
+  await queue.kick(ruby.id);
+  await queue.kick(mochi.id);
+  assert.equal((await rows()).Mochi.waiting_on, null);
+  assert.equal((await chat(mochi.id)).at(-1)?.body, "Stopped");
+});

@@ -1026,10 +1026,13 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       // The stop carries the messages that were unread as it was asked for, so one sent after it gets its turn.
       if (stop && !stop.signal.aborted) stop.abort(store.waitingFromPerson(agentId).map((unread) => unread.id));
       // What the agent asked other agents is called off with it. An agent at work on it is stopped, and one that hasn't read it never does.
-      const requests = active && (active.status === "queued" || active.status === "running")
-        ? active.peer_id ? [active] : store.pendingFor(active.id)
-        : store.asked(agentId).filter((ask) => !ask.job_id);
-      stopRequests(requests, true);
+      if (active && (active.status === "queued" || active.status === "running")) {
+        const parent = active.peer_id && active.reply_to && store.requestOf(active.id);
+        const requests = active.peer_id && !parent ? [active] : store.pendingFor(parent || active.id);
+        stopRequests(requests, true);
+      } else {
+        stopRequests(store.asked(agentId).filter((ask) => !ask.job_id), true);
+      }
     },
 
     /**

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Job } from "../../server/src/contract.ts";
-import { agenda, computerClock, draftSchedule, jobChanges, jobDraft, nextWords, schedulePreview, startChange, startMonth, toggleDay, zoneNote } from "../jobs.ts";
+import { agenda, draftSchedule, jobChanges, jobDraft, nextWords, schedulePreview, startChange, startMonth, toggleDay, zoneNote } from "../jobs.ts";
 
 const NOW = new Date(2026, 10, 16, 9, 30).getTime(); // A Monday.
 const brief: Job = {
@@ -216,10 +216,28 @@ test("a phone in Auckland previews a Custom schedule by the computer's clock in 
     const early = Date.UTC(2026, 11, 13, 16, 0);
     assert.equal(jobDraft(null, early, kolkata).custom.start, "2026-12-13");
     assert.equal(jobDraft(null, early).custom.start, "2026-12-14");
-    assert.equal(computerClock(now, "Pacific/Auckland"), now);
-    assert.equal(computerClock(now, "Not/A_Zone"), now);
+    assert.equal(jobDraft(null, now, "Pacific/Auckland").custom.start, jobDraft(null, now).custom.start);
+    assert.equal(jobDraft(null, now, "Not/A_Zone").custom.start, jobDraft(null, now).custom.start);
     assert.equal(zoneNote(kolkata), "Times are in Asia/Kolkata, your computer's time zone.");
     assert.equal(zoneNote(undefined), null);
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+});
+
+test("a daylight-saving gap on the phone cannot skip the computer's final run", () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    const now = Date.UTC(2027, 2, 14, 2, 15);
+    const draft = { ...jobDraft(null, now, "UTC"), kind: "custom" as const };
+    draft.custom = { ...draft.custom, unit: "day", time: "03:00", ends: "until", until: "2027-03-14" };
+    assert.deepEqual(schedulePreview(draft, null, "UTC", now).dates, ["Sun 2027-03-14 · 03:00"]);
+    draft.custom.time = "02:30";
+    assert.deepEqual(schedulePreview(draft, null, "UTC", now).dates, ["Sun 2027-03-14 · 02:30"]);
+    process.env.TZ = "UTC";
+    assert.deepEqual(schedulePreview(draft, null, "America/New_York", now).dates, ["Sun 2027-03-14 · 03:30"]);
   } finally {
     if (zone === undefined) delete process.env.TZ;
     else process.env.TZ = zone;

@@ -547,13 +547,19 @@ function monthlyDate(month: Date, on: NonNullable<CustomSchedule["on"]>, weekend
   return date;
 }
 
-function nextCustom(schedule: CustomSchedule, after: number): number | null {
+export type ScheduleClock = {
+  day: (at: number) => Date;
+  at: (day: Date, hours: number, minutes: number) => number;
+};
+
+function nextCustom(schedule: CustomSchedule, after: number, clock?: ScheduleClock): number | null {
   const { unit, interval, on, weekend, weekdays } = schedule;
-  const start = new Date(schedule.start + "T00:00");
-  const end = schedule.until ? new Date(schedule.until + "T23:59:59.999").getTime() : Infinity;
-  if (after >= end) return null;
-  const today = new Date(Math.max(start.getTime(), after));
-  today.setHours(0, 0, 0, 0);
+  const start = new Date(schedule.start + "T12:00");
+  const end = schedule.until ? new Date(schedule.until + "T12:00").getTime() : Infinity;
+  const today = clock?.day(after) ?? new Date(after);
+  today.setHours(12, 0, 0, 0);
+  if (today.getTime() > end) return null;
+  if (today < start) today.setTime(start.getTime());
   const [hours, minutes] = schedule.time.split(":").map(Number);
   const period = new Date(start);
   const months = unit === "year" ? 12 * interval : interval;
@@ -572,9 +578,10 @@ function nextCustom(schedule: CustomSchedule, after: number): number | null {
     for (const offset of offsets) {
       const date = on ? monthlyDate(period, on, weekend) : new Date(period);
       if (offset) date.setDate(date.getDate() + offset);
-      const at = date.setHours(hours, minutes, 0, 0);
-      if (at > end) return null;
-      if (at >= start.getTime() && at > after) return at;
+      if (date.getTime() > end) return null;
+      if (date < today) continue;
+      const at = clock ? clock.at(date, hours, minutes) : date.setHours(hours, minutes, 0, 0);
+      if (at > after) return at;
     }
     if (on) period.setMonth(period.getMonth() + months);
     else period.setDate(period.getDate() + days);
@@ -583,12 +590,12 @@ function nextCustom(schedule: CustomSchedule, after: number): number | null {
 }
 
 /** When a job next runs after `after`. A job that runs once has no run after its time. */
-export function nextRun(schedule: Schedule, after: number, runs = 0): number | null {
+export function nextRun(schedule: Schedule, after: number, runs = 0, clock?: ScheduleClock): number | null {
   if (schedule.type === "every") return after + schedule.minutes * 60_000;
   if (schedule.type === "once") return schedule.at > after ? schedule.at : null;
   if (schedule.type === "custom" && schedule.count !== undefined && runs >= schedule.count) return null;
   if (scheduleProblem(schedule, after)) return null;
-  if (schedule.type === "custom") return nextCustom(schedule, after);
+  if (schedule.type === "custom") return nextCustom(schedule, after, clock);
   const [hours, minutes] = schedule.time.split(":").map(Number);
   const next = new Date(after);
   next.setHours(hours, minutes, 0, 0);

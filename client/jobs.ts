@@ -1,6 +1,6 @@
 // A job as its form holds it, in the phone app and the desktop app alike.
 
-import { WEEK, WEEKDAYS, isSuggestion, nextRun, scheduleProblem, type About, type CustomSchedule, type Message, type Job, type JobFields, type Schedule } from "../server/src/contract.ts";
+import { WEEK, WEEKDAYS, isSuggestion, nextRun, scheduleProblem, type About, type ScheduleClock, type CustomSchedule, type Message, type Job, type JobFields, type Schedule } from "../server/src/contract.ts";
 import { nextDay, nextTime } from "./time.ts";
 
 export const GMAIL_SEARCH_NOTE = "Run only when new mail matches this search. The first check includes existing matches. Run now skips the check.";
@@ -41,28 +41,43 @@ const calendarDay = (date: string) => new Date(`${date}T12:00`);
 
 const clocks = new Map<string, Intl.DateTimeFormat>();
 
-/**
- * `now` moved so this device's clock reads what the computer's clock reads at
- * `now` in its time zone, `zone`. `nextRun` then works out times of day and
- * dates as the computer does, and what it answers reads as the computer's
- * time. With no zone, or this device's own, `now` stays as it is.
- */
-export function computerClock(now: number, zone: string | undefined): number {
-  if (!zone || zone === Intl.DateTimeFormat().resolvedOptions().timeZone) return now;
+function computerClock(zone?: string): (ScheduleClock & { time: (at: number) => string }) | undefined {
+  if (!zone || zone === Intl.DateTimeFormat().resolvedOptions().timeZone) return;
   let format = clocks.get(zone);
   if (!format) {
     try {
-      format = new Intl.DateTimeFormat("en-US", { timeZone: zone, hour12: false, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" });
+      format = new Intl.DateTimeFormat("en-US", { timeZone: zone, hour12: false, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" });
     } catch {
-      return now;
+      return;
     }
     clocks.set(zone, format);
   }
-  const part = Object.fromEntries(format.formatToParts(now).map(({ type, value }) => [type, Number(value)]));
-  return new Date(part.year, part.month - 1, part.day, part.hour % 24, part.minute, part.second, now % 1000).getTime();
+  const parts = (at: number) => Object.fromEntries(format.formatToParts(at).map(({ type, value }) => [type, Number(value)]));
+  const offset = (at: number) => {
+    const p = parts(at);
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute) - at;
+  };
+  return {
+    day(at) {
+      const p = parts(at);
+      return new Date(p.year, p.month - 1, p.day, 12);
+    },
+    time(at) {
+      const p = parts(at);
+      return `${two(p.hour % 24)}:${two(p.minute)}`;
+    },
+    at(day, hours, minutes) {
+      const wall = Date.UTC(day.getFullYear(), day.getMonth(), day.getDate(), hours, minutes);
+      const earlier = offset(wall - 86_400_000);
+      const candidate = wall - earlier;
+      const actual = offset(candidate);
+      if (actual === earlier) return candidate;
+      const adjusted = wall - actual;
+      return offset(adjusted) === actual ? adjusted : candidate;
+    },
+  };
 }
 
-/** Where a form's times of day are kept: the computer's time zone, in words, or null when it is not known yet. */
 export const zoneNote = (zone: string | undefined) => (zone ? `Times are in ${zone}, your computer's time zone.` : null);
 
 function customDraft(schedule: CustomSchedule | undefined, today: Date): CustomDraft {
@@ -138,7 +153,7 @@ export function jobDraft(job: Job | null, now = Date.now(), zone?: string): JobD
   const hour = new Date(now);
   hour.setHours(hour.getHours() + 1, 0, 0, 0);
   const schedule = job?.schedule;
-  const custom = customDraft(schedule?.type === "custom" ? schedule : undefined, new Date(computerClock(now, zone)));
+  const custom = customDraft(schedule?.type === "custom" ? schedule : undefined, computerClock(zone)?.day(now) ?? new Date(now));
   const draft: JobDraft = { title: job?.title ?? "", what: job?.what ?? "", kind: job?.schedule.type ?? "daily", time: "09:00", weekdays: WEEK, at: hour.getTime(), minutes: "60", custom, gmailQuery: job?.gmail_query ?? "", enabled: job?.enabled ?? true };
   if (schedule?.type === "daily") return { ...draft, time: schedule.time, weekdays: schedule.weekdays ?? WEEK };
   if (schedule?.type === "once") return { ...draft, at: schedule.at };
@@ -185,7 +200,6 @@ export function jobChanges(draft: JobDraft, job: Job | null): Partial<JobFields>
 }
 
 const PREVIEW_LIMIT = 500;
-const runWhen = (at: Date) => `${WEEKDAYS[at.getDay()]} ${localDate(at)} · ${clock(at)}`;
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
 /**
@@ -194,7 +208,11 @@ const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ?
  * or what is wrong with it. `job` is the job as the form opened on it.
  */
 export function schedulePreview(draft: JobDraft, job: Job | null, zone?: string, now = Date.now()) {
-  now = computerClock(now, zone);
+  const computer = computerClock(zone);
+  const runWhen = (at: number) => {
+    const date = computer?.day(at) ?? new Date(at);
+    return `${WEEKDAYS[date.getDay()]} ${localDate(date)} · ${computer?.time(at) ?? clock(date)}`;
+  };
   const schedule = draftSchedule(draft);
   const changed = scheduleChanged(schedule, job);
   const checks = !!draft.gmailQuery.trim();
@@ -208,12 +226,12 @@ export function schedulePreview(draft: JobDraft, job: Job | null, zone?: string,
   let after = now;
   let left = 0;
   for (; left < limit; left++) {
-    const next = nextRun(schedule, after, runs + left);
+    const next = nextRun(schedule, after, runs + left, computer);
     if (next === null) break;
-    if (dates.length < 3) dates.push(runWhen(new Date(next)));
+    if (dates.length < 3) dates.push(runWhen(next));
     after = next;
   }
-  const last = left && left < limit && !(checks && count) ? `, the last on ${runWhen(new Date(after))}` : "";
+  const last = left && left < limit && !(checks && count) ? `, the last on ${runWhen(after)}` : "";
   let remaining: string | null = null;
   if (count) {
     const restarts = changed && job?.schedule.type === "custom" && !!job.schedule.count && !!job.scheduled_runs;
