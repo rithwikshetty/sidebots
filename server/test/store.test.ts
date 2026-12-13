@@ -707,10 +707,16 @@ test("Today follows changes to the next scheduled job and failures without loadi
     if ("agent" in event && !event.deleted) events.push([event.agent.next_job?.title, event.agent.failed_job?.title]);
   });
   const fields = { title: "Later", what: "Report", enabled: true, schedule: { type: "every" as const, minutes: 3 } };
-  store.addJob(maya.id, fields, 200);
+  const later = store.addJob(maya.id, fields, 200);
   const check = store.addJob(maya.id, { ...fields, title: "Now", gmail_query: "is:unread" }, 100);
   store.skipJob(check.id, 300, "Disconnected");
   store.removeJob(maya.id, check.id);
   assert.deepEqual(events, [["Later", undefined], ["Now", undefined], ["Later", "Now"], ["Later", undefined]]);
+  store.jobStarted(later.id, 200);
+  const summary = store.agentsFor(maya.person_id).find((agent) => agent.id === maya.id)!;
+  assert.equal(summary.next_job, null);
+  assert.equal(summary.running_job?.id, later.id);
+  store.jobEnded(later.id, null, null);
+  assert.equal(store.agentsFor(maya.person_id).find((agent) => agent.id === maya.id)?.running_job, null);
   store.close();
 });

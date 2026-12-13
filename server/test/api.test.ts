@@ -510,6 +510,8 @@ test("the event stream carries the agents the person adds, changes and deletes o
   const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
   const hers = (await call(HER, "POST", "/agents", { name: "Garden", avatarId: "moss" })).json;
   await call(HER, "PATCH", `/agents/${hers.id}`, { muted: true });
+  await call(HER, "PUT", "/shared-memory", { text: "Private" });
+  await call(otherPhone, "PUT", "/shared-memory", { text: "Our notes" });
   const added = (await call(otherPhone, "POST", "/agents", { name: "Theo", avatarId: "mochi" })).json;
   const changed = (await call(otherPhone, "PATCH", `/agents/${added.id}`, { name: "Theodore", muted: true, hidden: true })).json;
   // A change that names nothing to change, or reads a chat, tells nobody.
@@ -526,7 +528,8 @@ test("the event stream carries the agents the person adds, changes and deletes o
     .map((line) => JSON.parse(line.slice(6)));
   assert.deepEqual([changed.name, changed.muted, changed.hidden], ["Theodore", true, true]);
   assert.deepEqual(events, [
-    { message: null, agent: { ...added, attention: null, result: null, next_job: null, failed_job: null, latest: null, working: false, work: [], unread: 0, waiting_on: null } },
+    { shared_memory: "Our notes" },
+    { message: null, agent: { ...added, attention: null, result: null, running_job: null, next_job: null, failed_job: null, latest: null, working: false, work: [], unread: 0, waiting_on: null } },
     { message: null, agent: changed },
     { deleted: added.id },
   ]);
@@ -2650,6 +2653,7 @@ test("an agent hands another its own files with what it asks, and gets back the 
       const [, path] = /in your home folder: (\S+)$/.exec(turn.prompt.text)!;
       assert.equal(readFileSync(join(turn.cwd, path), "utf8"), "fuel,85\n");
       writeFileSync(join(turn.cwd, "total.txt"), "85");
+      assert.match(turn.sendFiles(["../../elsewhere.csv"]), /Nothing was added/);
       turn.sendFiles(["total.txt"]);
       return reply("The total is 85.", "session-cog");
     }

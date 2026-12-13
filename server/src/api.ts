@@ -195,8 +195,8 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
   });
 
   /** Keeps what the person writes for all their agents to know, which each reads from its next turn on. Answers with it as kept. */
-  app.put("/shared-memory", async (c) => {
-    const { text } = (await c.req.json()) as { text?: unknown };
+  app.put("/shared-memory", bodyLimit({ maxSize: 32 * 1024 }), async (c) => {
+    const text = (await c.req.json<{ text?: unknown }>().catch(() => null))?.text;
     if (typeof text !== "string") return c.json({ error: "Say what your agents should know." }, 400);
     const kept = text.replaceAll("\r\n", "\n").trim();
     if (kept.length > SHARED_MEMORY_CHARS) return c.json({ error: `Shared memory holds up to ${SHARED_MEMORY_CHARS} characters.` }, 400);
@@ -462,6 +462,10 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     return streamSSE(c, async (stream) => {
       const send = (name: string, event: StreamEvent) => void stream.writeSSE({ event: name, data: JSON.stringify(event) });
       const stop = store.onChange((change) => {
+        if ("shared_memory" in change) {
+          if (change.person_id === person.id) send("memory", { shared_memory: change.shared_memory });
+          return;
+        }
         if ("job" in change || "removedJob" in change) {
           const { person_id, ...event } = change;
           if (person_id === person.id) send("job", event);

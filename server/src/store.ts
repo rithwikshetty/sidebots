@@ -39,6 +39,7 @@ export type Change =
   | { agent: Agent; deleted: true }
   | { person_id: string; plan: Plan }
   | { person_id: string; connections: true }
+  | { person_id: string; shared_memory: string }
   | { person_id: string; job: Job }
   | { person_id: string; removedJob: string; agentId: string };
 /** How this server is known to the relay: its signing key, and the id, the address phones reach it at and the token its tunnel runs with, which the relay gives it once it has registered. */
@@ -128,6 +129,7 @@ update jobs set next_at = null where last_run_status = 'running' and next_at <= 
   "alter table jobs add column scheduled_runs integer not null default 0",
   REFRESH_CODEX_TOOLS,
   "alter table messages add column request_id text",
+  REFRESH_CODEX_TOOLS,
 ];
 
 const SCHEMA = `
@@ -242,6 +244,7 @@ create index if not exists messages_progress on messages (request_id) where inte
 create index if not exists messages_decision on messages (agent_id) where ask = 'waiting' and interim = 0;
 create index if not exists messages_failure on messages (agent_id, created_at) where sender = 'sidebots' and status = 'failed';
 create index if not exists messages_result on messages (agent_id) where sender = 'agent' and peer_id is null and ask is null and interim = 0 and status = 'done';
+create index if not exists jobs_running on jobs (agent_id) where last_run_status = 'running';
 create index if not exists jobs_next on jobs (agent_id, next_at) where enabled = 1 and next_at is not null;
 create index if not exists jobs_due on jobs (next_at, agent_id) where enabled = 1 and next_at is not null;
 create index if not exists jobs_failed on jobs (agent_id, last_run_at) where enabled = 1 and (last_run_status = 'failed' or gmail_error is not null);
@@ -465,17 +468,20 @@ export function openStore(home: string) {
   const decision = db.prepare(`select ${MESSAGE} from messages where agent_id = ? and ask = 'waiting' and interim = 0 order by rowid limit 1`);
   const failure = db.prepare(`select ${MESSAGE} from messages indexed by messages_failure where agent_id = ? and sender = 'sidebots' and status = 'failed' and created_at > ? order by created_at desc, rowid desc limit 1`);
   const result = db.prepare(`select ${MESSAGE} from messages where agent_id = ? and sender = 'agent' and peer_id is null and ask is null and interim = 0 and status = 'done' order by rowid desc limit 1`);
+  const runningJob = db.prepare("select * from jobs where agent_id = ? and last_run_status = 'running' order by last_run_at desc limit 1");
   const nextJob = db.prepare("select * from jobs where agent_id = ? and enabled = 1 and next_at is not null order by next_at limit 1");
   const failedJob = db.prepare("select * from jobs where agent_id = ? and enabled = 1 and (last_run_status = 'failed' or gmail_error is not null) order by last_run_at desc limit 1");
   const withLatest = (agent: Agent): AgentWithLatest => {
     const attention = decision.get(agent.id) ?? failure.get(agent.id, agent.read_at);
     const reply = result.get(agent.id);
+    const running = runningJob.get(agent.id);
     const next = nextJob.get(agent.id);
     const failed = failedJob.get(agent.id);
     return {
       ...agent,
       attention: attention ? toMessage(attention as Row) : null,
       result: reply ? toMessage(reply as Row) : null,
+      running_job: running ? toJob(running as JobRow) : null,
       next_job: next ? toJob(next as JobRow) : null,
       failed_job: failed ? toJob(failed as JobRow) : null,
       // A suggestion comes under the reply it was offered with, which is what the agent said last.
@@ -719,14 +725,14 @@ export function openStore(home: string) {
     },
 
     /** What the person keeps for all their agents to know, or nothing when they keep none. */
-    sharedMemory(personId: string): string {
-      return (db.prepare("select value from settings where name = ?").get(`shared-memory ${personId}`) as { value: string } | undefined)?.value ?? "";
+    sharedMemory(personId: string): string | undefined {
+      return (db.prepare("select value from settings where name = ?").get(`shared-memory ${personId}`) as { value: string } | undefined)?.value;
     },
 
     /** Keeps what the person wrote for all their agents to know, in place of what they kept before. Nothing written removes it. */
     setSharedMemory(personId: string, text: string): void {
-      if (text) db.prepare("insert or replace into settings (name, value) values (?, ?)").run(`shared-memory ${personId}`, text);
-      else db.prepare("delete from settings where name = ?").run(`shared-memory ${personId}`);
+      db.prepare("insert or replace into settings (name, value) values (?, ?)").run(`shared-memory ${personId}`, text);
+      changed({ person_id: personId, shared_memory: text });
     },
 
     /** The instructions an agent follows, what it remembers and what its person keeps for all their agents, its jobs, and the time zone they run in. */
@@ -739,7 +745,7 @@ export function openStore(home: string) {
       return {
         instructions: read(join(folder, PROVIDERS[agent.provider].instructions)),
         memories: files.sort().map((file) => toMemory(file, read(join(memory, file)))),
-        shared_memory: this.sharedMemory(agent.person_id),
+        shared_memory: this.sharedMemory(agent.person_id) ?? "",
         jobs: jobsFor(agent.id),
         work: many(`select ${MESSAGE} from messages where agent_id = ? and ${SUGGESTION} and ask = 'allowed' order by rowid desc limit ?`, agent.id, WORK_LISTED),
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,

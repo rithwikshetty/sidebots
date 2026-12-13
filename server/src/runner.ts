@@ -727,9 +727,10 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         // What the agent runs by itself is a session of its own, which nothing comes back to. Any other turn carries on the chat's session.
         const sessionId = rest.kind === "job" ? null : agent.session_id;
         const before = sessionId === null ? undefined : store.sessionUsed(agent.id, sessionId);
-        const memory = rest.shares ? store.sharedMemory(person.id) : "";
+        const saved = rest.shares ? store.sharedMemory(person.id) : undefined;
+        const memory = saved ?? "";
         const given = sessionId === null ? undefined : sharedGiven.get(agent.id);
-        const sharing = rest.shares === true && (given?.sessionId === sessionId ? given.memory !== memory : memory !== "");
+        const sharing = saved !== undefined && (given?.sessionId === sessionId ? given.memory !== memory : sessionId !== null || memory !== "");
         let compacted = false;
         const prompt = { id: rest.id ?? randomUUID(), text: sharing ? `${sharedPrompt(person, memory)}${text}` : text };
         const result = await driver.runTurn({
@@ -814,7 +815,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             const added: Upload[] = [];
             let room = MESSAGE_BYTES - files.reduce((total, file) => total + file.bytes.byteLength, 0);
             for (const path of paths) {
-              const file = store.fileToSend(agent.id, path, room);
+              const file = store.fileToSend(agent.id, path, room, !!owed);
               if (!file) return `There is no file at ${path}. Nothing was added, so give the paths again.`;
               if (file === "too big") return "A message carries up to 95 MB of files. Nothing was added, so send fewer or smaller ones.";
               room -= file.bytes.byteLength;

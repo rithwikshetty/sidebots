@@ -1711,6 +1711,31 @@ test("a read receipt that arrives after a new message leaves its unread count in
   store.stopSync();
 });
 
+test("a shared memory edit on another device survives a late agent page and a late save", async (t) => {
+  const { store, answers, streams } = app(t);
+  const events = stream();
+  streams.push(() => events.response);
+  answers["GET /agents"] = () => [agent("mochi")];
+  store.startSync();
+  await settle();
+  const old = Promise.withResolvers<unknown>();
+  const saving = Promise.withResolvers<unknown>();
+  answers["GET /agents/mochi/about"] = () => old.promise;
+  answers["PUT /shared-memory"] = () => saving.promise;
+  const refresh = store.loadAbout("mochi");
+  const save = store.saveSharedMemory("First");
+  events.say({ shared_memory: "Second" });
+  await settle();
+  old.resolve({ instructions: "", memories: [], jobs: [], work: [], shared_memory: "" });
+  saving.resolve({ text: "First" });
+  await Promise.all([refresh, save]);
+  assert.equal(store.useAbout("mochi")?.shared_memory, "Second");
+  events.say({ shared_memory: "" });
+  await settle();
+  assert.equal(store.useAbout("mochi")?.shared_memory, "");
+  store.stopSync();
+});
+
 test("the schedule follows other devices, fast runs and missed changes without polling", async (t) => {
   const { store, answers, heard, streams, tick, asked } = app(t);
   const events = stream();

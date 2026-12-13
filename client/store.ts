@@ -305,6 +305,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
    * over.
    */
   function apply(event: StreamEvent): void {
+    if ("shared_memory" in event) return keepSharedMemory(event.shared_memory);
     if ("job" in event || "removedJob" in event) {
       const agentId = "job" in event ? event.job.agent_id : event.agentId;
       if (!state.about[agentId] && !abouts.has(agentId)) return;
@@ -765,20 +766,27 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     forget(agentId);
   }
 
-  const abouts = new Map<string, ((jobs: Job[]) => Job[])[]>();
+  const abouts = new Map<string, ((about: About) => void)[]>();
 
   /** Fetches what an agent's page shows: its instructions, what it remembers, its jobs and the work the person started. */
   async function loadAbout(agentId: string): Promise<void> {
-    const edits: ((jobs: Job[]) => Job[])[] = [];
+    const edits: ((about: About) => void)[] = [];
     abouts.set(agentId, edits);
     try {
       const about = await request<About>(`/agents/${agentId}/about`);
       if (abouts.get(agentId) !== edits) return;
-      for (const edit of edits) about.jobs = edit(about.jobs);
+      for (const edit of edits) edit(about);
       set({ about: { ...state.about, [agentId]: about } });
     } finally {
       if (abouts.get(agentId) === edits) abouts.delete(agentId);
     }
+  }
+
+  let memoryVersion = 0;
+  function keepSharedMemory(text: string): void {
+    memoryVersion++;
+    for (const edits of abouts.values()) edits.push((page) => { page.shared_memory = text; });
+    set({ about: Object.fromEntries(Object.entries(state.about).map(([id, page]) => [id, { ...page, shared_memory: text }])) });
   }
 
   /**
@@ -787,8 +795,9 @@ export function createStore<Picked>(platform: Platform<Picked>) {
    * reads it from its next turn on.
    */
   async function saveSharedMemory(text: string): Promise<string> {
+    const version = memoryVersion;
     const kept = (await request<{ text: string }>("/shared-memory", { method: "PUT", body: { text } })).text;
-    set({ about: Object.fromEntries(Object.entries(state.about).map(([agentId, about]) => [agentId, { ...about, shared_memory: kept }])) });
+    if (version === memoryVersion) keepSharedMemory(kept);
     return kept;
   }
 
@@ -895,7 +904,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   function changeJobs(agentId: string, change: (jobs: Job[]) => Job[]): void {
     const about = state.about[agentId];
     const fetching = abouts.get(agentId);
-    fetching?.push(change);
+    fetching?.push((page) => { page.jobs = change(page.jobs); });
     if (about) set({ about: { ...state.about, [agentId]: { ...about, jobs: change(about.jobs) } } });
     else if (!fetching) void loadAbout(agentId).catch(() => {});
   }
@@ -1056,6 +1065,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     signingIn?.cancel?.();
     connectionsVersion++;
     abouts.clear();
+    memoryVersion++;
     savedDrafts.clear();
     saveDrafts();
     drafts.clear();
