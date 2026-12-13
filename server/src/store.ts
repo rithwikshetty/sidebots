@@ -238,6 +238,12 @@ create table if not exists settings (
 const INDEXES = `
 -- An agent's own messages in the order they came: the latest, a page of its chat, what was said before a turn.
 create index if not exists messages_agent on messages (agent_id);
+create index if not exists messages_decision on messages (agent_id) where ask = 'waiting' and interim = 0;
+create index if not exists messages_failure on messages (agent_id, created_at) where sender = 'sidebots' and status = 'failed';
+create index if not exists messages_result on messages (agent_id) where sender = 'agent' and peer_id is null and ask is null and interim = 0 and status = 'done';
+create index if not exists jobs_next on jobs (agent_id, next_at) where enabled = 1 and next_at is not null;
+create index if not exists jobs_due on jobs (next_at, agent_id) where enabled = 1 and next_at is not null;
+create index if not exists jobs_failed on jobs (agent_id, last_run_at) where enabled = 1 and (last_run_status = 'failed' or gmail_error is not null);
 create unique index if not exists messages_send on messages (agent_id, send_id) where send_id is not null;
 -- An agent's messages by when they came: the ones since the person last read its chat.
 create index if not exists messages_agent_created on messages (agent_id, created_at);
@@ -448,20 +454,37 @@ export function openStore(home: string) {
   const jobChanged = (row: JobRow | undefined) => {
     if (!row) return;
     const job = toJob(row);
-    changed({ person_id: agentById(job.agent_id)!.person_id, job });
+    const agent = agentWithLatest(job.agent_id)!;
+    changed({ person_id: agent.person_id, job });
+    changed({ agent, deleted: false });
     return job;
   };
   // The suggestions the person started that haven't ended, the one whose run began first, then the ones that wait for it.
   const work = (agentId: string): Message[] => many(`select ${MESSAGE} from messages indexed by messages_unfinished where agent_id = ? and ${SUGGESTION} and ${UNFINISHED} order by status = 'queued', rowid`, agentId);
-  const withLatest = (agent: Agent): AgentWithLatest => ({
-    ...agent,
-    // A suggestion comes under the reply it was offered with, which is what the agent said last.
-    latest: one(`select ${MESSAGE} from messages where agent_id = ? and ${WITH_PERSON} and not ${SUGGESTION} order by rowid desc limit 1`, agent.id) ?? null,
-    working: pendingTurn.get(agent.id) !== undefined,
-    work: work(agent.id),
-    unread: (unread.get(agent.id, agent.read_at) as { unread: number }).unread,
-    waiting_on: asked(agent.id).find((ask) => !ask.job_id)?.peer_id ?? null,
-  });
+  const decision = db.prepare(`select ${MESSAGE} from messages where agent_id = ? and ask = 'waiting' and interim = 0 order by rowid limit 1`);
+  const failure = db.prepare(`select ${MESSAGE} from messages indexed by messages_failure where agent_id = ? and sender = 'sidebots' and status = 'failed' and created_at > ? order by created_at desc, rowid desc limit 1`);
+  const result = db.prepare(`select ${MESSAGE} from messages where agent_id = ? and sender = 'agent' and peer_id is null and ask is null and interim = 0 and status = 'done' order by rowid desc limit 1`);
+  const nextJob = db.prepare("select * from jobs where agent_id = ? and enabled = 1 and next_at is not null order by next_at limit 1");
+  const failedJob = db.prepare("select * from jobs where agent_id = ? and enabled = 1 and (last_run_status = 'failed' or gmail_error is not null) order by last_run_at desc limit 1");
+  const withLatest = (agent: Agent): AgentWithLatest => {
+    const attention = decision.get(agent.id) ?? failure.get(agent.id, agent.read_at);
+    const reply = result.get(agent.id);
+    const next = nextJob.get(agent.id);
+    const failed = failedJob.get(agent.id);
+    return {
+      ...agent,
+      attention: attention ? toMessage(attention as Row) : null,
+      result: reply ? toMessage(reply as Row) : null,
+      next_job: next ? toJob(next as JobRow) : null,
+      failed_job: failed ? toJob(failed as JobRow) : null,
+      // A suggestion comes under the reply it was offered with, which is what the agent said last.
+      latest: one(`select ${MESSAGE} from messages where agent_id = ? and ${WITH_PERSON} and not ${SUGGESTION} order by rowid desc limit 1`, agent.id) ?? null,
+      working: pendingTurn.get(agent.id) !== undefined,
+      work: work(agent.id),
+      unread: (unread.get(agent.id, agent.read_at) as { unread: number }).unread,
+      waiting_on: asked(agent.id).find((ask) => !ask.job_id)?.peer_id ?? null,
+    };
+  };
   const agentWithLatest = (id: string): AgentWithLatest | undefined => {
     const agent = agentById(id);
     return agent && withLatest(agent);
@@ -743,7 +766,9 @@ export function openStore(home: string) {
     /** Removes one of the agent's jobs. False when the agent has no such job. */
     removeJob(agentId: string, jobId: string): boolean {
       if (!db.prepare("delete from jobs where id = ? and agent_id = ?").run(jobId, agentId).changes) return false;
-      changed({ person_id: agentById(agentId)!.person_id, removedJob: jobId, agentId });
+      const agent = agentWithLatest(agentId)!;
+      changed({ person_id: agent.person_id, removedJob: jobId, agentId });
+      changed({ agent, deleted: false });
       return true;
     },
 

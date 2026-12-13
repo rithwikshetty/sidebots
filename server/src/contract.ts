@@ -8,7 +8,7 @@
  * its own. The app sends its own in the same header, and the server refuses
  * to pair an app on another version.
  */
-export const CONTRACT_VERSION = 9;
+export const CONTRACT_VERSION = 10;
 export const CONTRACT_HEADER = "Sidebots-Contract";
 
 export type Sender = "person" | "agent" | "sidebots";
@@ -320,7 +320,17 @@ export function selectionWords(selection: Selection, other?: Selection): string[
  * each other. `waiting_on` is the agent it asked something and hasn't heard
  * back from, when there is one.
  */
-export type AgentWithLatest = Agent & { latest: Message | null; working: boolean; work: Message[]; unread: number; waiting_on: string | null };
+export type AgentWithLatest = Agent & {
+  attention?: Message | null;
+  result?: Message | null;
+  next_job?: Job | null;
+  failed_job?: Job | null;
+  latest: Message | null;
+  working: boolean;
+  work: Message[];
+  unread: number;
+  waiting_on: string | null;
+};
 
 /** Whether a message is a suggestion: work the agent offers to do, which the person starts. */
 export const isSuggestion = (message: Pick<Message, "question">): boolean => message.question?.kind === "work";

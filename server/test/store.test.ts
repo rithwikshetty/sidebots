@@ -57,7 +57,10 @@ test("what runs with every message, and with every look at the chat list or a ch
     assert.ok(sql, asks);
     return plan(sql);
   };
-  assert.match(served("order by rowid desc limit 1"), /INDEX messages_agent \(/);
+  assert.match(served("and not (interim = 1 and ask is not null) order by rowid desc limit 1"), /INDEX messages_agent \(/);
+  assert.match(served("ask = 'waiting' and interim = 0 order by rowid"), /INDEX messages_decision \(/);
+  assert.match(served("status = 'failed' and created_at >"), /INDEX messages_failure \(/);
+  assert.match(served("interim = 0 and status = 'done' order by rowid"), /INDEX messages_result \(/);
   assert.match(served("count(*) as unread"), /INDEX messages_agent_created \(/);
   assert.match(served("select 1 from messages"), /INDEX messages_unfinished \(/);
   assert.match(served("indexed by messages_unfinished"), /INDEX messages_unfinished \(/);
@@ -674,4 +677,40 @@ test("restarting cancels only requests from the interrupted run of a recurring j
   assert.equal(saved.message(maya.id, interrupted.id)?.status, "failed");
   assert.equal(saved.message(maya.id, previous.id)?.status, "queued");
   saved.close();
+});
+
+test("Today keeps decisions until answered, failures until read, and completed results separate from chatter", () => {
+  const { store, maya, theo } = withAgents();
+  const shown = () => store.agentWithLatest(maya.id)!;
+  const result = store.addMessage(maya.id, "agent", "Your itinerary", "done");
+  const failed = store.addMessage(maya.id, "sidebots", "Interrupted", "failed");
+  const ask = store.addMessage(maya.id, "agent", "Allow?", "done", { ask: "waiting" });
+  store.addMessage(maya.id, "agent", "Draft", "done", { interim: true, ask: "waiting" });
+  store.addMessage(maya.id, "agent", "Ask Theo", "done", { peerId: theo.id });
+  store.addMessage(maya.id, "agent", "Working", "done", { interim: true });
+  assert.deepEqual(shown().result, result);
+  assert.deepEqual(shown().attention, ask);
+  store.answerAsk(ask.id, "allowed");
+  assert.deepEqual(shown().attention, failed);
+  store.markRead(maya.id);
+  assert.equal(shown().attention, null);
+  const pending = store.addMessage(maya.id, "agent", "Another", "done", { ask: "waiting" });
+  store.markRead(maya.id);
+  assert.deepEqual(shown().attention, pending);
+  store.close();
+});
+
+test("Today follows changes to the next scheduled job and failures without loading agent pages", () => {
+  const { store, maya } = withAgents();
+  const events: (string | undefined)[][] = [];
+  store.onChange((event) => {
+    if ("agent" in event && !event.deleted) events.push([event.agent.next_job?.title, event.agent.failed_job?.title]);
+  });
+  const fields = { title: "Later", what: "Report", enabled: true, schedule: { type: "every" as const, minutes: 3 } };
+  store.addJob(maya.id, fields, 200);
+  const check = store.addJob(maya.id, { ...fields, title: "Now", gmail_query: "is:unread" }, 100);
+  store.skipJob(check.id, 300, "Disconnected");
+  store.removeJob(maya.id, check.id);
+  assert.deepEqual(events, [["Later", undefined], ["Now", undefined], ["Later", "Now"], ["Later", undefined]]);
+  store.close();
 });
