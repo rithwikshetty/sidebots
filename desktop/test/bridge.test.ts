@@ -43,6 +43,8 @@ const { CHANNELS } = await import("../src/bridge.ts");
 
 const mainFrame = {};
 let userData: string;
+let windowEvents: Map<string, () => void>;
+let told: [string, unknown][];
 
 beforeEach(() => {
   userData = mkdtempSync(join(tmpdir(), "sidebots-bridge-test-"));
@@ -51,7 +53,16 @@ beforeEach(() => {
   electron.shown = [];
   electron.saveTo = undefined;
   electron.offered = [];
-  const window = { isDestroyed: () => false, on: () => undefined, webContents: { mainFrame, on: () => undefined }, isMinimized: () => false, show: () => {}, focus: () => {} };
+  windowEvents = new Map();
+  told = [];
+  const window = {
+    isDestroyed: () => false,
+    on: (event: string, listener: () => void) => void windowEvents.set(event, listener),
+    webContents: { mainFrame, on: () => undefined, send: (channel: string, value: unknown) => void told.push([channel, value]) },
+    isMinimized: () => false,
+    show: () => {},
+    focus: () => {},
+  };
   answerWindow({
     window: window as never,
     host: { port: 4391 } as never,
@@ -153,4 +164,10 @@ test("sign-in opens the provider's own session, accepts only its reply and dismi
   const failed = open();
   reply("");
   await expect(failed).rejects.toThrow(/couldn't open/);
+});
+
+test("closing the window tells the page, which a Mac only hides", () => {
+  expect(told).toEqual([]);
+  windowEvents.get("close")!();
+  expect(told).toEqual([[CHANNELS.closeWindow, undefined]]);
 });

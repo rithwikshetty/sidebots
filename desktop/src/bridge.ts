@@ -54,6 +54,8 @@ export type Desktop = {
   fullScreen(): boolean;
   /** Calls `listener` when the window starts or stops filling the screen. Returns a function that stops it. */
   onFullScreen(listener: (fullScreen: boolean) => void): () => void;
+  /** Calls `listener` when the person closes the window, which on a Mac only hides it. Returns a function that stops it. */
+  onClose(listener: () => void): () => void;
 
   /** Whether the person is at the computer: its screen isn't locked, and they have used it in the last two minutes. */
   present(): boolean;
@@ -107,6 +109,7 @@ export type Desktop = {
 export const CHANNELS = {
   readStartup: "desktop:read-startup",
   changeFullScreen: "desktop:change-full-screen",
+  closeWindow: "desktop:close-window",
   changePresent: "desktop:change-present",
   readConnection: "desktop:read-connection",
   changeConnection: "desktop:change-connection",

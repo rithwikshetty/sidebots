@@ -37,6 +37,7 @@ const desktop: Desktop = {
   welcome: startup.welcome,
   fullScreen: () => fullScreen,
   onFullScreen: (listener) => hear<boolean>(CHANNELS.changeFullScreen, listener),
+  onClose: (listener) => hear<void>(CHANNELS.closeWindow, listener),
   present: () => present,
   onPresent: (listener) => hear<boolean>(CHANNELS.changePresent, listener),
   connection: () => ask<Connection>(CHANNELS.readConnection),

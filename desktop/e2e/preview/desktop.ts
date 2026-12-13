@@ -70,6 +70,7 @@ const desktop: Desktop = {
   welcome: false,
   fullScreen: () => fullScreen,
   onFullScreen: (listener) => listen(listeners.fullScreen, listener),
+  onClose: () => () => undefined,
   present: () => true,
   onPresent: () => () => undefined,
   connection: async () => connection,

@@ -102,6 +102,7 @@ voice.subscribe(() => {
   redialToast = showToast({ title: "Voice call", description: error, problem: true, action: { label: "Call again", onClick: () => void voice.redial() } });
 });
 window.addEventListener("pagehide", () => voice.end());
+window.desktop.onClose(() => voice.end());
 
 export function useVoice(): VoiceSnapshot {
   return useSyncExternalStore(voice.subscribe, voice.getSnapshot);

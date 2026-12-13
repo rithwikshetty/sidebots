@@ -24,7 +24,7 @@ const LOOK_MS = 1_000;
 type Device = { id: string; name: string; kind: "phone" | "desktop"; paired_at: number };
 
 /** Tells the window something on a channel. */
-export function tell(window: BrowserWindow, channel: string, value: boolean | Connection | OpenChat | MenuAction): void {
+export function tell(window: BrowserWindow, channel: string, value?: boolean | Connection | OpenChat | MenuAction): void {
   if (!window.isDestroyed()) window.webContents.send(channel, value);
 }
 
@@ -58,6 +58,7 @@ export function answerWindow({ window, host, watch, key, fetch, userData, welcom
   });
   window.on("enter-full-screen", () => tell(window, CHANNELS.changeFullScreen, true));
   window.on("leave-full-screen", () => tell(window, CHANNELS.changeFullScreen, false));
+  window.on("close", () => tell(window, CHANNELS.closeWindow));
 
   // The person is at the computer while its screen is unlocked and they have used it lately. A chat they left open in front isn't one they are looking at, so the window hears when they leave and when they come back.
   let present = true;
