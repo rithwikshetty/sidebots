@@ -2632,6 +2632,113 @@ test("an agent asks another, which answers in a turn of its own, and the first t
   assert.deepEqual(sent.map((notice) => [notice.title, notice.body]), [["Mochi", "It's sorted: £85."]]);
 });
 
+test("an agent waiting on a nested request keeps each caller's replies and permissions separate", async () => {
+  const quote = Promise.withResolvers<void>();
+  const { queue, call, say, mochi, cog, chat, rows } = await twoAgents(async (turn, cogs) => {
+    const text = turn.prompt.text;
+    if (text === "book my bike in") turn.askAgent("Cog", "Book the repair.");
+    else if (text.endsWith("Book the repair.")) turn.askAgent("Ruby", "Get a quote.");
+    else if (text.endsWith("Get a quote.")) {
+      await quote.promise;
+      return reply("£85.");
+    } else if (text === "plan my trip") turn.askAgent("Cog", "Check the trains.");
+    else if (cogs) {
+      void turn.ask(command(text), turn.stop.signal);
+      if (text === "check my mail") return reply("No mail.");
+      if (text.endsWith("Check the trains.")) return reply("Train at noon.");
+      return reply("Booked for £85.");
+    }
+    return reply("OK.");
+  });
+  const ruby = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json;
+  const pip = (await call(ME, "POST", "/agents", { name: "Pip", avatarId: "cog" })).json;
+  await say(ME, mochi.id, "book my bike in");
+  await queue.kick(cog.id);
+  await say(ME, cog.id, "check my mail");
+  await queue.kick(cog.id);
+  await say(ME, pip.id, "plan my trip");
+  await queue.kick(cog.id);
+  await queue.kick(pip.id);
+  const waiting = await rows();
+  assert.deepEqual([waiting.Mochi.waiting_on, waiting.Cog.waiting_on, waiting.Pip.waiting_on], [cog.id, ruby.id, null]);
+  quote.resolve();
+  await queue.kick(ruby.id);
+  await queue.kick(cog.id);
+  await queue.kick(mochi.id);
+  const messages = await chat(cog.id);
+  assert.deepEqual(messages.filter((message) => message.ask).map((message) => message.peer_id), [null, pip.id, mochi.id]);
+  const replies = messages.filter((message) => message.sender === "agent" && message.agent_id === cog.id && !message.ask && !message.interim);
+  assert.deepEqual(replies.map((message) => [message.body, message.peer_id, message.reply_to]), [
+    ["Get a quote.", ruby.id, null],
+    ["No mail.", null, null],
+    ["Train at noon.", pip.id, messages.find((message) => message.body === "Check the trains.")!.id],
+    ["Booked for £85.", mochi.id, messages[0].id],
+  ]);
+  assert.ok(messages.every((message) => message.status === "done"));
+  assert.equal((await rows()).Mochi.waiting_on, null);
+});
+
+test("a failure reading a nested answer goes back to the original caller and stops the remaining work", async () => {
+  const dates = Promise.withResolvers<void>();
+  const { queue, call, say, mochi, cog, chat, rows } = await twoAgents(async (turn, cogs) => {
+    if (turn.prompt.text === "book my bike in") turn.askAgent("Cog", "Book the repair.");
+    else if (turn.prompt.text.endsWith("Book the repair.")) {
+      turn.askAgent("Ruby", "Get a quote.");
+      turn.askAgent("Pip", "Check dates.");
+    } else if (turn.prompt.text.endsWith("Check dates.")) await dates.promise;
+    else if (cogs) throw new Error("Booking failed.");
+    return reply("OK.");
+  });
+  const ruby = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json;
+  const pip = (await call(ME, "POST", "/agents", { name: "Pip", avatarId: "cog" })).json;
+  await say(ME, mochi.id, "book my bike in");
+  await queue.kick(ruby.id);
+  await queue.kick(cog.id);
+  dates.resolve();
+  await queue.kick(pip.id);
+  await queue.kick(cog.id);
+  await queue.kick(mochi.id);
+  const messages = await chat(cog.id);
+  const failure = messages.at(-1)!;
+  assert.match(failure.body, /^I couldn't finish this\./);
+  assert.deepEqual([failure.peer_id, failure.reply_to, messages[0].status], [mochi.id, messages[0].id, "failed"]);
+  assert.equal(messages.find((message) => message.agent_id === ruby.id)?.status, "failed");
+  assert.equal(messages.find((message) => message.peer_id === pip.id)?.status, "failed");
+  assert.equal(messages.filter((message) => message.peer_id === mochi.id).length, 1);
+  const done = await rows();
+  assert.deepEqual([done.Mochi.waiting_on, done.Cog.waiting_on], [null, null]);
+});
+
+test("an agent answers its caller once after reading all replies to the same request", async () => {
+  const held = Promise.withResolvers<void>();
+  const { queue, call, say, mochi, cog, chat } = await twoAgents(async (turn, cogs) => {
+    const text = turn.prompt.text;
+    if (text === "book my bike in") turn.askAgent("Cog", "Book the repair.");
+    else if (text.endsWith("Book the repair.")) {
+      turn.askAgent("Ruby", "Get a quote.");
+      turn.askAgent("Pip", "Check dates.");
+      await held.promise;
+    } else if (text.endsWith("Get a quote.")) return reply("£85.");
+    else if (text.endsWith("Check dates.")) return reply("Friday.");
+    else if (cogs) return reply(text.endsWith("£85.") ? "I have the price." : "£85 on Friday.");
+    return reply("OK.");
+  });
+  const ruby = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json;
+  const pip = (await call(ME, "POST", "/agents", { name: "Pip", avatarId: "cog" })).json;
+  await say(ME, mochi.id, "book my bike in");
+  await queue.kick(ruby.id);
+  await queue.kick(pip.id);
+  held.resolve();
+  await queue.kick(cog.id);
+  await queue.kick(mochi.id);
+  const messages = await chat(cog.id);
+  assert.deepEqual(messages.filter((message) => message.agent_id === cog.id && (message.peer_id === mochi.id || !message.peer_id)).map((message) => [message.body, message.interim, message.reply_to]), [
+    ["OK.", true, null],
+    ["I have the price.", true, null],
+    ["£85 on Friday.", false, messages[0].id],
+  ]);
+});
+
 test("an ask raised while working for another agent is in that agent's chat too, and stopping the agent that waits stops the work", async () => {
   const prompts: string[] = [];
   const { queue, call, say, mochi, cog, chat, rows } = await twoAgents(async (turn, cogs) => {
