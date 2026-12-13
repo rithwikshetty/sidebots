@@ -11,6 +11,7 @@ import {
   CONNECTIONS,
   CONTRACT_HEADER,
   CONTRACT_VERSION,
+  KEEPALIVE_MS,
   nextRun,
   scheduleProblem,
   type About,
@@ -309,7 +310,12 @@ function events(signal: AbortSignal | undefined): Response {
     wake();
   };
   hearing.add(hear);
+  const ping = setInterval(() => {
+    said.push("event: ping\ndata: \n\n");
+    wake();
+  }, KEEPALIVE_MS);
   signal?.addEventListener("abort", () => {
+    clearInterval(ping);
     hearing.delete(hear);
     wake();
   });

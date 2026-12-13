@@ -1638,3 +1638,63 @@ test("retrying an earlier failed upload uses its own send ID and keeps the new d
   assert.deepEqual([...(calls[0].body as FormData)], [...(calls[1].body as FormData)]);
   assert.equal(store.useDraft("mochi", "text"), "two");
 });
+
+test("a silent connection recovers while the chat stays open", async (t) => {
+  const { store, answers, streams, opened, tick } = app(t);
+  const events = stream();
+  streams.push(() => events.response, () => stream().response);
+  answers["GET /agents"] = () => [agent("mochi")];
+  store.startSync();
+  await settle();
+  tick(KEEPALIVE_MS);
+  events.write("event: ping\ndata: \n\n");
+  await settle();
+  tick(KEEPALIVE_MS);
+  assert.equal(events.closed(), false);
+  tick(10_000);
+  await settle();
+  assert.equal(events.closed(), true);
+  assert.equal(store.useOnline(), false);
+  answers["GET /agents"] = () => [agent("mochi", { unread: 1 })];
+  tick(1000);
+  await settle();
+  assert.equal(opened.length, 2);
+  assert.equal(store.useAgent("mochi")?.unread, 1);
+  assert.equal(store.useOnline(), true);
+  store.stopSync();
+});
+
+test("a late refusal from a replaced connection cannot unpair a reconnected phone", async (t) => {
+  const { store, answers, streams, heard } = app(t);
+  const late = Promise.withResolvers<Response>();
+  const current = stream();
+  streams.push(() => late.promise, () => current.response);
+  answers["GET /agents"] = () => [];
+  store.startSync();
+  heard.front(true);
+  await settle();
+  late.resolve(new Response(null, { status: 401, headers: { [CONTRACT_HEADER]: String(CONTRACT_VERSION) } }));
+  await settle();
+  assert.equal(heard.refused, 0);
+  assert.equal(current.closed(), false);
+  store.stopSync();
+});
+
+test("a read receipt that arrives after a new message leaves its unread count intact", async (t) => {
+  const { store, answers, streams } = app(t);
+  const events = stream();
+  streams.push(() => events.response);
+  answers["GET /agents"] = () => [agent("mochi", { unread: 1 })];
+  const receipt = Promise.withResolvers<AgentWithLatest>();
+  answers["POST /agents/mochi/read"] = () => receipt.promise;
+  store.startSync();
+  await settle();
+  store.markRead("mochi");
+  const next = agent("mochi", { read_at: 5, unread: 1, chat_changes: 1, latest: row("next") });
+  events.say({ agent: next, message: next.latest });
+  await settle();
+  receipt.resolve(agent("mochi", { read_at: 5 }));
+  await settle();
+  assert.deepEqual(store.useAgent("mochi"), next);
+  store.stopSync();
+});

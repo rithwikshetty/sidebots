@@ -875,11 +875,15 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   /** Tells the server the person has read everything in this chat so far. */
   function markRead(agentId: string): void {
-    if (!state.agents.find((agent) => agent.id === agentId)?.unread) return;
+    const agent = state.agents.find((agent) => agent.id === agentId);
+    if (!agent?.unread) return;
     const replace = (read: AgentWithLatest) => set({ agents: state.agents.map((agent) => (agent.id === agentId ? withPending(read) : agent)) });
     // The count clears at once. If the server never hears, the next refresh brings it back.
-    replace({ ...state.agents.find((agent) => agent.id === agentId)!, unread: 0 });
-    request<AgentWithLatest>(`/agents/${agentId}/read`, { method: "POST" }).then(replace, () => undefined);
+    const cleared = { ...agent, unread: 0 };
+    set({ agents: state.agents.map((item) => item === agent ? cleared : item) });
+    request<AgentWithLatest>(`/agents/${agentId}/read`, { method: "POST" }).then((read) => {
+      if (state.agents.includes(cleared)) replace(read);
+    }, () => undefined);
   }
 
   let syncing: (() => void) | null = null;
@@ -927,8 +931,11 @@ export function createStore<Picked>(platform: Platform<Picked>) {
       const stream = new AbortController();
       const stop = () => stream.abort();
       signal.addEventListener("abort", stop);
+      let timeout = setTimeout(stop, QUIET_MS);
       try {
         const response = await platform.events(stream.signal);
+        clearTimeout(timeout);
+        if (stream.signal.aborted) throw new Error("Stream closed");
         // A computer on another version of the contract is asked again until one side is updated.
         const side = behind(response);
         if (side !== state.behind) set({ behind: side });
@@ -941,12 +948,17 @@ export function createStore<Picked>(platform: Platform<Picked>) {
         if (!response.ok || !response.body) throw new Error(`events answered ${response.status}`);
         const opened = (live = { heard: Date.now(), changes: {} });
         await (catchingUp = refresh(opened));
+        if (stream.signal.aborted) throw new Error("Stream closed");
         set({ online: true });
         wait = 1000;
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
-        for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+        for (;;) {
+          timeout = setTimeout(stop, QUIET_MS);
+          const chunk = await reader.read();
+          clearTimeout(timeout);
+          if (chunk.done || stream.signal.aborted) break;
           opened.heard = Date.now();
           buffer += decoder.decode(chunk.value, { stream: true });
           for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
@@ -959,6 +971,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
         // Falls through to the retry below.
       } finally {
         // A stream the app has stopped reading, as one it couldn't catch up from or one on another version, is closed, not left open.
+        clearTimeout(timeout);
         signal.removeEventListener("abort", stop);
         stream.abort();
       }
