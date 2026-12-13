@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AudioLines, ChevronDown, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, Clock3, Pencil, Play, Plus, Repeat2, Trash2 } from "lucide-react";
 import { JOB_RUN, WEEK, WEEKDAYS, plainText, scheduleWords, type Job } from "@server/contract.ts";
-import { DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, ORDINALS, WEEKENDS, agenda, clock, jobChanges, jobDraft, localDate, nextWords, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs.ts";
+import { DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, ORDINALS, WEEKENDS, agenda, clock, jobChanges, jobDraft, localDate, nextWords, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, zoneNote, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs.ts";
 import { confirmDeleteJob, problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
 import { runJob, saveJob } from "../lib/store.ts";
@@ -227,16 +227,19 @@ const localValue = (time: number) => {
 
 /**
  * A job's form: its name, what the agent does on each run, when it runs, and
- * whether it runs. Saving a job sends what changed of it, and a schedule it
- * still had the same is left as it was, so its next run stays.
+ * whether it runs. `job` is the job as the form opened on it, and saving
+ * sends what changed of it, so a change made elsewhere meanwhile stays, and
+ * a schedule it still had the same is left as it was, so its next run stays.
+ * Times of day are the computer's, in `zone`.
  */
-export function JobEditor({ agentId, job, onDone }: { agentId: string; job: Job | null; onDone: () => void }) {
-  const [draft, setDraft] = useState(() => jobDraft(job));
+export function JobEditor({ agentId, job, zone, onDone }: { agentId: string; job: Job | null; zone?: string; onDone: () => void }) {
+  const [draft, setDraft] = useState(() => jobDraft(job, Date.now(), zone));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const change = (patch: Partial<JobDraft>) => setDraft((current) => ({ ...current, ...patch }));
 
-  const preview = draft.kind === "custom" ? schedulePreview(draft, job) : null;
+  const preview = draft.kind === "custom" ? schedulePreview(draft, job, zone) : null;
+  const note = draft.kind === "daily" || draft.kind === "custom" ? zoneNote(zone) : null;
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -319,6 +322,7 @@ export function JobEditor({ agentId, job, onDone }: { agentId: string; job: Job 
             {draft.kind === "daily" ? (
               <Weekdays weekdays={draft.weekdays} onChange={(weekdays) => change({ weekdays })} />
             ) : null}
+            {note ? <p className="text-xs text-pretty text-ink2">{note}</p> : null}
             {preview ? (
               <div aria-live="polite" className="mt-1 text-xs leading-5 text-ink2 tabular-nums">
                 {preview.problem ? <p className="text-danger">{preview.problem}</p> : (

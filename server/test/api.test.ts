@@ -1475,6 +1475,7 @@ test("the first agent briefs at the time the person chose, or has no brief when 
   const early = addFirstAgent(store, store.personByName(ME)!, "07:30", now);
   const about = (await call(ME, "GET", `/agents/${early.id}/about`)).json;
   assert.deepEqual([about.jobs[0].schedule, about.jobs[0].next_at], [{ type: "daily", time: "07:30" }, new Date(2026, 10, 17, 7, 30).getTime()]);
+  assert.equal(about.timezone, Intl.DateTimeFormat().resolvedOptions().timeZone);
   const hello = (await call(ME, "GET", `/agents/${early.id}/messages`)).json[0];
   assert.match(hello.body, /^Hi, I'm Ruby\. Every morning at 7:30 I'll send you a short brief/);
 

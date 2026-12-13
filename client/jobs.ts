@@ -39,6 +39,32 @@ export const clock = (at: Date) => `${two(at.getHours())}:${two(at.getMinutes())
 export const localDate = (at: Date) => `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
 const calendarDay = (date: string) => new Date(`${date}T12:00`);
 
+const clocks = new Map<string, Intl.DateTimeFormat>();
+
+/**
+ * `now` moved so this device's clock reads what the computer's clock reads at
+ * `now` in its time zone, `zone`. `nextRun` then works out times of day and
+ * dates as the computer does, and what it answers reads as the computer's
+ * time. With no zone, or this device's own, `now` stays as it is.
+ */
+export function computerClock(now: number, zone: string | undefined): number {
+  if (!zone || zone === Intl.DateTimeFormat().resolvedOptions().timeZone) return now;
+  let format = clocks.get(zone);
+  if (!format) {
+    try {
+      format = new Intl.DateTimeFormat("en-US", { timeZone: zone, hour12: false, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" });
+    } catch {
+      return now;
+    }
+    clocks.set(zone, format);
+  }
+  const part = Object.fromEntries(format.formatToParts(now).map(({ type, value }) => [type, Number(value)]));
+  return new Date(part.year, part.month - 1, part.day, part.hour % 24, part.minute, part.second, now % 1000).getTime();
+}
+
+/** Where a form's times of day are kept: the computer's time zone, in words, or null when it is not known yet. */
+export const zoneNote = (zone: string | undefined) => (zone ? `Times are in ${zone}, your computer's time zone.` : null);
+
 function customDraft(schedule: CustomSchedule | undefined, today: Date): CustomDraft {
   const start = schedule?.start ?? localDate(today);
   const date = calendarDay(start);
@@ -107,12 +133,12 @@ function customSchedule(custom: CustomDraft): CustomSchedule {
  */
 export type JobDraft = { title: string; what: string; kind: Schedule["type"]; time: string; weekdays: number[]; at: number; minutes: string; custom: CustomDraft; gmailQuery: string; enabled: boolean };
 
-/** A new job's form, or one's as it is now. A new one runs every day at nine, and Once starts on the next hour but one. */
-export function jobDraft(job: Job | null, now = Date.now()): JobDraft {
+/** A new job's form, or one's as it is now. A new one runs every day at nine, Once starts on the next hour but one, and Custom starts on today's date on the computer, in `zone`. */
+export function jobDraft(job: Job | null, now = Date.now(), zone?: string): JobDraft {
   const hour = new Date(now);
   hour.setHours(hour.getHours() + 1, 0, 0, 0);
   const schedule = job?.schedule;
-  const custom = customDraft(schedule?.type === "custom" ? schedule : undefined, new Date(now));
+  const custom = customDraft(schedule?.type === "custom" ? schedule : undefined, new Date(computerClock(now, zone)));
   const draft: JobDraft = { title: job?.title ?? "", what: job?.what ?? "", kind: job?.schedule.type ?? "daily", time: "09:00", weekdays: WEEK, at: hour.getTime(), minutes: "60", custom, gmailQuery: job?.gmail_query ?? "", enabled: job?.enabled ?? true };
   if (schedule?.type === "daily") return { ...draft, time: schedule.time, weekdays: schedule.weekdays ?? WEEK };
   if (schedule?.type === "once") return { ...draft, at: schedule.at };
@@ -139,14 +165,18 @@ function scheduleChanged(schedule: Schedule, job: Job | null) {
 }
 
 /**
- * What to save of a job's form, for a new job or a change to `job`. A
- * schedule the job still has is left out, so its next run stays as it was,
- * however the job's days were set out when it was saved. The computer says
- * what is wrong with what is saved.
+ * What to save of a job's form: all of a new job, or what differs from `job`
+ * as the form opened on it. What is left out stays as the computer has it, a
+ * change made elsewhere meanwhile too. A schedule the job still has is left
+ * out, so its next run stays as it was, however the job's days were set out
+ * when it was saved. The computer says what is wrong with what is saved.
  */
 export function jobChanges(draft: JobDraft, job: Job | null): Partial<JobFields> {
   const { title, what, enabled } = draft;
-  const changes: Partial<JobFields> = { title, what, enabled };
+  const changes: Partial<JobFields> = job ? {} : { title, what, enabled };
+  if (job && title !== job.title) changes.title = title;
+  if (job && what !== job.what) changes.what = what;
+  if (job && enabled !== job.enabled) changes.enabled = enabled;
   const schedule = draftSchedule(draft);
   if (scheduleChanged(schedule, job)) changes.schedule = schedule;
   const query = draft.kind === "once" ? null : draft.gmailQuery.trim() || null;
@@ -158,7 +188,13 @@ const PREVIEW_LIMIT = 500;
 const runWhen = (at: Date) => `${WEEKDAYS[at.getDay()]} ${localDate(at)} · ${clock(at)}`;
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
-export function schedulePreview(draft: JobDraft, job: Job | null, now = Date.now()) {
+/**
+ * The next runs a form's Custom schedule makes, by the computer's clock in
+ * `zone`, as the computer will run them: how many are left, the last of them,
+ * or what is wrong with it. `job` is the job as the form opened on it.
+ */
+export function schedulePreview(draft: JobDraft, job: Job | null, zone?: string, now = Date.now()) {
+  now = computerClock(now, zone);
   const schedule = draftSchedule(draft);
   const changed = scheduleChanged(schedule, job);
   const checks = !!draft.gmailQuery.trim();

@@ -4,7 +4,7 @@ import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
 import { ChevronDown, Clock3, Repeat2 } from "lucide-react-native";
 import { WEEK, WEEKDAYS, type Job } from "@server/contract";
-import { DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, ORDINALS, WEEKENDS, clock, jobChanges, jobDraft, localDate, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs";
+import { DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, ORDINALS, WEEKENDS, clock, jobChanges, jobDraft, localDate, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, zoneNote, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs";
 import { MessageMenuView } from "../../modules/message-menu/src";
 import { Choices } from "@/components/Choices";
 import { FadingText } from "@/components/FadingText";
@@ -26,9 +26,10 @@ const timeValue = (time: string) => {
 /**
  * A job opened from chat or the agent's page, or a new one with no `job`: its
  * name, what the agent does on each run, when it runs and whether it runs.
- * Save keeps it, and leaves a schedule it still has as it was, so its next
- * run stays. A job that is saved can also be run now, beside its schedule,
- * or deleted.
+ * Save sends what changed since the form opened, so a change made elsewhere
+ * meanwhile stays, and leaves a schedule it still has as it was, so its next
+ * run stays. Times of day are the computer's, in its time zone. A job that
+ * is saved can also be run now, beside its schedule, or deleted.
  */
 export default function JobSheet() {
   const { agent, job } = useLocalSearchParams<{ agent: string; job?: string }>();
@@ -61,17 +62,25 @@ function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
   const theme = useTheme();
   const router = useRouter();
   const instructions = useRef<TextInputInstance>(null);
-  const [draft, setDraft] = useState(() => jobDraft(job));
+  const about = useAbout(agentId);
+  const zone = about?.timezone;
+  const [opened] = useState(job);
+  const [draft, setDraft] = useState(() => jobDraft(job, Date.now(), zone));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const change = (patch: Partial<JobDraft>) => setDraft((current) => ({ ...current, ...patch }));
 
-  const preview = draft.kind === "custom" ? schedulePreview(draft, job) : null;
+  useEffect(() => {
+    if (!about) loadAbout(agentId).catch(() => {});
+  }, [about, agentId]);
+
+  const preview = draft.kind === "custom" ? schedulePreview(draft, opened, zone) : null;
+  const note = draft.kind === "daily" || draft.kind === "custom" ? zoneNote(zone) : null;
   const save = async () => {
     Keyboard.dismiss();
     setBusy(true);
     try {
-      await saveJob(agentId, jobChanges(draft, job), job?.id);
+      await saveJob(agentId, jobChanges(draft, opened), job?.id);
       router.back();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Couldn't save it.");
@@ -159,6 +168,7 @@ function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
             <Text style={[styles.unit, { color: theme.ink2 }]}>{draft.minutes === "1" ? "minute" : "minutes"}</Text>
           </View>
         )}
+        {note ? <Text style={[styles.note, { color: theme.ink2 }]}>{note}</Text> : null}
         {preview ? (
           preview.problem ? <Text accessibilityRole="alert" style={[styles.note, { color: theme.danger }]}>{preview.problem}</Text> : (
             <>

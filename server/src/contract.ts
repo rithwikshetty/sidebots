@@ -440,8 +440,13 @@ export type JobFields = Pick<Job, "title" | "what" | "schedule" | "gmail_query" 
 export type Memory = { name: string; description: string; body: string };
 /** How many of the suggestions the person started an agent's page lists. */
 export const WORK_LISTED = 20;
-/** What an agent's page shows about it: the instructions it follows, what it remembers, its jobs, and the latest of the suggestions the person started, newest first. */
-export type About = { instructions: string; memories: Memory[]; jobs: Job[]; work: Message[] };
+/**
+ * What an agent's page shows about it: the instructions it follows, what it
+ * remembers, its jobs, and the latest of the suggestions the person started,
+ * newest first. `timezone` is the computer's time zone, such as
+ * `Asia/Kolkata`, which jobs' times of day and dates follow.
+ */
+export type About = { instructions: string; memories: Memory[]; jobs: Job[]; work: Message[]; timezone?: string };
 
 /** What a turn was for: a reply to the person, a run of one of the agent's jobs or of work the person started, or the memory save before a fresh start. */
 export type TurnKind = "reply" | "job" | "memory";

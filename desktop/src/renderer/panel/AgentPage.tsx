@@ -131,7 +131,7 @@ function AgentAbout({ agent, tab, jobId }: { agent: AgentWithLatest; tab: AgentT
       {editing === "agent" ? (
         <EditAgent agent={agent} change={change} onDone={done} />
       ) : editing && editing !== "opening" ? (
-        <JobEditor agentId={agent.id} job={editing === "new" ? null : editing} onDone={done} />
+        <JobEditor agentId={agent.id} job={editing === "new" ? null : editing} zone={about?.timezone} onDone={done} />
       ) : null}
     </>
   );

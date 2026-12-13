@@ -693,7 +693,7 @@ export function openStore(home: string) {
       for (const { id } of talkedWith) changed({ agent: agentWithLatest(id)!, deleted: false });
     },
 
-    /** The instructions an agent follows, what it remembers and its jobs. */
+    /** The instructions an agent follows, what it remembers, its jobs, and the time zone they run in. */
     about(agent: Agent): About {
       const folder = agentHome(agent.id);
       const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
@@ -705,6 +705,7 @@ export function openStore(home: string) {
         memories: files.sort().map((file) => toMemory(file, read(join(memory, file)))),
         jobs: jobsFor(agent.id),
         work: many(`select ${MESSAGE} from messages where agent_id = ? and ${SUGGESTION} and ask = 'allowed' order by rowid desc limit ?`, agent.id, WORK_LISTED),
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       };
     },
 
