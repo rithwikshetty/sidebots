@@ -38,7 +38,9 @@ export type Change =
   | { agent: AgentWithLatest; deleted: false }
   | { agent: Agent; deleted: true }
   | { person_id: string; plan: Plan }
-  | { person_id: string; connections: true };
+  | { person_id: string; connections: true }
+  | { person_id: string; job: Job }
+  | { person_id: string; removedJob: string; agentId: string };
 /** How this server is known to the relay: its signing key, and the id, the address phones reach it at and the token its tunnel runs with, which the relay gives it once it has registered. */
 export type Machine = { privateKey: string; id?: string; address?: string; tunnelToken?: string };
 /**
@@ -440,6 +442,12 @@ export function openStore(home: string) {
     const row = db.prepare("select * from jobs where id = ? and agent_id = ?").get(jobId, agentId) as JobRow | undefined;
     return row && toJob(row);
   };
+  const jobChanged = (row: JobRow | undefined) => {
+    if (!row) return;
+    const job = toJob(row);
+    changed({ person_id: agentById(job.agent_id)!.person_id, job });
+    return job;
+  };
   // The suggestions the person started that haven't ended, the one whose run began first, then the ones that wait for it.
   const work = (agentId: string): Message[] => many(`select ${MESSAGE} from messages indexed by messages_unfinished where agent_id = ? and ${SUGGESTION} and ${UNFINISHED} order by status = 'queued', rowid`, agentId);
   const withLatest = (agent: Agent): AgentWithLatest => ({
@@ -700,7 +708,7 @@ export function openStore(home: string) {
 
     addJob(agentId: string, fields: JobFields, nextAt: number | null): Job {
       const id = randomUUID().slice(0, 8);
-      db.prepare("insert into jobs (id, agent_id, title, what, schedule, enabled, gmail_query, next_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      const row = db.prepare("insert into jobs (id, agent_id, title, what, schedule, enabled, gmail_query, next_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?) returning *").get(
         id,
         agentId,
         fields.title,
@@ -711,7 +719,7 @@ export function openStore(home: string) {
         nextAt,
         Date.now(),
       );
-      return jobOf(agentId, id)!;
+      return jobChanged(row as JobRow)!;
     },
 
     /** One of the agent's jobs. */
@@ -719,10 +727,10 @@ export function openStore(home: string) {
 
     /** Changes what is set of one of the agent's jobs and when it next runs. Undefined when the agent has no such job. */
     updateJob(agentId: string, jobId: string, fields: JobFields, nextAt: number | null): Job | undefined {
-      const changed = db
-        .prepare("update jobs set title = ?1, what = ?2, scheduled_runs = iif(schedule = ?3, scheduled_runs, 0), schedule = ?3, enabled = ?4, next_at = ?5, gmail_check = iif(gmail_query is ?6, gmail_check, null), gmail_error = iif(gmail_query is ?6, gmail_error, null), gmail_query = ?6 where id = ?7 and agent_id = ?8")
-        .run(fields.title, fields.what, JSON.stringify(fields.schedule), fields.enabled ? 1 : 0, nextAt, fields.gmail_query ?? null, jobId, agentId).changes;
-      return changed ? jobOf(agentId, jobId) : undefined;
+      const row = db
+        .prepare("update jobs set title = ?1, what = ?2, scheduled_runs = iif(schedule = ?3, scheduled_runs, 0), schedule = ?3, enabled = ?4, next_at = ?5, gmail_check = iif(gmail_query is ?6, gmail_check, null), gmail_error = iif(gmail_query is ?6, gmail_error, null), gmail_query = ?6 where id = ?7 and agent_id = ?8 returning *")
+        .get(fields.title, fields.what, JSON.stringify(fields.schedule), fields.enabled ? 1 : 0, nextAt, fields.gmail_query ?? null, jobId, agentId);
+      return jobChanged(row as JobRow | undefined);
     },
 
     /** The agent's jobs, the next to run first. */
@@ -730,7 +738,9 @@ export function openStore(home: string) {
 
     /** Removes one of the agent's jobs. False when the agent has no such job. */
     removeJob(agentId: string, jobId: string): boolean {
-      return db.prepare("delete from jobs where id = ? and agent_id = ?").run(jobId, agentId).changes > 0;
+      if (!db.prepare("delete from jobs where id = ? and agent_id = ?").run(jobId, agentId).changes) return false;
+      changed({ person_id: agentById(agentId)!.person_id, removedJob: jobId, agentId });
+      return true;
     },
 
     mailCheck(jobId: string): MailCheck | undefined {
@@ -739,21 +749,24 @@ export function openStore(home: string) {
     },
 
     skipJob(jobId: string, nextAt: number | null, error: string | null): void {
-      db.prepare("update jobs set next_at = ?, gmail_error = ? where id = ?").run(nextAt, error, jobId);
+      const row = db.prepare("update jobs set next_at = ?, gmail_error = ? where id = ? returning *").get(nextAt, error, jobId);
+      jobChanged(row as JobRow | undefined);
     },
 
     jobStarted(jobId: string, at: number, manual = false, mail?: MailCheck): void {
-      db.prepare("update jobs set last_run_at = ?1, last_run_status = 'running', last_run_error = null, next_at = iif(?2, next_at, null), scheduled_runs = scheduled_runs + iif(?2, 0, 1), gmail_error = null, gmail_check = coalesce(?3, gmail_check) where id = ?4").run(
+      const row = db.prepare("update jobs set last_run_at = ?1, last_run_status = 'running', last_run_error = null, next_at = iif(?2, next_at, null), scheduled_runs = scheduled_runs + iif(?2, 0, 1), gmail_error = null, gmail_check = coalesce(?3, gmail_check) where id = ?4 returning *").get(
         at,
         manual ? 1 : 0,
         mail ? JSON.stringify(mail) : null,
         jobId,
       );
+      jobChanged(row as JobRow | undefined);
     },
 
     /** Marks a job's run as ended, failed with `error` or not, with when the job next runs. */
     jobEnded(jobId: string, error: string | null, nextAt: number | null): void {
-      db.prepare("update jobs set last_run_status = ?, last_run_error = ?, run_count = run_count + 1, next_at = ? where id = ?").run(error === null ? "succeeded" : "failed", error, nextAt, jobId);
+      const row = db.prepare("update jobs set last_run_status = ?, last_run_error = ?, run_count = run_count + 1, next_at = ? where id = ? returning *").get(error === null ? "succeeded" : "failed", error, nextAt, jobId);
+      jobChanged(row as JobRow | undefined);
     },
 
     /** The agent's job that has waited longest past its time, of those that run. */

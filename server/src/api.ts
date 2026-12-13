@@ -434,6 +434,11 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     return streamSSE(c, async (stream) => {
       const send = (name: string, event: StreamEvent) => void stream.writeSSE({ event: name, data: JSON.stringify(event) });
       const stop = store.onChange((change) => {
+        if ("job" in change || "removedJob" in change) {
+          const { person_id, ...event } = change;
+          if (person_id === person.id) send("job", event);
+          return;
+        }
         if ("connections" in change) {
           if (change.person_id === person.id) send("connections", { connections: connections.list(person.id) });
           return;

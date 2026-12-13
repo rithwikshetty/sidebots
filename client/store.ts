@@ -156,27 +156,29 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   }
 
   const watches = new Map<string, typeof subscribe>();
+  const pages = new Map<string, number>();
 
   /**
    * `subscribe` for a part of the app that shows a chat, which is how the
    * store knows the chat is on screen. When the last part showing it leaves,
    * the chat goes back to its newest page.
    */
-  function watch(agentId: string): typeof subscribe {
-    const made = watches.get(agentId);
+  function watch(agentId: string, counts = shown): typeof subscribe {
+    const key = counts === shown ? agentId : `about/${agentId}`;
+    const made = watches.get(key);
     if (made) return made;
     const watching = (listener: () => void) => {
       const stop = subscribe(listener);
-      shown.set(agentId, (shown.get(agentId) ?? 0) + 1);
+      counts.set(agentId, (counts.get(agentId) ?? 0) + 1);
       return () => {
         stop();
-        const left = shown.get(agentId)! - 1;
-        if (left > 0) return void shown.set(agentId, left);
-        shown.delete(agentId);
-        if ((state.messages[agentId]?.length ?? 0) > PAGE) set({ messages: state.messages });
+        const left = counts.get(agentId)! - 1;
+        if (left > 0) return void counts.set(agentId, left);
+        counts.delete(agentId);
+        if (counts === shown && (state.messages[agentId]?.length ?? 0) > PAGE) set({ messages: state.messages });
       };
     };
-    watches.set(agentId, watching);
+    watches.set(key, watching);
     return watching;
   }
 
@@ -201,7 +203,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   }
 
   function useAbout(agentId: string): About | undefined {
-    return useSyncExternalStore(subscribe, () => state.about[agentId]);
+    return useSyncExternalStore(watch(agentId, pages), () => state.about[agentId]);
   }
 
   function useUsage(): Usage | null {
@@ -285,6 +287,13 @@ export function createStore<Picked>(platform: Platform<Picked>) {
    * over.
    */
   function apply(event: StreamEvent): void {
+    if ("job" in event || "removedJob" in event) {
+      const agentId = "job" in event ? event.job.agent_id : event.agentId;
+      if (!state.about[agentId] && !abouts.has(agentId)) return;
+      if ("job" in event) keepJob(event.job);
+      else changeJobs(agentId, (jobs) => jobs.filter((job) => job.id !== event.removedJob));
+      return;
+    }
     if ("connections" in event) {
       connectionsVersion++;
       return set({ connections: event.connections });
@@ -317,6 +326,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   /** Lets go of everything the app kept of an agent that is gone. */
   function forget(agentId: string): void {
+    abouts.delete(agentId);
     drafts.delete(agentId);
     outgoing.delete(agentId);
     const { [agentId]: _messages, ...messages } = state.messages;
@@ -536,6 +546,9 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     set({ agents: agents.map(withPending), avatars });
     // The apps the agents can use come too, for the logo an ask for one wears. A computer that has none leaves the list as it was.
     void loadConnections().catch(() => undefined);
+    for (const id of pages.keys()) {
+      if (kept.has(id) && state.about[id]) void loadAbout(id).catch(() => undefined);
+    }
     told.forEach((listener) => listener(state.agents));
     platform.keepSheets?.(avatars);
     // Changes made while the server was out of reach go now.
@@ -711,15 +724,20 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     forget(agentId);
   }
 
-  // How many times each agent's page has been asked for. A page takes only the answer to what it asked for last, so an older one that comes late is dropped.
-  const abouts = new Map<string, number>();
+  const abouts = new Map<string, ((jobs: Job[]) => Job[])[]>();
 
   /** Fetches what an agent's page shows: its instructions, what it remembers, its jobs and the work the person started. */
   async function loadAbout(agentId: string): Promise<void> {
-    const asked = (abouts.get(agentId) ?? 0) + 1;
-    abouts.set(agentId, asked);
-    const about = await request<About>(`/agents/${agentId}/about`);
-    if (abouts.get(agentId) === asked) set({ about: { ...state.about, [agentId]: about } });
+    const edits: ((jobs: Job[]) => Job[])[] = [];
+    abouts.set(agentId, edits);
+    try {
+      const about = await request<About>(`/agents/${agentId}/about`);
+      if (abouts.get(agentId) !== edits) return;
+      for (const edit of edits) about.jobs = edit(about.jobs);
+      set({ about: { ...state.about, [agentId]: about } });
+    } finally {
+      if (abouts.get(agentId) === edits) abouts.delete(agentId);
+    }
   }
 
   // For each fetch of usage on its way, the plans the stream brought meanwhile, which are newer than what the fetch answers with.
@@ -822,16 +840,12 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     keepConnection({ ...connected, account: null });
   }
 
-  /**
-   * An agent's page with its jobs as `change` makes them. A fetch of the
-   * page already on its way is older than the change, so its answer is
-   * dropped, and a page the app doesn't hold yet is fetched afresh.
-   */
   function changeJobs(agentId: string, change: (jobs: Job[]) => Job[]): void {
     const about = state.about[agentId];
-    if (!about) return void loadAbout(agentId).catch(() => {});
-    abouts.set(agentId, (abouts.get(agentId) ?? 0) + 1);
-    set({ about: { ...state.about, [agentId]: { ...about, jobs: change(about.jobs) } } });
+    const fetching = abouts.get(agentId);
+    fetching?.push(change);
+    if (about) set({ about: { ...state.about, [agentId]: { ...about, jobs: change(about.jobs) } } });
+    else if (!fetching) void loadAbout(agentId).catch(() => {});
   }
 
   /** Keeps a job as the computer now has it, in the place of the copy the agent's page holds, or last among its jobs when it is new. */
@@ -846,21 +860,23 @@ export function createStore<Picked>(platform: Platform<Picked>) {
    */
   async function saveJob(agentId: string, fields: Partial<JobFields>, jobId?: string): Promise<Job> {
     const before = jobId === undefined ? undefined : state.about[agentId]?.jobs.find((job) => job.id === jobId);
-    if (before) keepJob({ ...before, ...fields });
+    const editing = before && { ...before, ...fields };
+    if (editing) keepJob(editing);
+    const current = (id: string) => state.about[agentId]?.jobs.find((job) => job.id === id);
     try {
       const job = await request<Job>(jobId ? `/agents/${agentId}/jobs/${jobId}` : `/agents/${agentId}/jobs`, { method: jobId ? "PATCH" : "POST", body: fields });
-      keepJob(job);
+      if (current(job.id) === editing) keepJob(job);
       return job;
     } catch (failure) {
-      if (before) keepJob(before);
+      if (before && current(before.id) === editing) keepJob(before);
       throw failure;
     }
   }
 
-  /** Runs one of an agent's jobs now, beside its schedule. Its page shows it running until the page is fetched again. */
+  /** Runs one of an agent's jobs now, beside its schedule. */
   async function runJob(agentId: string, jobId: string): Promise<void> {
     await request(`/agents/${agentId}/jobs/${jobId}/run`, { method: "POST" });
-    changeJobs(agentId, (jobs) => jobs.map((job) => (job.id === jobId ? { ...job, last_run_status: "running", last_run_error: null } : job)));
+    if (!live) void loadAbout(agentId).catch(() => {});
   }
 
   async function removeJob(agentId: string, jobId: string): Promise<void> {
@@ -987,6 +1003,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   function clear(): void {
     signingIn?.cancel?.();
     connectionsVersion++;
+    abouts.clear();
     drafts.clear();
     outgoing.clear();
     set({ ...EMPTY, online: true, behind: null });

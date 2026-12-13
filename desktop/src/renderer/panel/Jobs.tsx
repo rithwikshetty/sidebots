@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AudioLines, ChevronDown, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, Clock3, Pencil, Play, Plus, Repeat2, Trash2 } from "lucide-react";
 import { JOB_RUN, WEEK, WEEKDAYS, plainText, scheduleWords, type Job } from "@server/contract.ts";
 import { DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, ORDINALS, WEEKENDS, agenda, clock, jobChanges, jobDraft, localDate, nextWords, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs.ts";
 import { confirmDeleteJob, problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
-import { loadAbout, runJob, saveJob } from "../lib/store.ts";
+import { runJob, saveJob } from "../lib/store.ts";
 import { useToday } from "../lib/window.ts";
 import { Button, IconButton } from "../ui/Button.tsx";
 import { Input } from "../ui/Input.tsx";
@@ -12,20 +12,11 @@ import { Menu } from "../ui/Menu.tsx";
 import { Switch } from "../ui/Switch.tsx";
 import { Choices, EditorBar, Section, SectionTitle } from "./Section.tsx";
 
-// How often an agent's page asks again while one of its jobs runs, so the run's end shows.
-const RUNNING_POLL_MS = 3_000;
+type JobsProps = { jobs: Job[] | undefined; note?: string; children?: ReactNode; onEdit: (job: Job | "new") => void };
 
-type JobsProps = { agentId: string; jobs: Job[] | undefined; note?: string; children?: ReactNode; onEdit: (job: Job | "new") => void };
-
-export function JobsSection({ agentId, jobs, note, children, onEdit }: JobsProps) {
+export function JobsSection({ jobs, note, children, onEdit }: JobsProps) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const today = useToday();
-  const running = jobs?.some((job) => job.last_run_status === "running") ?? false;
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => void loadAbout(agentId).catch(() => {}), RUNNING_POLL_MS);
-    return () => clearInterval(timer);
-  }, [agentId, running]);
   return (
     <Section
       title="Schedule"

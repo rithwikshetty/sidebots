@@ -3194,3 +3194,24 @@ test("only the person's devices see connection changes, without tokens", async (
   await call(ME, "DELETE", "/connections/notion");
   assert.deepEqual(await next(), { connections: (await call(ME, "GET", "/connections")).json });
 });
+
+test("job changes go only to the owner's devices, including silent checks, runs and deletion", async (t) => {
+  const { store, app, phoneOf, call } = setup(async () => reply("ok"));
+  const mine = (await call(ME, "POST", "/agents", { name: "My agent", avatarId: "mochi" })).json;
+  const hers = (await call(HER, "POST", "/agents", { name: "Her agent", avatarId: "moss" })).json;
+  const next = await eventsOn(app, phoneOf(ME), t, "job");
+  const fields = { title: "Invoices", what: "Check invoices", schedule: { type: "daily" as const, time: "09:00" }, enabled: true };
+  store.addJob(hers.id, fields, 1);
+  const job = store.addJob(mine.id, fields, 1);
+  assert.deepEqual(await next(), { job });
+  const updated = store.updateJob(mine.id, job.id, { ...fields, gmail_query: "label:invoices" }, 2);
+  assert.deepEqual(await next(), { job: updated });
+  store.skipJob(job.id, 3, "Offline");
+  assert.deepEqual(await next(), { job: store.job(mine.id, job.id) });
+  store.jobStarted(job.id, 3);
+  assert.deepEqual(await next(), { job: store.job(mine.id, job.id) });
+  store.jobEnded(job.id, null, 4);
+  assert.deepEqual(await next(), { job: store.job(mine.id, job.id) });
+  store.removeJob(mine.id, job.id);
+  assert.deepEqual(await next(), { agentId: mine.id, removedJob: job.id });
+});

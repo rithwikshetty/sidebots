@@ -672,7 +672,7 @@ export function oneLine(message: Pick<Message, "body" | "question">): string {
  * provider says where the plan's limits stand or that the login is an API
  * key.
  */
-export type StreamEvent = { message: Message | null; agent: AgentWithLatest } | { deleted: string } | { plan: Plan } | { connections: Connected[] };
+export type StreamEvent = { message: Message | null; agent: AgentWithLatest } | { deleted: string } | { plan: Plan } | { connections: Connected[] } | { job: Job } | { removedJob: string; agentId: string };
 /** How often the computer pings the event stream, in milliseconds, so a device can tell an open stream from one that dropped without a word. */
 export const KEEPALIVE_MS = 25_000;
 /** How many of a chat's messages the computer answers with at a time, which is as many as a device keeps of a chat that isn't on screen. */

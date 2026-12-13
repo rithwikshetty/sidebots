@@ -407,11 +407,14 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
       if (wrong) return answer({ error: wrong }, 400);
       const saved = before ? { ...before, ...fields, next_at: fields.schedule === before.schedule ? before.next_at : nextRun(fields.schedule, Date.now()) } : job(agent!.id, `job-${++made}`, { ...fields, enabled: fields.enabled ?? true }, Date.now(), Date.now());
       abouts[agent!.id].jobs = before ? jobs.map((each) => (each === before ? saved : each)) : [...jobs, saved];
+      hearing.forEach((hear) => hear({ job: saved }));
       return answer(saved, before ? 200 : 201);
     }
     case "POST /agents/:id/jobs/:job/run": {
       // A job here does no work, so its run is over as it starts.
       abouts[agent!.id].jobs = abouts[agent!.id].jobs.map((each) => (rest === `/jobs/${each.id}/run` ? { ...each, last_run_at: Date.now(), last_run_status: "succeeded", last_run_error: null, run_count: each.run_count + 1 } : each));
+      const ran = abouts[agent!.id].jobs.find((each) => rest === `/jobs/${each.id}/run`);
+      if (ran) hearing.forEach((hear) => hear({ job: ran }));
       return answer({});
     }
     case "DELETE /agents/:id/jobs/:job":

@@ -12,7 +12,6 @@ import { SectionTitle } from "@/components/Section";
 import { SheetEdits, TYPING_SCROLL } from "@/components/SheetBar";
 import { TextButton } from "@/components/TextButton";
 import { confirmDeleteJob, problem } from "@/lib/alerts";
-import { follow } from "@/lib/motion";
 import { loadAbout, runJob, saveJob, useAbout } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
@@ -40,14 +39,10 @@ function ExistingJob({ agentId, jobId }: { agentId: string; jobId?: string }) {
   const theme = useTheme();
   const job = useAbout(agentId)?.jobs.find((each) => each.id === jobId && each.agent_id === agentId);
   const [state, setState] = useState<"loading" | "failed" | "loaded">(agentId && jobId ? "loading" : "loaded");
-  const running = job?.last_run_status === "running";
   useEffect(() => {
     if (state !== "loading") return;
     loadAbout(agentId).then(() => setState("loaded"), () => setState("failed"));
   }, [agentId, state]);
-  useEffect(() => {
-    if (state === "loaded" && running) return follow(3_000, () => void loadAbout(agentId).catch(() => {}));
-  }, [agentId, running, state]);
   if (state === "loaded" && job) return <JobForm agentId={agentId} job={job} />;
   return (
     <>

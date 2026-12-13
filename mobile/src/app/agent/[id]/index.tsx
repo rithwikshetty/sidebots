@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from "react-native";
-import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
 import { AudioLines, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, NotebookText, Pencil, Play, Plus, Square, Trash2 } from "lucide-react-native";
 import { JOB_RUN, USAGE_DAYS, scheduleWords, type About, type AgentWithLatest, type Job, type Message } from "@server/contract";
@@ -20,14 +20,12 @@ import { SheetDone, SheetEdits, TYPING_SCROLL } from "@/components/SheetBar";
 import { TextButton } from "@/components/TextButton";
 import { confirmDelete, confirmDeleteJob, problem } from "@/lib/alerts";
 import { useToday } from "@/lib/layout";
-import { follow, HIDE, MOVE, POP_IN, SHOW } from "@/lib/motion";
+import { HIDE, MOVE, POP_IN, SHOW } from "@/lib/motion";
 import { openChat } from "@/lib/push";
 import { answerAsk, changeAgent, loadAbout, loadUsage, runJob, saveJob, useAbout, useAgent, useChatColor, useUsage, type AgentChanges } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
 const TABS = { jobs: "Jobs", work: "Work", memory: "Memory", settings: "Settings" } as const;
-// How often an agent's page asks again while one of its jobs runs, so the run's end shows.
-const RUNNING_POLL_MS = 3_000;
 type Tab = keyof typeof TABS;
 
 export default function AgentPage() {
@@ -275,11 +273,6 @@ function JobsTab({ agentId, jobs }: { agentId: string; jobs: Job[] }) {
   const today = useToday();
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const running = jobs.some((job) => job.last_run_status === "running");
-  useFocusEffect(useCallback(() => {
-    if (running) return follow(RUNNING_POLL_MS, () => void loadAbout(agentId).catch(() => {}));
-  }, [agentId, running]));
-
   const act = async (job: Job, action: "run" | "toggle") => {
     setBusy(true);
     try {
