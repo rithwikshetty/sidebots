@@ -521,7 +521,7 @@ const laneKey = (lane: Lane, agentId: string) => `${lane} ${agentId}`;
 export function createQueue(store: Store, drivers: Drivers, connections: Connections, now: () => number = Date.now) {
   // The lanes that are running, and what stops the turn each is on, both by `laneKey`.
   const busy = new Map<string, Promise<void>>();
-  const stops = new Map<string, { stop: AbortController; id?: string }>();
+  const stops = new Map<string, { stop: AbortController; id?: string; runId?: string }>();
   // The lanes kicked while they ran, by `laneKey`. Each looks once more as it ends, for what came as its loop was ending.
   const kicked = new Set<string>();
   // The jobs to run now, beside their schedules, by agent, in the order they were asked for.
@@ -594,16 +594,31 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
     for (const ask of [...asks.values()]) if (ask.agentId === agentId && ask.lane === lane) ask.close(words);
   };
 
-  function stopRequests(agentId: string, requestId?: string): void {
-    const requests = requestId ? store.pendingFor(requestId) : store.asked(agentId);
+  function stopRequests(requests: Message[], includeCallers = false): void {
     const pending = new Map(requests.map((asked) => [asked.id, asked]));
     for (const asked of pending.values()) {
+      if (includeCallers) {
+        const parent = store.requestOf(asked.id);
+        const caller = parent && store.message(asked.reply_to ? asked.peer_id! : asked.agent_id, parent);
+        if (caller && caller.peer_id && caller.status === "running") pending.set(caller.id, caller);
+      }
       const peer = asked.peer_id!;
       const current = stops.get(laneKey("chat", peer));
       if (current?.id === asked.id) current.stop.abort([]);
       if (asked.status === "queued" || current?.id !== asked.id) store.setStatus(asked.id, "failed");
       for (const child of store.pendingFor(asked.id)) pending.set(child.id, child);
     }
+  }
+
+  function stopRun(agentId: string, id: string): boolean {
+    const current = stops.get(laneKey("own", agentId));
+    if (current?.id !== id) {
+      stopRequests(store.asked(agentId).filter((asked) => asked.job_id === id));
+      return false;
+    }
+    stopRequests(store.pendingFor(current.runId!));
+    current.stop.abort(new Error("Stopped."));
+    return true;
   }
 
   async function drain(agentId: string, lane: Lane): Promise<void> {
@@ -639,7 +654,8 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       const job = jobNow ?? (lane === "own" && !work ? store.dueJob(agentId, now()) : undefined);
       // What the agent runs by itself, as its messages name it.
       const jobId = (work ?? job)?.id;
-      stops.set(laneKey(lane, agentId), { stop, id: message?.id ?? jobId });
+      const runId = job ? randomUUID() : work?.id;
+      stops.set(laneKey(lane, agentId), { stop, id: message?.id ?? jobId, runId });
       // The files the agent has asked to send, which its next message takes.
       const files: Upload[] = [];
       // What the agent has offered to do, which goes to the person once its reply has, in the place of the suggestions they haven't answered.
@@ -679,7 +695,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         // What the agent runs by itself is a session of its own, which nothing comes back to. Any other turn carries on the chat's session.
         const sessionId = rest.kind === "job" ? null : agent.session_id;
         const before = sessionId === null ? undefined : store.sessionUsed(agent.id, sessionId);
-        const prompt = { id: rest.id ?? randomUUID(), text };
+        const prompt = { id: rest.id ?? runId ?? randomUUID(), text };
         const result = await driver.runTurn({
           prompt,
           followUps: rest.followUps,
@@ -711,7 +727,11 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             const jobs = store.jobs(agent.id).map((each) => `${each.id}, "${each.title}": ${jobWords(each)}. ${each.what}`);
             return `${jobs.join("\n\n") || "You have no jobs."}\n\nIt is now ${clock(now())}.`;
           },
-          cancelJob: (id) => (store.removeJob(agent.id, id) ? "Removed." : "You have no job with that id."),
+          cancelJob: (id) => {
+            if (!store.removeJob(agent.id, id)) return "You have no job with that id.";
+            stopRun(agent.id, id);
+            return "Removed.";
+          },
           runJobNow: (id) => runJobNow(agent.id, id) ?? "It runs now, in a session of its own, and what it replies goes to the person.",
           suggest: ({ title, why, what }) => {
             if (!title.trim() || !what.trim()) return "A suggestion needs a title and what you will do.";
@@ -725,7 +745,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             const other = others().find((each) => each.name.toLowerCase() === name.trim().toLowerCase());
             if (!other) return `${person.name} has no other agent called ${name}. Their other agents: ${others().map((each) => each.name).join(", ") || "none"}.`;
             if (!text.trim()) return "Say what to ask.";
-            store.addMessage(agent.id, "agent", text.trim(), "queued", { peerId: other.id, requestId: parent ?? message?.id ?? prompt.id });
+            store.addMessage(agent.id, "agent", text.trim(), "queued", { peerId: other.id, jobId, requestId: parent ?? message?.id ?? prompt.id });
             void kick(other.id);
             return `Sent to ${other.name}. Its answer will come to you as a message, in a turn of its own. Don't wait for it here: end your reply now, and say in a line that you've asked ${other.name}.`;
           },
@@ -815,6 +835,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         } catch (error) {
           if (removed.has(agentId)) return;
           failed = stop.signal.aborted ? "Stopped." : reason(error);
+          stopRequests(store.pendingFor(runId!));
           // A job that keeps failing says so once, not on every run.
           const latest = store.agentWithLatest(agent.id)?.latest;
           if (!stop.signal.aborted && (work || latest?.sender !== "sidebots" || latest.status !== "failed")) {
@@ -943,7 +964,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         } else {
           if (!owed) store.addMessage(agent.id, "sidebots", `Sidebots couldn't finish this. ${reason(error)}`, "failed");
           for (const id of sent) if (id !== owed?.id && store.message(agent.id, id)?.status !== "done") store.setStatus(id, "failed");
-          stopRequests(agent.id, parent ?? message.id);
+          stopRequests(store.pendingFor(parent ?? message.id));
           if (owed) answerAgent(owed, `I couldn't finish this. ${reason(error)}`, "failed");
         }
       }
@@ -999,11 +1020,16 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
      * stopping it stops that other agent's work for it.
      */
     stop(agentId: string): void {
-      const stop = stops.get(laneKey("chat", agentId))?.stop;
+      const current = stops.get(laneKey("chat", agentId));
+      const stop = current?.stop;
+      const active = current?.id && store.message(agentId, current.id);
       // The stop carries the messages that were unread as it was asked for, so one sent after it gets its turn.
       if (stop && !stop.signal.aborted) stop.abort(store.waitingFromPerson(agentId).map((unread) => unread.id));
       // What the agent asked other agents is called off with it. An agent at work on it is stopped, and one that hasn't read it never does.
-      stopRequests(agentId);
+      const requests = active && (active.status === "queued" || active.status === "running")
+        ? active.peer_id ? [active] : store.pendingFor(active.id)
+        : store.asked(agentId).filter((ask) => !ask.job_id);
+      stopRequests(requests, true);
     },
 
     /**
@@ -1033,17 +1059,11 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       if (allow || suggestion.ask !== "allowed" || (suggestion.status !== "queued" && suggestion.status !== "running")) return false;
       // The work is over from here, whether it waited for its run or its run now ends.
       store.setStatus(messageId, "failed");
-      this.stopRun(agentId, messageId);
+      stopRun(agentId, messageId);
       return true;
     },
 
-    /** Stops what the agent runs by itself, when it is on the job or the work with this id. False when it isn't. */
-    stopRun(agentId: string, id: string): boolean {
-      const current = stops.get(laneKey("own", agentId));
-      if (current?.id !== id) return false;
-      current.stop.abort(new Error("Stopped."));
-      return true;
-    },
+    stopRun,
 
     /** Has the agents that wait for the person to make a connection go on, once they have made it, and starts the suggestions that waited for it. */
     connected(personId: string, connection: Connection): void {
@@ -1059,7 +1079,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       removed.add(agent.id);
       for (const lane of LANES) stops.get(laneKey(lane, agent.id))?.stop.abort();
       await Promise.all(LANES.map((lane) => busy.get(laneKey(lane, agent.id))?.catch(() => undefined)));
-      stopRequests(agent.id);
+      stopRequests(store.asked(agent.id));
       try {
         for (const { provider, config_dir } of store.accounts(agent.person_id)) await drivers[provider].forget(store.agentHome(agent.id), config_dir);
       } finally {

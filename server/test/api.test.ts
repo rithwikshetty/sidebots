@@ -3322,3 +3322,77 @@ test("job changes go only to the owner's devices, including silent checks, runs 
   store.removeJob(mine.id, job.id);
   assert.deepEqual(await next(), { agentId: mine.id, removedJob: job.id });
 });
+
+test("Stop in the receiving chat before a delegated turn reads its request cannot restart it", async () => {
+  let starts = 0;
+  const starting = Promise.withResolvers<void>();
+  const { queue, call, say, mochi, cog, chat, rows } = await twoAgents(async (turn, cogs) => {
+    if (!cogs && turn.prompt.text === "book") turn.askAgent("Cog", "Book it.");
+    return reply("OK");
+  }, async (turn, cogs) => {
+    if (!cogs || ++starts > 1) return;
+    starting.resolve();
+    await untilStopped(turn);
+    throw new Error("Stopped before read");
+  });
+  await say(ME, mochi.id, "book");
+  await starting.promise;
+  await call(ME, "POST", `/agents/${cog.id}/stop`);
+  await queue.kick(cog.id);
+  assert.equal(starts, 1);
+  assert.equal((await chat(cog.id))[0].status, "failed");
+  assert.equal((await rows()).Mochi.waiting_on, null);
+});
+
+test("Stop at the middle of a delegation ends the original request and the nested work", async () => {
+  const { queue, call, say, mochi, cog, rows } = await twoAgents(async (turn, cogs) => {
+    if (turn.prompt.text === "book") turn.askAgent("Cog", "Book it.");
+    else if (cogs) turn.askAgent("Ruby", "Find a shop.");
+    else return untilStopped(turn);
+    return reply("OK");
+  });
+  const ruby = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json;
+  await say(ME, mochi.id, "book");
+  await queue.kick(cog.id);
+  const before = await rows();
+  assert.deepEqual([before.Mochi.waiting_on, before.Cog.waiting_on], [cog.id, ruby.id]);
+  await call(ME, "POST", `/agents/${cog.id}/stop`);
+  await queue.kick(ruby.id);
+  const after = await rows();
+  assert.deepEqual([after.Mochi.waiting_on, after.Cog.working, after.Cog.waiting_on, after.Ruby.working], [null, false, null, false]);
+});
+
+test("only stopping the job or suggestion stops its delegation, independent of chat Stop", async () => {
+  for (const kind of ["job", "suggestion"]) {
+    const child = Promise.withResolvers<Turn>();
+    const { queue, call, say, mochi, cog, chat, rows } = await twoAgents(async (turn, cogs) => {
+      if (cogs) child.resolve(turn);
+      else if (turn.prompt.text === "plan") {
+        turn.suggest({ title: "Brief", why: "", what: "Check." });
+        return reply("OK");
+      } else turn.askAgent("Cog", "Check calendar.");
+      return untilStopped(turn);
+    });
+    let cancel: () => void;
+    if (kind === "job") {
+      const job = (await call(ME, "POST", `/agents/${mochi.id}/jobs`, { title: "Brief", what: "Check.", schedule: { type: "every", minutes: 60 } })).json;
+      queue.runJobNow(mochi.id, job.id);
+      cancel = () => call(ME, "DELETE", `/agents/${mochi.id}/jobs/${job.id}`);
+    } else {
+      await say(ME, mochi.id, "plan");
+      await queue.kick(mochi.id);
+      const card = (await chat(mochi.id))[2];
+      queue.answer(mochi.id, card.id, true);
+      cancel = () => queue.answer(mochi.id, card.id, false);
+    }
+    const turn = await child.promise;
+    queue.stop(mochi.id);
+    assert.equal(turn.stop.signal.aborted, false);
+    assert.equal((await rows()).Mochi.waiting_on, null);
+    await cancel();
+    assert.equal(turn.stop.signal.aborted, true);
+    await queue.kick(cog.id);
+    await queue.kick(mochi.id);
+    assert.equal((await chat(cog.id))[0].status, "failed");
+  }
+});

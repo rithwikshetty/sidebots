@@ -1782,3 +1782,31 @@ test("an old receipt leaves newer writing on disk and unpairing clears it immedi
   reopened.clear();
   assert.equal(restart().store.useDraft("mochi", "text"), "");
 });
+
+test("two failed sends each get a retry decision without replacing the next draft", async (t) => {
+  const { store, answers, calls } = app(t);
+  const failures = [Promise.withResolvers<Message>(), Promise.withResolvers<Message>()];
+  const prompts: string[] = [];
+  const first = Promise.withResolvers<boolean>();
+  const retry = (detail: string) => {
+    prompts.push(detail);
+    return prompts.length === 1 ? first.promise : Promise.resolve(true);
+  };
+  const send = (index: number) => {
+    answers["POST /agents/mochi/messages"] = () => failures[index].promise;
+    store.updateDraft("mochi", { text: `note ${index}`, files: [`file${index}`] });
+    return store.send("mochi", retry);
+  };
+  const a = send(0);
+  const b = send(1);
+  store.updateDraft("mochi", { text: "next" });
+  answers["POST /agents/mochi/messages"] = () => row("received");
+  for (const send of failures) send.reject(new ApiError("Offline", 0));
+  await settle();
+  assert.equal(prompts.length, 1);
+  first.resolve(true);
+  assert.deepEqual(await Promise.all([a, b]), [true, true]);
+  assert.match(prompts[1], /note 1/);
+  for (const i of [0, 1]) assert.deepEqual([...(calls[i].body as FormData)], [...(calls[i + 2].body as FormData)]);
+  assert.equal(store.useDraft("mochi", "text"), "next");
+});

@@ -459,7 +459,7 @@ export function openStore(home: string) {
     working: pendingTurn.get(agent.id) !== undefined,
     work: work(agent.id),
     unread: (unread.get(agent.id, agent.read_at) as { unread: number }).unread,
-    waiting_on: asked(agent.id)[0]?.peer_id ?? null,
+    waiting_on: asked(agent.id).find((ask) => !ask.job_id)?.peer_id ?? null,
   });
   const agentWithLatest = (id: string): AgentWithLatest | undefined => {
     const agent = agentById(id);

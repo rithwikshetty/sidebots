@@ -612,6 +612,8 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     return useSyncExternalStore(subscribe, () => outgoing.get(agentId) ?? null);
   }
 
+  let retryPrompt = Promise.resolve();
+
   /** Sends a message, with any files, and the id of the message it answers when it is a reply. */
   async function send(agentId: string, retry?: (detail: string) => Promise<boolean>): Promise<boolean> {
     const draft = drafts.get(agentId);
@@ -653,7 +655,9 @@ export function createStore<Picked>(platform: Platform<Picked>) {
           if (!retry) throw failure;
           const words = body || (files.length === 1 ? "Attachment" : `${files.length} attachments`);
           const detail = `${failure instanceof Error ? failure.message : "Couldn't confirm delivery."}\n\n${words.length > 150 ? words.slice(0, 150) + "…" : words}`;
-          if (!(await retry(detail)) || !drafts.has(agentId)) return false;
+          const decision = retryPrompt.then(() => drafts.has(agentId) && retry(detail));
+          retryPrompt = decision.then(() => undefined, () => undefined);
+          if (!(await decision) || !drafts.has(agentId)) return false;
         }
       }
     } finally {
