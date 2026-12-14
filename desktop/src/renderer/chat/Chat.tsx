@@ -29,7 +29,6 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
   const files = useDraft(agent.id, "files");
   const replyTo = useDraft(agent.id, "replyTo");
   const outgoing = useOutgoing(agent.id);
-  const [scrolled, setScrolled] = useState(false);
   const [dragging, setDragging] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const timeline = useRef<TimelineHandle>(null);
@@ -115,8 +114,8 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
 
   return (
     <section aria-label={agent.name} data-testid="chat" className="relative flex h-full flex-col" onKeyDown={cancelReply} {...drag}>
-      <ChatBar agent={agent} scrolled={scrolled} />
-      <Timeline agent={agent} outgoing={outgoing} onReply={reply} handle={timeline} onScrolled={setScrolled} />
+      <ChatBar agent={agent} />
+      <Timeline agent={agent} outgoing={outgoing} onReply={reply} handle={timeline} />
       <div className="mx-auto w-full max-w-chat shrink-0">
         <Composer
           field={field}

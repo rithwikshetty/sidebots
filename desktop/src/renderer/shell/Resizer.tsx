@@ -88,11 +88,11 @@ export function Resizer({
       onKeyDown={key}
       className={cn(
         "group absolute inset-y-0 z-20 w-2 cursor-col-resize outline-none",
-        side === "right" ? "-right-1" : "-left-1",
+        side === "right" ? "left-full" : "left-0",
         className,
       )}
     >
-      <span className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-transparent transition-colors duration-150 group-hover:bg-line-strong group-focus-visible:bg-tint-ink group-active:bg-tint-ink" />
+      <span className="absolute inset-y-0 left-0 w-px bg-transparent transition-colors duration-150 group-hover:bg-line-strong group-focus-visible:bg-tint-ink group-active:bg-tint-ink" />
     </div>
   );
 }

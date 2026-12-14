@@ -165,8 +165,6 @@ async function landAtEnd(list: LegendListRef, glide: Promise<void>, over: () => 
 // The list cuts each row off at its own edge, with `contain: paint` in the style of the element that holds it, which would take the bottom of a message's focus ring and the start of its rise into place. Those elements, under the scroller, its content and its rows' box, keep their layout to themselves and draw past their edge.
 const ROWS_DRAW_PAST_THEIR_EDGE = "[&>div>div>div[style*='contain']]:[contain:layout_style]!";
 const COLUMN = { display: "flex", flexDirection: "column" } as const;
-// The room the chat's top bar covers.
-const UNDER_BAR = <div className="h-15" />;
 
 /**
  * An agent's messages in a column down the middle of the chat, oldest at the
@@ -192,14 +190,11 @@ export const Timeline = memo(function Timeline({
   outgoing,
   onReply,
   handle,
-  onScrolled,
 }: {
   agent: AgentWithLatest;
   outgoing: Outgoing | null;
   onReply: (message: Message) => void;
   handle: RefObject<TimelineHandle | null>;
-  /** Hears whether the messages have scrolled under the top bar. */
-  onScrolled: (scrolled: boolean) => void;
 }) {
   const online = useOnline();
   const chat = useMessages(agent.id);
@@ -422,18 +417,17 @@ export const Timeline = memo(function Timeline({
         alwaysRender={pinned}
         onStartReached={fetchOlder}
         onStartReachedThreshold={NEAR_TOP}
-        onScroll={(event) => onScrolled(event.nativeEvent.contentOffset.y > 0)}
         onUserScroll={() => void scrolls.current++}
         onKeyDown={stepFocus}
         tabIndex={0}
         showsHorizontalScrollIndicator={false}
-        className={cn("h-full focus-visible:-outline-offset-2", ROWS_DRAW_PAST_THEIR_EDGE)}
+        className={cn("h-full scrollbar-gutter-both focus-visible:-outline-offset-2", ROWS_DRAW_PAST_THEIR_EDGE)}
         contentContainerClassName="mx-auto max-w-chat"
         contentContainerStyle={COLUMN}
         data-testid="timeline"
         aria-label="Messages"
         role="log"
-        ListHeaderComponent={UNDER_BAR}
+        ListHeaderComponent={<div className="h-2" />}
         ListEmptyComponent={<div className="grid flex-1 place-items-center text-ink3">{loading ? <Spinner label="Loading messages" /> : null}</div>}
         ListFooterComponent={
           <div className="px-7 pb-3">

@@ -207,6 +207,14 @@ test.describe("an agent's markdown", () => {
 });
 
 test.describe("scrolling", () => {
+  test("the chat scrolls between the header and the composer", async ({ page, server }) => {
+    await openChat(page, server, "Atlas");
+    await expectAtEnd(page);
+    const messages = await box(timeline(page));
+    expect(messages.top).toBe((await box(page.getByTestId("chat").locator("header"))).bottom);
+    expect(messages.bottom).toBe((await box(page.getByTestId("composer"))).top);
+  });
+
   test("the chat opens at its newest message", async ({ page, server }) => {
     await openChat(page, server, "Atlas");
     await expect(theirs(page).last()).toBeVisible();
