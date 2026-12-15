@@ -27,6 +27,7 @@ function setup(answer: (request: string) => unknown = () => ({}), allows = EVERY
   });
   return {
     sent,
+    calendarQuestion: (tool: string, input: object) => connections.calendarQuestion(person.id, tool, input, new AbortController().signal),
     use: (tool: string, input: unknown) => connections.use(person.id, tool, input),
     account: () => connections.account(person.id, "calendar"),
     meetings: (minutes: number, last?: ConditionCheck) => connections.approachingMeetings(person.id, minutes, last, new AbortController().signal),
@@ -215,6 +216,23 @@ test("the events of every calendar the person has ticked are looked at as one, a
   sent.length = 0;
   assert.equal(await use("calendar_remove_event", { id: "e1", calendar: "primary" }), "Removed.");
   assert.deepEqual(sent.map(([request]) => request), ["DELETE https://www.googleapis.com/calendar/v3/calendars/primary/events/e1?sendUpdates=all"]);
+});
+
+test("calendar approvals show the actual days off and name the event being changed or removed", async () => {
+  const { calendarQuestion } = setup(() => ({ id: "e1", summary: "Day off", start: { date: "2026-12-15" }, end: { date: "2026-12-16" } }));
+  const add = await calendarQuestion("calendar_add_event", { title: "Day off", start: "2026-12-15", end: "2026-12-16" });
+  const remove = await calendarQuestion("calendar_remove_event", { id: "e1" });
+  assert.deepEqual([add.what, remove.what], ["Add “Day off”?", "Remove “Day off”?"]);
+  assert.deepEqual(add.facts, [["Calendar", "Primary"], ["When", "Tue, 15 Dec 2026, all day"]]);
+  assert.deepEqual(remove.facts, add.facts);
+
+  const rename = await calendarQuestion("calendar_change_event", { id: "e1", title: "Holiday" });
+  assert.equal(rename.what, "Update “Day off”?");
+  assert.deepEqual(rename.facts, [...add.facts, ["New title", "Holiday"]]);
+  const guests = Array.from({ length: 10 }, (_, i) => `guest${i}@example.com`);
+  const invite = await calendarQuestion("calendar_change_event", { id: "e1", guests });
+  assert.deepEqual(invite.facts.at(-1), ["Guests", "10 invited · See details"]);
+  assert.deepEqual(JSON.parse(invite.detail).guests, guests);
 });
 
 test("a look that finds nothing names the calendars the person has unticked, which it didn't look at", async () => {

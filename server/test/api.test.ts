@@ -2000,6 +2000,40 @@ test("an agent asks before it does what its provider won't decide, waits for the
   assert.deepEqual(sent.map((notice) => notice.body.slice(0, 60)), ["Run a command: Clear the old folder", "Deleted.", "Run a command: Clear the old folder", "Left it."]);
 });
 
+test("a calendar move asks with the event and both local times, and withdrawing it leaves the event alone", async () => {
+  const input = { id: "e1", calendar: "work@group.calendar.google.com", start: "2026-12-23T10:00", end: "2026-12-23T10:15" };
+  const withdrawn = new AbortController();
+  const { store, queue, say, call, web } = setup(async (turn) => {
+    const answer = await turn.askTool("calendar_change_event", input, withdrawn.signal);
+    return reply(answer.allowed ? await turn.useConnection("calendar_change_event", input) : "Left it.");
+  });
+  const person = store.personByName(ME)!;
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  store.setConnection(person.id, "calendar", { account: "alex@example.com", token: "refresh" });
+  const requests: string[] = [];
+  web.request = async (url, init) => {
+    if (url.endsWith("/token")) return Response.json({ access_token: "access", expires_in: 3600, scope: "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly" });
+    requests.push(`${init?.method} ${new URL(url).pathname}`);
+    if (url.includes("/calendarList")) return Response.json({ items: [{ id: input.calendar, summary: "Work" }] });
+    return Response.json({ id: "e1", summary: "Call Alex", start: { dateTime: new Date("2026-12-15T10:00").toISOString() }, end: { dateTime: new Date("2026-12-15T10:15").toISOString() } });
+  };
+  await say(ME, agent.id, "move the call");
+  await pushed();
+  const message = ((await call(ME, "GET", `/agents/${agent.id}/messages`)).json as Message[]).at(-1)!;
+  withdrawn.abort();
+  await queue.kick(agent.id);
+  assert.equal(message.ask, "waiting");
+  const question = message.question!;
+  assert.deepEqual([question.title, question.what, JSON.parse(question.detail)], ["Google Calendar", "Move “Call Alex”?", input]);
+  assert.deepEqual(question.facts.map(([label, value]) => [label, value.replace(/\s+/g, " ")]), [
+    ["Calendar", "Work"],
+    ["From", "Tue, 15 Dec 2026, 10:00 – 10:15 am"],
+    ["To", "Wed, 23 Dec 2026, 10:00 – 10:15 am"],
+  ]);
+  assert.equal(store.message(agent.id, message.id)?.ask, "unanswered");
+  assert.deepEqual(requests, ["GET /calendar/v3/users/me/calendarList", "GET /calendar/v3/calendars/work%40group.calendar.google.com/events/e1"]);
+});
+
 test("an ask closes unanswered when the person sends a message instead, takes too long, or the turn ends, and a restart closes the ones it left", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const answers: string[] = [];

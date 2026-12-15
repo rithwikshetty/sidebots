@@ -7,7 +7,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
-import { CONNECTIONS, SIGN_IN, SIGN_IN_MS, signInReply, type Connected, type Connection, type SignIn } from "./contract.ts";
+import { CONNECTIONS, SIGN_IN, SIGN_IN_MS, signInReply, type Connected, type Connection, type Question, type SignIn } from "./contract.ts";
 import type { Store, ConditionCheck, Device } from "./store.ts";
 
 /** What a maker's token address answers when it grants: a token that works for `expires_in` seconds, the one that outlasts it, what they let their holder do, and who signed in: to Google, in `id_token`, and to Notion, the workspace they chose. */
@@ -184,7 +184,7 @@ async function calendarNamed(call: Call, named?: string): Promise<Calendar> {
 const eventsOf = (calendar: Calendar) => `${CALENDAR}/calendars/${encodeURIComponent(calendar.id)}/events`;
 /** The zone of this machine's clock, which Google is asked to answer an event's times in. */
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
-type Moment = { date?: string; dateTime?: string };
+type Moment = { date?: string | null; dateTime?: string | null };
 type Event = {
   id: string;
   // The same for every calendar's copy of an event, and for every time of one that repeats.
@@ -210,8 +210,9 @@ function instant(time: string, name: string): string {
 }
 /** When an event starts or ends, as Google takes it: a day alone for an event that takes whole days, and otherwise an instant. Naming the other as null changes an event from one to the other. */
 const moment = (time: string, name: string) => (DAY.test(time) ? { date: time, dateTime: null } : { date: null, dateTime: instant(time, name) });
+type EventChanges = { title?: string; start?: string; end?: string; place?: string; notes?: string; guests?: string[] };
 /** An event as Google takes one, from the parts of it an agent gave. */
-const eventOf = ({ title, start, end, place, notes, guests }: { title?: string; start?: string; end?: string; place?: string; notes?: string; guests?: string[] }) => ({
+const eventOf = ({ title, start, end, place, notes, guests }: EventChanges) => ({
   ...(title !== undefined && { summary: title }),
   ...(start !== undefined && { start: moment(start, "start") }),
   ...(end !== undefined && { end: moment(end, "end") }),
@@ -219,6 +220,20 @@ const eventOf = ({ title, start, end, place, notes, guests }: { title?: string; 
   ...(notes !== undefined && { description: notes }),
   ...(guests !== undefined && { attendees: guests.map((email) => ({ email })) }),
 });
+const eventOn = (call: Call, on: Calendar, id: string) => call<Event>(`${eventsOf(on)}/${encodeURIComponent(id)}?${new URLSearchParams({ timeZone: zone() })}`);
+
+function eventTime(start?: Moment, end?: Moment) {
+  if (!start || !end) return "Time unavailable";
+  const from = new Date(start.dateTime ?? `${start.date}T00:00`);
+  const to = new Date(end.dateTime ?? `${end.date}T00:00`);
+  const date = { weekday: "short", day: "numeric", month: "short", year: "numeric" } as const;
+  if (start.date && end.date) {
+    to.setDate(to.getDate() - 1);
+    return `${new Intl.DateTimeFormat("en-GB", date).formatRange(from, to)}, all day`;
+  }
+  return new Intl.DateTimeFormat("en-GB", { ...date, hour: "numeric", minute: "2-digit", hour12: true }).formatRange(from, to);
+}
+
 /** When an event starts, as a number to sort by. One that takes whole days starts with its first day, by this machine's clock. */
 const starts = (event: Event) => Date.parse(event.start?.dateTime ?? `${event.start?.date}T00:00`);
 /** An event as an agent reads it, on the calendar it is on, with its notes cut to `notes` characters. One on a calendar that isn't the person's own names the calendar. Google marks as `self` the guest whose calendar an event is on, who is the person only on their own. */
@@ -397,7 +412,7 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
         input: { id: z.string().describe("The event's id, as calendar_events gives it"), ...ON },
         run: async ({ id, calendar }, call) => {
           const on = await calendarNamed(call, calendar);
-          return eventLines(await call<Event>(`${eventsOf(on)}/${encodeURIComponent(id)}?${new URLSearchParams({ timeZone: zone() })}`), on, Infinity);
+          return eventLines(await eventOn(call, on, id), on, Infinity);
         },
       }),
       define({
@@ -738,6 +753,30 @@ export function createConnections(store: Store, clients: Partial<Record<Maker | 
       const seen = new Set(before?.ids);
       const kept = more || failed.length ? [...new Set([...ids, ...Array.from(seen).filter((id) => Number(id.slice(id.lastIndexOf(" ") + 1)) > at)])] : ids;
       return { check: { account, at, ids: kept }, fresh: meetings.flatMap(({ event, on }, index) => (seen.has(ids[index]) ? [] : [`id ${event.id} on calendar ${on.id}`])) };
+    },
+
+    async calendarQuestion(personId: string, tool: string, input: EventChanges & { id?: string; calendar?: string }, signal: AbortSignal): Promise<Question> {
+      const call = await callFor(personId, "calendar", signal);
+      const on = await calendarNamed(call, input.calendar);
+      const current = input.id !== undefined ? await eventOn(call, on, input.id) : undefined;
+      const changingTime = input.start !== undefined || input.end !== undefined;
+      const action = tool === "calendar_add_event" ? "Add" : tool === "calendar_remove_event" ? "Remove" : changingTime ? "Move" : "Update";
+      const title = current ? current.summary : input.title;
+      const facts: Question["facts"] = [["Calendar", on.primary ? "Primary" : nameOf(on)]];
+      if (current) facts.push([changingTime ? "From" : "When", eventTime(current.start, current.end)]);
+      if (changingTime) {
+        const start = input.start === undefined ? current?.start : moment(input.start, "start");
+        const end = input.end === undefined ? current?.end : moment(input.end, "end");
+        facts.push([current ? "To" : "When", eventTime(start, end)]);
+      }
+      if (current && input.title !== undefined) facts.push(["New title", input.title || "(No title)"]);
+      if (input.place !== undefined) facts.push(["Place", input.place || "Remove location"]);
+      if (input.guests) {
+        const guests = input.guests.join(", ");
+        facts.push(["Guests", guests.length > 80 ? `${input.guests.length} invited · See details` : guests || "Remove all guests"]);
+      }
+      if (input.notes !== undefined) facts.push(["Notes", input.notes ? "See details" : "Remove notes"]);
+      return { kind: "tool", title: CONNECTIONS.calendar.name, what: `${action} “${title || "(No title)"}”?`, facts, detail: JSON.stringify(input, null, 2) };
     },
 
     /** Uses a tool of one of the person's connections as them. Answers in words the agent reads, also when the connection isn't made or its app refuses. */

@@ -82,6 +82,7 @@ export type Turn = {
   servers: () => Promise<Servers>;
   /** Asks the person before the agent does something, and waits for their answer. `withdrawn` aborts when the provider no longer wants one. */
   ask: (question: Question, withdrawn: AbortSignal) => Promise<Answer>;
+  askTool: (name: string, input: Record<string, unknown>, withdrawn: AbortSignal, why?: string) => Promise<Answer>;
   /** The provider says where limits of the person's plan stand. */
   limits: (limits: Limit[]) => void;
   /** The provider compacted the session: it put a summary in the place of the oldest of what the session held, to make room. */
@@ -743,6 +744,19 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           replied: rest.replied,
           sendUpdate: rest.sendUpdate,
           ask,
+          askTool: async (name, input, withdrawn, why) => {
+            let question: Question;
+            if (name === "calendar_add_event" || name === "calendar_change_event" || name === "calendar_remove_event") {
+              const signal = AbortSignal.any([stop.signal, withdrawn, AbortSignal.timeout(15_000)]);
+              try {
+                question = await connections.calendarQuestion(person.id, name, input, signal);
+              } catch (error) {
+                return { allowed: false, words: `Couldn't check the calendar event. ${error instanceof Error ? error.message : String(error)}` };
+              }
+              if (signal.aborted) return { allowed: false, words: "The request was cancelled." };
+            } else question = toolQuestion("Sidebots", name, input);
+            return ask(why ? { ...question, why } : question, withdrawn);
+          },
           limits: (limits) => store.setLimits(person.id, on.provider, limits),
           // The chat marks where its own session was compacted, which is why the reply that follows took longer. The summary may have left out the shared memory, so the next turn gives it again.
           compacted: () => {
