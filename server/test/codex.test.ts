@@ -83,6 +83,7 @@ function setup({ signedIn = true, keyLogin = false } = {}) {
   /** A turn on a message, with whatever else the test says of it. */
   const turn = (text: string, rest: Partial<Turn> = {}): Turn => ({
     prompt: { id: "first", text },
+    instructions: "Show what is better seen than read.",
     seen: (ids) => seen.push(...ids),
     replied: (reply, ids) => replies.push([reply, ids]),
     cwd: "/agents/maya",

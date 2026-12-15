@@ -1406,7 +1406,7 @@ test("a job runs when its time comes, in a session of its own, and only a run wi
   time += 60_000;
   await queue.kick(agent.id);
   assert.equal(runs.length, 1);
-  assert.match(runs[0][0], /"Watch" \(Every 5 min\), started by Sidebots' clock[\s\S]*Check the price\. Stay silent unless it dropped\.[\s\S]*reply with only the word SILENT/);
+  assert.match(runs[0][0], /"Watch" \(id [\da-f]+, Every 5 min\), started by Sidebots' clock[\s\S]*Check the price\. Stay silent unless it dropped\.[\s\S]*reply with only the word SILENT/);
   assert.deepEqual(runs[0].slice(1), [null, false]);
   assert.deepEqual(await bodies(), ["watch the price", "Watching."]);
   const [job] = (await call(ME, "GET", `/agents/${agent.id}/about`)).json.jobs;
@@ -1458,7 +1458,7 @@ test("a person starts with an agent that knows it briefs them every morning, has
   assert.equal((await call(ME, "POST", `/agents/${ruby.id}/asks/${offered[0].id}`, { allow: true })).status, 409);
   const about = (await call(ME, "GET", `/agents/${ruby.id}/about`)).json;
   assert.match(about.instructions, /You brief Alex every morning/);
-  assert.doesNotMatch(about.instructions, /You don't know what you're for yet/);
+  assert.doesNotMatch(about.instructions, /You don't have a role yet/);
   assert.deepEqual([about.jobs[0].schedule, about.jobs[0].next_at], [{ type: "daily", time: "08:00" }, new Date(2026, 10, 17, 8, 0).getTime()]);
 
   // Nothing runs that evening. The next morning its brief arrives.
@@ -1466,7 +1466,7 @@ test("a person starts with an agent that knows it briefs them every morning, has
   assert.equal(runs.length, 0);
   time = new Date(2026, 10, 17, 8, 0).getTime();
   await queue.kick(ruby.id);
-  assert.match(runs[0], /"Morning brief" \(Daily at 08:00\)[\s\S]*Brief Alex on their day[\s\S]*offer it with `suggest`/);
+  assert.match(runs[0], new RegExp(`"Morning brief" \\(id ${about.jobs[0].id}, Daily at 08:00\\)[\\s\\S]*It is now 2026-11-17T08:00[\\s\\S]*Brief Alex on their day[\\s\\S]*whichever of those are connected[\\s\\S]*offer it with \`suggest\`[\\s\\S]*don't call \`connect\`[\\s\\S]*\`schedule_job\` or \`cancel_job\``));
   const bodies = (await call(ME, "GET", `/agents/${ruby.id}/messages`)).json.map((m: { body: string }) => m.body);
   assert.equal(bodies.at(-1), "Standup at 10, and Sam wants an answer on the quote.");
   assert.equal(bodies.length, 4);
@@ -1632,7 +1632,7 @@ test("the person makes, changes, pauses and runs a job from the app, and the age
   assert.equal((await call(HER, "POST", `${jobs}/${jobId}/run`)).status, 404);
   assert.equal((await call(ME, "POST", `${jobs}/${jobId}/run`)).status, 200);
   await queue.kick(agent.id);
-  assert.match(runs[0], /"Plants" \(Mon, Wed at 18:00\), started now, beside its schedule/);
+  assert.match(runs[0], /"Plants" \(id [\da-f]+, Mon, Wed at 18:00\), started now, beside its schedule/);
   assert.deepEqual(stands(store.job(agent.id, jobId)!), { title: "Plants", enabled: true, next_at: new Date(2026, 10, 16, 18, 0).getTime(), last_run_status: "succeeded", run_count: 1 });
 
   // Paused, it doesn't run at its time, and turned back on it runs at the next.
@@ -3717,4 +3717,173 @@ test("typed and voice inputs queued together get separate turns and reply owners
   assert.equal(prompts.length, 2);
   const results = store.messages(agent.id).filter((message) => message.sender === "agent");
   assert.deepEqual(results.map((item) => [item.body, store.requestOf(item.id)]), [["Typed result", typed.id], ["Spoken result", spoken.id]]);
+});
+
+test("runtime instructions carry chat style, proactive habits, and live app connections on every turn", async () => {
+  const seen: string[] = [];
+  const { queue, web, call, say } = setup(async (turn) => {
+    seen.push(turn.instructions);
+    return reply("Done.");
+  });
+  google(web, "alex@example.com");
+  const agent = (await call(ME, "POST", "/agents", { name: "Atlas", avatarId: "cog" })).json as { id: string };
+
+  await say(ME, agent.id, "hello");
+  await queue.kick(agent.id);
+  assert.match(seen[0], /You are Atlas, one of Alex's agents in Sidebots/);
+  assert.match(seen[0], /offer it with `suggest`/);
+  assert.match(seen[0], /set up a job with `schedule_job`/);
+  assert.match(seen[0], /Connected apps: none yet\./);
+  assert.match(seen[0], /Not connected yet: .*Gmail.*Google Calendar/);
+
+  const signIn = (await call(ME, "POST", "/connections/gmail/sign-in")).json as { url: string; redirect: string };
+  await call(ME, "PUT", "/connections/gmail", { url: `${signIn.redirect}?state=${new URL(signIn.url).searchParams.get("state")}&code=one-time` });
+  await say(ME, agent.id, "check mail");
+  await queue.kick(agent.id);
+  assert.match(seen[1], /Connected apps: Gmail\./);
+  assert.doesNotMatch(seen[1], /Not connected yet:.*Gmail/);
+});
+
+test("list_agents includes a plain summary of each peer's role when written, and only the name otherwise", async () => {
+  let listed = "";
+  const { store, queue, call, say } = setup(async (turn) => {
+    listed = turn.listAgents();
+    return reply("Checked.");
+  });
+  const main = (await call(ME, "POST", "/agents", { name: "Main", avatarId: "mochi" })).json as { id: string };
+  const budget = (await call(ME, "POST", "/agents", { name: "Ledger", avatarId: "cog" })).json as { id: string };
+  const blank = (await call(ME, "POST", "/agents", { name: "Blank", avatarId: "moss" })).json as { id: string };
+  const legacy = (await call(ME, "POST", "/agents", { name: "Legacy", avatarId: "skye" })).json as { id: string };
+  const inline = (await call(ME, "POST", "/agents", { name: "Planner", avatarId: "ember" })).json as { id: string };
+
+  // Newly created agents get role-focused onboarding without platform boilerplate.
+  const blankFile = readFileSync(join(store.agentHome(blank.id), "CLAUDE.md"), "utf8");
+  assert.match(blankFile, /You don't have a role yet\. If Alex starts with a task, help with it first/);
+  assert.doesNotMatch(blankFile, /only sees your final reply|attachments\//);
+
+  await call(ME, "PUT", `/agents/${budget.id}/instructions`, { text: "# Ledger\n\n## Role\n\nTrack **monthly spending** and flag bills over $200." });
+  writeFileSync(
+    join(store.agentHome(legacy.id), "CLAUDE.md"),
+    "# Legacy\n\nYou are Legacy, one of Alex's agents in Sidebots.\n\nAlex only sees your final reply, as a text message.\n\nYour home folder is where you run.\n\nPlan trips and track flight fares.\n",
+  );
+  await call(ME, "PUT", `/agents/${inline.id}/instructions`, { text: "# Planner\n\nYou are Planner, one of Alex's agents in Sidebots. You look after the week ahead and keep track of deadlines.\n\n## What you do\n\nCheck calendars." });
+
+  await say(ME, main.id, "who else helps?");
+  await queue.kick(main.id);
+  const lines = listed.split("\n").sort();
+  assert.deepEqual(lines, [
+    "Blank",
+    "Ledger: Track monthly spending and flag bills over $200.",
+    "Legacy: Plan trips and track flight fares.",
+    "Planner: You look after the week ahead and keep track of deadlines.",
+  ]);
+});
+
+test("editing an agent's instructions persists to disk, protects against conflicts, streams to devices, and updates active sessions once", async () => {
+  const prompts: string[] = [];
+  const { store, app, queue, call, say, phoneOf } = setup(async (turn) => {
+    prompts.push(turn.prompt.text);
+    return reply("Understood.");
+  });
+  const agent = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json as { id: string };
+  const initial = (await call(ME, "GET", `/agents/${agent.id}/about`)).json.instructions as string;
+
+  assert.equal((await call(ME, "PUT", `/agents/${agent.id}/instructions`, {})).status, 400);
+  assert.equal((await call(ME, "PUT", `/agents/${agent.id}/instructions`, { text: "x".repeat(16_001) })).status, 400);
+  assert.equal((await call(HER, "PUT", `/agents/${agent.id}/instructions`, { text: "Nope" })).status, 404);
+
+  // Start an active session before editing instructions.
+  await say(ME, agent.id, "hi");
+  await queue.kick(agent.id);
+  assert.equal(prompts[0], "hi");
+
+  // Listen for the SSE instructions event.
+  const reader = (await app.request("/events", { headers: phoneOf(ME) })).body!.pipeThrough(new TextDecoderStream()).getReader();
+  assert.match((await reader.read()).value!, /event: ping/);
+
+  const saved = await call(ME, "PUT", `/agents/${agent.id}/instructions`, { text: " # Ruby\r\n\r\nWatch invoices and suggest replies. ", base: initial });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.json, { text: "# Ruby\n\nWatch invoices and suggest replies." });
+  assert.equal(readFileSync(join(store.agentHome(agent.id), "CLAUDE.md"), "utf8"), "# Ruby\n\nWatch invoices and suggest replies.\n");
+  assert.match((await reader.read()).value!, /event: instructions[\s\S]*"instructions":"# Ruby\\n\\nWatch invoices and suggest replies\."/);
+  await reader.cancel();
+
+  // Conflict when base is stale returns 409 with current text.
+  const conflict = await call(ME, "PUT", `/agents/${agent.id}/instructions`, { text: "Other", base: initial });
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(conflict.json, {
+    error: "Instructions changed elsewhere while you were editing. Save again to replace them with yours, or cancel to see the new version.",
+    text: "# Ruby\n\nWatch invoices and suggest replies.",
+  });
+
+  // Next reply in the active session receives the updated instructions once; the turn after does not repeat them.
+  await say(ME, agent.id, "what next?");
+  await queue.kick(agent.id);
+  assert.match(prompts[1], /^Alex updated your instructions in `CLAUDE\.md`\. Follow these from now on:\n\n```\n# Ruby\n\nWatch invoices and suggest replies\.\n```\n\nwhat next\?$/);
+  await say(ME, agent.id, "thanks");
+  await queue.kick(agent.id);
+  assert.equal(prompts[2], "thanks");
+
+  // Clearing instructions also reaches an active session once.
+  assert.deepEqual((await call(ME, "PUT", `/agents/${agent.id}/instructions`, { text: "", base: "# Ruby\n\nWatch invoices and suggest replies." })).json, { text: "" });
+  await say(ME, agent.id, "reset?");
+  await queue.kick(agent.id);
+  assert.equal(prompts[3], "Alex cleared your instructions in `CLAUDE.md`. Leave aside any role written there before.\n\nreset?");
+
+  // Saving unchanged instructions does not send a spurious update prompt.
+  assert.deepEqual((await call(ME, "PUT", `/agents/${agent.id}/instructions`, { text: "", base: "" })).json, { text: "" });
+  await say(ME, agent.id, "still quiet?");
+  await queue.kick(agent.id);
+  assert.equal(prompts[4], "still quiet?");
+});
+
+test("a job that cancels itself finishes cleanly and still delivers its reply and suggestions", async () => {
+  let jobId = "";
+  const { queue, call } = setup(async (turn) => {
+    assert.equal(turn.cancelJob(jobId), "Removed.");
+    assert.equal(turn.stop.signal.aborted, false);
+    assert.match(turn.suggest({ title: "Send thank-you", why: "The package arrived.", what: "Draft a quick thank-you note." }), /^Offered\./);
+    return reply("Your package arrived, so I removed this watch.", "job-self-stop");
+  });
+  const agent = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json as { id: string };
+  const job = (await call(ME, "POST", `/agents/${agent.id}/jobs`, { title: "Package watch", what: "Check tracking and cancel once delivered.", schedule: { type: "every", minutes: 30 } })).json as Job;
+  jobId = job.id;
+
+  await call(ME, "POST", `/agents/${agent.id}/jobs/${job.id}/run`);
+  await queue.kick(agent.id);
+
+  assert.deepEqual((await call(ME, "GET", `/agents/${agent.id}/about`)).json.jobs, []);
+  const messages = (await call(ME, "GET", `/agents/${agent.id}/messages`)).json as Message[];
+  assert.deepEqual(
+    messages.map((message) => [message.sender, message.body, message.question?.what ?? null]),
+    [
+      ["agent", "Your package arrived, so I removed this watch.", null],
+      ["agent", "Suggestion: Send thank-you\n\n```\nDraft a quick thank-you note.\n```\n\n> The package arrived.", "Send thank-you"],
+    ],
+  );
+});
+
+test("pre-turn compaction leaves edited instructions for the reply turn instead of prepending them to /compact", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 10, 16, 9, 0) });
+  const prompts: string[] = [];
+  let held = 250_000;
+  const { store, queue, call, say } = setup(async (turn) => {
+    prompts.push(turn.prompt.text);
+    if (turn.prompt.text === "/compact") {
+      held = 30_000;
+      turn.compacted();
+    }
+    return reply("ok", "session-1", held);
+  });
+  const agent = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json as { id: string };
+
+  await say(ME, agent.id, "first");
+  await queue.kick(agent.id);
+  store.setInstructions(store.agent(agent.id)!, "# Ruby\n\nKeep answers to one line.");
+  t.mock.timers.tick(60 * 60_000);
+  await say(ME, agent.id, "after idle");
+  await queue.kick(agent.id);
+
+  assert.equal(prompts[1], "/compact");
+  assert.match(prompts[2], /^Alex updated your instructions in `CLAUDE\.md`[\s\S]*Keep answers to one line\.[\s\S]*after idle$/);
 });

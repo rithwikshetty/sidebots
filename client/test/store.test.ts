@@ -1858,3 +1858,42 @@ test("two failed sends each get a retry decision without replacing the next draf
   for (const i of [0, 1]) assert.deepEqual([...(calls[i].body as FormData)], [...(calls[i + 2].body as FormData)]);
   assert.equal(store.useDraft("mochi", "text"), "next");
 });
+
+test("saving instructions updates only that agent, syncs 409 conflicts, and preserves newer stream edits", async (t) => {
+  const { store, calls, answers, streams } = app(t);
+  const events = stream();
+  streams.push(() => events.response);
+  answers["GET /agents"] = () => [agent("mochi"), agent("cog")];
+  answers["GET /agents/mochi/about"] = () => ({ instructions: "Old", memories: [], jobs: [], work: [] });
+  answers["GET /agents/cog/about"] = () => ({ instructions: "Cog role", memories: [], jobs: [], work: [] });
+  store.startSync();
+  await settle();
+  await store.loadAbout("mochi");
+  await store.loadAbout("cog");
+
+  answers["PUT /agents/mochi/instructions"] = () => ({ text: "Watch flights." });
+  assert.equal(await store.saveInstructions("mochi", " Watch flights. ", "Old"), "Watch flights.");
+  assert.deepEqual(calls.at(-1), { method: "PUT", path: "/agents/mochi/instructions", body: { text: " Watch flights. ", base: "Old" } });
+  assert.deepEqual([store.useAbout("mochi")?.instructions, store.useAbout("cog")?.instructions], ["Watch flights.", "Cog role"]);
+
+  answers["PUT /agents/mochi/instructions"] = () => {
+    throw new ApiError("Changed elsewhere.", 409, { error: "Changed elsewhere.", text: "From phone." });
+  };
+  await assert.rejects(store.saveInstructions("mochi", "Mine", "Watch flights."), { status: 409 });
+  assert.equal(store.useAbout("mochi")?.instructions, "From phone.");
+
+  // A stream edit that lands while loadAbout and saveInstructions are in flight wins over both stale answers.
+  const oldPage = Promise.withResolvers<unknown>();
+  const oldSave = Promise.withResolvers<unknown>();
+  answers["GET /agents/mochi/about"] = () => oldPage.promise;
+  answers["PUT /agents/mochi/instructions"] = () => oldSave.promise;
+  const refresh = store.loadAbout("mochi");
+  const saving = store.saveInstructions("mochi", "Draft", "From phone.");
+  events.say({ agentId: "mochi", instructions: "Latest from Mac." });
+  await settle();
+  oldPage.resolve({ instructions: "Stale page", memories: [], jobs: [], work: [] });
+  oldSave.resolve({ text: "Draft" });
+  await Promise.all([refresh, saving]);
+  assert.equal(store.useAbout("mochi")?.instructions, "Latest from Mac.");
+  store.stopSync();
+});

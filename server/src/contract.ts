@@ -466,6 +466,7 @@ export type Memory = { name: string; description: string; body: string };
 /** How many of the suggestions the person started an agent's page lists. */
 export const WORK_LISTED = 20;
 export const SHARED_MEMORY_CHARS = 4000;
+export const INSTRUCTIONS_CHARS = 16_000;
 /**
  * What an agent's page shows about it: the instructions it follows, what it
  * remembers, its jobs, and the latest of the suggestions the person started,
@@ -712,7 +713,7 @@ export function oneLine(message: Pick<Message, "body" | "question">): string {
  * provider says where the plan's limits stand or that the login is an API
  * key.
  */
-export type StreamEvent = { shared_memory: string } | { message: Message | null; agent: AgentWithLatest } | { deleted: string } | { plan: Plan } | { connections: Connected[] } | { job: Job } | { removedJob: string; agentId: string };
+export type StreamEvent = { shared_memory: string } | { instructions: string; agentId: string } | { message: Message | null; agent: AgentWithLatest } | { deleted: string } | { plan: Plan } | { connections: Connected[] } | { job: Job } | { removedJob: string; agentId: string };
 /** How often the computer pings the event stream, in milliseconds, so a device can tell an open stream from one that dropped without a word. */
 export const KEEPALIVE_MS = 25_000;
 /** How many of a chat's messages the computer answers with at a time, which is as many as a device keeps of a chat that isn't on screen. */

@@ -405,6 +405,43 @@ test.describe("an agent's jobs and memory", () => {
     await expect(page.getByTestId("memory")).toHaveCount(4);
   });
 
+  test("instructions can be edited directly in the note panel, cancelled with Escape, and handle concurrent edits", async ({ page, server }) => {
+    const planner = await agentNamed(server, "Planner");
+    await openAgentPage(page, planner.id);
+    await page.getByRole("radio", { name: "Memory" }).click();
+    await page.getByTestId("open-instructions").click();
+    await page.getByTestId("edit-instructions").click();
+    const field = page.getByTestId("instructions-field");
+    await expect(field).toBeFocused();
+    await expect(page.getByTestId("save-instructions")).toBeDisabled();
+
+    // Escape exits edit mode without closing the panel or saving.
+    await field.fill("Temporary edit");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("instructions-editor")).toHaveCount(0);
+    await expect(page.getByTestId("panel")).toBeVisible();
+    await expect(page.getByTestId("note")).toContainText("You are Planner");
+
+    // Edit and save persists to the server and updates the markdown view.
+    await page.getByTestId("edit-instructions").click();
+    await field.fill("# Planner\n\nBrief Tester at 8am and suggest follow-ups.");
+    await page.getByTestId("save-instructions").click();
+    await expect(page.getByTestId("instructions-editor")).toHaveCount(0);
+    await expect(page.getByTestId("note")).toContainText("Brief Tester at 8am and suggest follow-ups.");
+    expect((await about(server, planner.id)).instructions).toBe("# Planner\n\nBrief Tester at 8am and suggest follow-ups.");
+
+    // Concurrent edit elsewhere triggers 409; saving again overwrites with the local version.
+    await page.getByTestId("edit-instructions").click();
+    await field.fill("# Planner\n\nLocal version.");
+    await server.api(`/agents/${planner.id}/instructions`, { method: "PUT", body: JSON.stringify({ text: "# Planner\n\nEdited on phone." }) });
+    await page.getByTestId("save-instructions").click();
+    await expect(page.getByTestId("instructions-error")).toContainText("Instructions changed elsewhere");
+    await page.getByTestId("save-instructions").click();
+    await expect(page.getByTestId("instructions-editor")).toHaveCount(0);
+    await expect(page.getByTestId("note")).toContainText("Local version.");
+    expect((await about(server, planner.id)).instructions).toBe("# Planner\n\nLocal version.");
+  });
+
   test("each memory opens as a note under its description, with its markdown drawn", async ({ page, server }) => {
     const planner = await agentNamed(server, "Planner");
     await openAgentPage(page, planner.id);

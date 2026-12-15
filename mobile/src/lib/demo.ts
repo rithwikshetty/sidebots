@@ -396,6 +396,11 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
       for (const about of Object.values(abouts)) about.shared_memory = text;
       return answer({ text });
     }
+    case "PUT /agents/:id/instructions": {
+      const text = (body as { text: string }).text.trim();
+      abouts[agent!.id].instructions = text;
+      return answer({ text });
+    }
     case "GET /agents/:id/about":
       return answer(abouts[agent!.id]);
     case "PATCH /agents/:id": {

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -595,7 +595,12 @@ test("a first agent's brief from before agents could offer work is told to offer
   old.close();
 
   const store = openStore(home);
-  assert.deepEqual(store.jobs(ruby.id).map((job) => job.what), [starter.replace("short lines. When you have", "short lines. When something in it is work you could do for them, offer it with `suggest`. When you have"), own]);
+  assert.deepEqual(store.jobs(ruby.id).map((job) => job.what), [
+    starter
+      .replace("from whichever of those you have tools for.", "from whichever of those are connected.")
+      .replace("short lines. When you have tools for none of them,", "short lines. When something in it is work you could do for them, offer it with `suggest`. When none of them are connected,"),
+    own,
+  ]);
 });
 
 test("a job from before jobs had titles is named for what it is for, runs, and has never run", () => {
@@ -776,4 +781,27 @@ test("Today follows changes to the next scheduled job and failures without loadi
   assert.equal(finished.running_job, null);
   assert.equal(finished.has_jobs, true);
   store.close();
+});
+
+test("renaming an agent succeeds even if its instructions file was removed, and legacy Ruby morning briefs migrate to connected wording", () => {
+  const { home, store, maya } = withAgents();
+  rmSync(join(store.agentHome(maya.id), "CLAUDE.md"), { force: true });
+  store.updateAgent(maya, { name: "Mila" });
+  assert.equal(store.agent(maya.id)?.name, "Mila");
+
+  const legacyWhat = `Brief Alex on their day. Read today's calendar, the mail that has come since your last brief and needs an answer from them, and what is due in Notion, from whichever of those you have tools for. Lead with the one or two things that most need them today, then the rest in a few short lines. When something in it is work you could do for them, offer it with \`suggest\`. When you have tools for none of them, tell Alex once that saying "connect my calendar" or "connect my Gmail" gives you their day to brief them on, note in your memory that you told them, and stay silent on later runs until you have one.`;
+  const customWhat = "Brief Alex only on Notion tasks.";
+  const legacyJob = store.addJob(maya.id, { title: "Morning brief", what: legacyWhat, schedule: { type: "daily", time: "08:00" }, enabled: true }, 10);
+  const customJob = store.addJob(maya.id, { title: "Custom brief", what: customWhat, schedule: { type: "daily", time: "09:00" }, enabled: true }, 20);
+  store.close();
+
+  const old = new DatabaseSync(join(home, "sidebots.sqlite"));
+  const { user_version } = old.prepare("pragma user_version").get() as { user_version: number };
+  old.exec(`pragma user_version = ${user_version - 1}`);
+  old.close();
+
+  const upgraded = openStore(home);
+  assert.match(upgraded.job(maya.id, legacyJob.id)!.what, /from whichever of those are connected\.[\s\S]*When none of them are connected,/);
+  assert.equal(upgraded.job(maya.id, customJob.id)!.what, customWhat);
+  upgraded.close();
 });

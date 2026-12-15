@@ -306,6 +306,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
    */
   function apply(event: StreamEvent): void {
     if ("shared_memory" in event) return keepSharedMemory(event.shared_memory);
+    if ("instructions" in event) return keepInstructions(event.agentId, event.instructions);
     if ("job" in event || "removedJob" in event) {
       const agentId = "job" in event ? event.job.agent_id : event.agentId;
       if (!state.about[agentId] && !abouts.has(agentId)) return;
@@ -346,6 +347,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   /** Lets go of everything the app kept of an agent that is gone. */
   function forget(agentId: string): void {
     abouts.delete(agentId);
+    instructionsVersion.delete(agentId);
     if (savedDrafts.delete(agentId)) saveDrafts();
     drafts.delete(agentId);
     outgoing.delete(agentId);
@@ -801,6 +803,29 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     }
   }
 
+  const instructionsVersion = new Map<string, number>();
+  function keepInstructions(agentId: string, text: string): void {
+    instructionsVersion.set(agentId, (instructionsVersion.get(agentId) ?? 0) + 1);
+    const fetching = abouts.get(agentId);
+    fetching?.push((page) => { page.instructions = text; });
+    const about = state.about[agentId];
+    if (about) set({ about: { ...state.about, [agentId]: { ...about, instructions: text } } });
+  }
+
+  async function saveInstructions(agentId: string, text: string, base: string): Promise<string> {
+    const version = instructionsVersion.get(agentId) ?? 0;
+    try {
+      const kept = (await request<{ text: string }>(`/agents/${agentId}/instructions`, { method: "PUT", body: { text, base } })).text;
+      if ((instructionsVersion.get(agentId) ?? 0) === version) keepInstructions(agentId, kept);
+      return kept;
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409 && typeof failure.data.text === "string" && (instructionsVersion.get(agentId) ?? 0) === version) {
+        keepInstructions(agentId, failure.data.text);
+      }
+      throw failure;
+    }
+  }
+
   // For each fetch of usage on its way, the plans the stream brought meanwhile, which are newer than what the fetch answers with.
   const plansHeard = new Set<Map<Provider, Plan>>();
 
@@ -1066,6 +1091,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     connectionsVersion++;
     abouts.clear();
     memoryVersion++;
+    instructionsVersion.clear();
     savedDrafts.clear();
     saveDrafts();
     drafts.clear();
@@ -1111,6 +1137,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     runJob,
     removeJob,
     saveSharedMemory,
+    saveInstructions,
     findMessages,
     markRead,
     startSync,
