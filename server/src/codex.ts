@@ -11,7 +11,7 @@ import { createInterface } from "node:readline";
 import { z } from "zod";
 import { PROVIDERS, type Limit, type Question } from "./contract.ts";
 import { environment, inFolder, later, program } from "./programs.ts";
-import { SHOW, short, toolQuestion, toolsFor, type Driver, type Prompt, type RunTurn } from "./runner.ts";
+import { SHOW, short, toolsFor, type Driver, type Prompt, type RunTurn } from "./runner.ts";
 
 // Added to Codex's own prompt. Codex keeps what it remembers in its config folder, for everything that runs there, so an agent keeps its own in its folder, in the files its page in the app shows.
 const MEMORY = `You have a memory that outlives every session: the folder \`memory/\` in your home folder. Each memory is a file of its own there, named for what it is about and ending in \`.md\`. It starts with a name and a one-line description between \`---\` lines, then the memory itself:
@@ -26,6 +26,7 @@ description: One line that says what this memory holds
 // The longest Codex is given to end a turn it was told to stop, before its process is ended for it.
 const STOP_WAIT_MS = 10_000;
 const REQUEST_WAIT_MS = 2 * 60_000;
+const GOOGLE_CALENDAR = "connector_947e0d954944416db111db556030eea6";
 
 /**
  * OpenAI's API prices for each kind of model, in US dollars for a million
@@ -320,6 +321,7 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
       config: {
         "memories.use_memories": false,
         "memories.generate_memories": false,
+        [`apps.${GOOGLE_CALENDAR}.enabled`]: false,
         ...Object.fromEntries(Object.entries(await turn.servers()).map(([name, { url, token }]) => [`mcp_servers.${name}`, { url, http_headers: { Authorization: `Bearer ${token}` } }])),
       },
     };
@@ -357,10 +359,10 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
       if (!given) return said(`You have no tool called ${tool}.`, false);
       if (!given.success) return said(z.prettifyError(given.error), false);
       if (called.checked === "acts") {
-        const answer = await ask(toolQuestion("Sidebots", called.name, given.data), withdrawn);
+        const answer = await turn.askTool(called.name, given.data, withdrawn);
         if (!answer.allowed) return said(answer.words, false);
         // A yes that comes once the person has stopped the turn is too late.
-        if (stop.signal.aborted) return said("The turn was stopped.", false);
+        if (stop.signal.aborted || withdrawn.aborted) return said("The turn was stopped.", false);
       }
       return said(await called.run(given.data));
     });

@@ -78,6 +78,7 @@ function setup({ signedIn = true, keyLogin = false } = {}) {
   const seen: string[] = [];
   const replies: [string, string[]][] = [];
   const asks: Question[] = [];
+  const toolsAsked: [string, object][] = [];
   const limits: Limit[][] = [];
   /** A turn on a message, with whatever else the test says of it. */
   const turn = (text: string, rest: Partial<Turn> = {}): Turn => ({
@@ -106,6 +107,7 @@ function setup({ signedIn = true, keyLogin = false } = {}) {
     useConnection: async (tool) => `Used ${tool}.`,
     servers: async () => ({}),
     ask: async (question) => (asks.push(question), { allowed: true }),
+    askTool: async (name, input) => (toolsAsked.push([name, input]), { allowed: true }),
     limits: (said) => limits.push(said),
     compacted: () => undefined,
     ...rest,
@@ -117,7 +119,7 @@ function setup({ signedIn = true, keyLogin = false } = {}) {
       .split("\n")
       .map((line) => JSON.parse(line) as { method?: string; params: Record<string, never> })
       .filter((each) => each.method);
-  return { driver, configDir, turn, seen, replies, asks, limits, requests };
+  return { driver, configDir, turn, seen, replies, asks, toolsAsked, limits, requests };
 }
 
 /** Messages the person sends once the turn has read its first, the way the runner hands them over. */
@@ -254,18 +256,18 @@ test("the agent's tools answer in words, and a call that is wrong says so to the
 });
 
 test("a tool that acts as the person outside the machine asks them first, and one that only reads runs", async () => {
-  const { driver, turn, replies, asks } = setup();
+  const { driver, turn, replies, toolsAsked } = setup();
   await driver.runTurn(turn("tool gmail_read m1"));
-  assert.deepEqual(asks, []);
+  assert.deepEqual(toolsAsked, []);
   await driver.runTurn(turn("tool calendar_remove_event e1"));
-  await driver.runTurn(turn("tool calendar_remove_event e1", { ask: async () => ({ allowed: false, words: "No." }) }));
-  assert.deepEqual(asks, [{ kind: "tool", title: "Use Sidebots", what: "Calendar remove event", facts: [["Id", "e1"]], detail: JSON.stringify({ id: "e1" }, null, 2) }]);
+  await driver.runTurn(turn("tool calendar_remove_event e1", { askTool: async () => ({ allowed: false, words: "No." }) }));
+  assert.deepEqual(toolsAsked, [["calendar_remove_event", { id: "e1" }]]);
   assert.deepEqual(replies.map(([reply]) => reply), ["Tool said: Used gmail_read.", "Tool said: Used calendar_remove_event.", "Tool failed: No."]);
 
   // A yes that comes once the person has stopped the turn acts on nothing.
   const stop = new AbortController();
   const used: string[] = [];
-  await driver.runTurn(turn("tool calendar_remove_event e1", { stop, ask: async () => (stop.abort(), { allowed: true }), useConnection: async (tool) => (used.push(tool), "") }));
+  await driver.runTurn(turn("tool calendar_remove_event e1", { stop, askTool: async () => (stop.abort(), { allowed: true }), useConnection: async (tool) => (used.push(tool), "") }));
   assert.deepEqual(used, []);
 });
 
@@ -279,6 +281,7 @@ test("a thread is given the tool servers of the person's connections as it start
     assert.deepEqual(requests().find((each) => each.method === method)!.params.config, {
       "memories.use_memories": false,
       "memories.generate_memories": false,
+      "apps.connector_947e0d954944416db111db556030eea6.enabled": false,
       "mcp_servers.notion": { url: "https://mcp.notion.com/mcp", http_headers: { Authorization: "Bearer access-1" } },
     });
   }

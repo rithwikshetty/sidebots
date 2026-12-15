@@ -284,7 +284,9 @@ const runTurn: RunTurn = async (turn) => {
       disallowedTools: ["AskUserQuestion"],
       // Auto mode judges every tool that isn't allowed above, a checked one among them. It asks here when its classifier can't decide, and the person answers on their phone.
       canUseTool: async (toolName, input, { signal, mcpServer, decisionReason }) => {
-        const answer = await ask(question(toolName, input, mcpServer?.name, decisionReason), signal);
+        const answer = toolName.startsWith("mcp__sidebots__")
+          ? await turn.askTool(toolName.slice("mcp__sidebots__".length), input, signal, decisionReason && stripVTControlCharacters(decisionReason))
+          : await ask(question(toolName, input, mcpServer?.name, decisionReason), signal);
         return answer.allowed ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: answer.words };
       },
     },
