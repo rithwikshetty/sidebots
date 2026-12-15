@@ -90,6 +90,7 @@ export const {
   runJob,
   removeJob,
   saveSharedMemory,
+  saveInstructions,
   findMessages,
   markRead,
 } = store;

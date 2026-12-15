@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { CONNECTIONS, JOB_RUN, MESSAGE_BYTES, PROVIDERS, fenced, isSuggestion, nextRun, runsFast, sameSelection, scheduleProblem, scheduleWords, selectionOf, selectionWords } from "./contract.ts";
-import type { Agent, Ask, Connection, CustomSchedule, Effort, Found, Job, JobFields, Limit, Message, Model, Provider, Question, Schedule, Selection, Switched, TurnKind } from "./contract.ts";
+import type { Agent, Ask, Connected, Connection, CustomSchedule, Effort, Found, Job, JobFields, Limit, Message, Model, Provider, Question, Schedule, Selection, Switched, TurnKind } from "./contract.ts";
 import { CONNECTION_TOOLS, type Connections, type Servers } from "./connections.ts";
 import { jobRunId, nextScheduledRun, type Person, type Store, type Upload } from "./store.ts";
 
@@ -36,6 +36,8 @@ export type Answer = { allowed: true } | { allowed: false; words: string };
 
 export type Turn = {
   prompt: Prompt;
+  /** Platform and proactive instructions appended to the provider's own prompt on every turn. */
+  instructions: string;
   /** Messages the person sends while the turn runs. Absent for a turn nobody talks to, such as a job's run. */
   followUps?: FollowUps;
   /** The agent has read these messages. */
@@ -168,14 +170,29 @@ export function toolQuestion(from: string | undefined, name: string, input: Reco
   return { kind: "tool", title: from ? `Use ${from}` : "Use a tool", what: words(name), facts: facts.slice(0, FACTS), detail: JSON.stringify(input, null, 2) };
 }
 
-/**
- * Added to every provider's own prompt: when a reply comes with something to
- * look at. A tool's description tells an agent how to use the tool once it has
- * thought of it, and an agent that can answer in words doesn't think of
- * `send_files`.
- */
-export const SHOW =
+const SHOW =
   "The person reads you in a chat, so show them what is better seen than read. Answer numbers that compare or change with a chart, and things to choose between with a card for each, as a page you send with `send_files`. Asked what something looks like, send a picture of it. Your reply then keeps to the short of it. A plain answer stays plain words.";
+
+/** Sidebots-wide instructions appended to every provider's prompt on every turn, so existing and new agents alike follow chat style, proactive habits, and current app connections. */
+export function runtimeInstructions(agent: Pick<Agent, "name">, person: Pick<Person, "name">, connected: Connected[]): string {
+  const on = connected.filter((each) => each.account !== null).map((each) => each.name);
+  const off = connected.filter((each) => each.account === null).map((each) => each.name);
+  const apps = [
+    on.length ? `Connected apps: ${on.join(", ")}.` : "Connected apps: none yet.",
+    off.length ? `Not connected yet: ${off.join(", ")}.` : "",
+    `Only use a connected app's tools. If ${person.name} asks for an unconnected app in chat, call \`connect\` so they can sign in; in a scheduled job, don't call \`connect\` unless the job explicitly asks to.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return [
+    `You are ${agent.name}, one of ${person.name}'s agents in Sidebots. Sidebots runs ${person.name}'s agents on their own computer, and each agent is one chat in it, on their phone and computer.`,
+    `${person.name} only sees your final reply, as a text message. They never see your tool calls or working steps. Write the way a capable person texts: short, plain sentences, no headings or tables unless they ask for them.`,
+    `Your home folder is where you run. Files ${person.name} sends you are in \`attachments/\`. To send ${person.name} a file, use \`send_files\`.`,
+    SHOW,
+    `Be proactive without nagging. When what you find leaves concrete follow-up work you could take off ${person.name}'s hands, such as drafting a reply, comparing options, or running a check, offer it with \`suggest\` instead of asking in words whether you should. When ${person.name} mentions something recurring, time-sensitive, or worth watching (a regular check, incoming Gmail matching a search, or prep before meetings), offer to set up a job with \`schedule_job\`, or save it directly when they asked you to keep an eye on it. Use \`list_agents\` when another of ${person.name}'s agents might own or know part of a request, and hand work off with \`ask_agent\` when it fits.`,
+    apps,
+  ].join("\n\n");
+}
 
 /** The agent's tools for a turn, which a driver hands to its provider. `send_update` is there only for a turn the person is waiting on. */
 export function toolsFor(turn: Turn): Tool[] {
@@ -247,7 +264,7 @@ export function toolsFor(turn: Turn): Tool[] {
       },
       run: (offer) => turn.suggest(offer),
     }),
-    define({ name: "list_agents", description: "List the person's other agents by name. You can ask any of them something with ask_agent.", input: {}, run: () => turn.listAgents() }),
+    define({ name: "list_agents", description: "List the person's other agents by name and what each is for. You can ask any of them something with ask_agent.", input: {}, run: () => turn.listAgents() }),
     define({
       name: "ask_agent",
       checked: "reads",
@@ -349,6 +366,12 @@ function sharedPrompt(person: Person, memory: string): string {
     : `${person.name} cleared the shared memory they keep for all their agents. Leave aside what it said before.\n\n`;
 }
 
+function instructionsPrompt(person: Person, file: string, text: string): string {
+  return text
+    ? `${person.name} updated your instructions in \`${file}\`. Follow these from now on:\n\n${fenced(text)}\n\n`
+    : `${person.name} cleared your instructions in \`${file}\`. Leave aside any role written there before.\n\n`;
+}
+
 /** What the agent is asked before its session is replaced: by a fresh one, or by one on another provider. */
 function remember(person: Person): string {
   return `This session is about to be replaced by a fresh one. Save what is worth keeping from it to your memory now: what you are in the middle of, what was decided, and what you learned about ${person.name}. Then reply "Saved."`;
@@ -400,7 +423,7 @@ export function addFirstAgent(store: Store, person: Person, brief: string | null
   if (brief) {
     const schedule: Schedule = { type: "daily", time: brief };
     agent = store.createAgent(person, "Ruby", "cog", provider, `You brief ${person.name} every morning on what their day holds and what needs them, by a job you start with, and you help with whatever else they ask. ${learns}`);
-    const what = `Brief ${person.name} on their day. Read today's calendar, the mail that has come since your last brief and needs an answer from them, and what is due in Notion, from whichever of those you have tools for. Lead with the one or two things that most need them today, then the rest in a few short lines. When something in it is work you could do for them, offer it with \`suggest\`. When you have tools for none of them, tell ${person.name} once that saying "connect my calendar" or "connect my Gmail" gives you their day to brief them on, note in your memory that you told them, and stay silent on later runs until you have one.`;
+    const what = `Brief ${person.name} on their day. Read today's calendar, the mail that has come since your last brief and needs an answer from them, and what is due in Notion, from whichever of those are connected. Lead with the one or two things that most need them today, then the rest in a few short lines. When something in it is work you could do for them, offer it with \`suggest\`. When none of them are connected, tell ${person.name} once that saying "connect my calendar" or "connect my Gmail" gives you their day to brief them on, note in your memory that you told them, and stay silent on later runs until you have one.`;
     store.addJob(agent.id, { title: "Morning brief", what, schedule, enabled: true }, nextRun(schedule, now));
     store.addMessage(
       agent.id,
@@ -437,13 +460,15 @@ function jobWords(job: Job): string {
 }
 
 /** What the agent is asked on a run of one of its jobs: one its schedule started, or one run now, beside its schedule. `fresh` is what the check of its condition found that is new: mail's ids, or meetings' events. */
-function jobPrompt(job: Job, person: Person, now: boolean, fresh?: string[]): string {
+function jobPrompt(job: Job, person: Person, now: boolean, time: number, fresh?: string[]): string {
   const condition = fresh && (job.gmail_query ? `New Gmail matches for "${job.gmail_query}". Read these message IDs with gmail_read: ${fresh.join(", ")}.` : `Meetings that start within ${job.meeting_minutes} minutes, which no run has had yet. Read each with calendar_event: ${fresh.join("; ")}.`);
-  return `This is a run of one of your jobs, "${job.title}" (${scheduleWords(job.schedule)}), started ${now ? "now, beside its schedule" : `by Sidebots' clock for ${clock(job.next_at!)}`}. ${person.name} hasn't sent anything. What you saved for it:
+  return `This is a run of one of your jobs, "${job.title}" (id ${job.id}, ${scheduleWords(job.schedule)}), started ${now ? "now, beside its schedule" : `by Sidebots' clock for ${clock(job.next_at!)}`}. It is now ${clock(time)}. ${person.name} hasn't sent anything. What you saved for it:
 
 ${job.what}${condition ? `\n\n${condition}` : ""}
 
 Do it now. This run is a session of its own. It remembers no earlier run and nothing from the chat, so keep what the next run needs in your memory, such as what you have already told ${person.name}.
+
+Because ${person.name} isn't watching live, don't call \`connect\` or trigger actions that need their live approval unless the job explicitly requires it—do the read-only prep or drafting now and offer the next step with \`suggest\`. If this job's purpose is finished (such as a one-off watch whose condition has been met), pause or remove it with \`schedule_job\` or \`cancel_job\`.
 
 Your reply is sent to ${person.name} as a message and notifies them. If this run found nothing worth telling them, reply with only the word ${SILENT}.`;
 }
@@ -457,7 +482,7 @@ ${detail}
 
 Do it now. This run is a session of its own, beside your chat with ${person.name}. It remembers nothing from the chat, so keep what you will need later in your memory.
 
-Your reply is sent to ${person.name} as the answer to the suggestion and notifies them. Say what you did and what, if anything, is left for them.`;
+Your reply is sent to ${person.name} as the answer to the suggestion and notifies them. Say what you did and what, if anything, is left for them. If this uncovers another concrete follow-up you could take off ${person.name}'s hands, offer it with \`suggest\`.`;
 }
 
 /** Work an agent offers to do, as the card that suggests it: what it is, what the agent will do, why it offers it now, and the app it connects when it connects one. */
@@ -612,6 +637,10 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
   // When each person's provider was last asked where the limits of their plan stand.
   const limitsAsked = new Map<string, number>();
   const sharedGiven = new Map<string, { sessionId: string; memory: string }>();
+  const instructionsChanged = new Map<string, string>();
+  store.onChange((change) => {
+    if ("instructions" in change) instructionsChanged.set(change.agentId, change.instructions);
+  });
   /** Closes the asks one of an agent's lanes has waiting, unanswered. */
   const stopWaiting = (agentId: string, lane: Lane, words: string) => {
     for (const ask of [...asks.values()]) if (ask.agentId === agentId && ask.lane === lane) ask.close(words);
@@ -735,10 +764,17 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         const memory = saved ?? "";
         const given = sessionId === null ? undefined : sharedGiven.get(agent.id);
         const sharing = saved !== undefined && (given?.sessionId === sessionId ? given.memory !== memory : sessionId !== null || memory !== "");
+        const pendingInstructions = rest.shares && rest.kind === "reply" ? instructionsChanged.get(agent.id) : undefined;
+        const editedInstructions = sessionId !== null ? pendingInstructions : undefined;
         let compacted = false;
-        const prompt = { id: rest.id ?? randomUUID(), text: sharing ? `${sharedPrompt(person, memory)}${text}` : text };
+        const prefix = [
+          sharing ? sharedPrompt(person, memory) : "",
+          editedInstructions !== undefined ? instructionsPrompt(person, PROVIDERS[on.provider].instructions, editedInstructions) : "",
+        ].join("");
+        const prompt = { id: rest.id ?? randomUUID(), text: `${prefix}${text}` };
         const result = await driver.runTurn({
           prompt,
+          instructions: runtimeInstructions(agent, person, connections.list(person.id)),
           followUps: rest.followUps,
           seen: rest.seen,
           replied: rest.replied,
@@ -788,7 +824,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           },
           cancelJob: (id) => {
             if (!store.removeJob(agent.id, id)) return "You have no job with that id.";
-            stopRun(agent.id, id);
+            if (id !== job?.id) stopRun(agent.id, id);
             return "Removed.";
           },
           runJobNow: (id) => runJobNow(agent.id, id) ?? "It runs now, in a session of its own, and what it replies goes to the person.",
@@ -798,7 +834,13 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             offers.push(suggestion(title.trim(), what.trim(), why.trim()));
             return `Offered. It goes to ${person.name} as a card under your reply. Don't do it now: it runs in a session of its own once they start it.`;
           },
-          listAgents: () => others().map((each) => each.name).join("\n") || `${person.name} has no other agents.`,
+          listAgents: () =>
+            others()
+              .map((each) => {
+                const role = store.agentSummary(each);
+                return role ? `${each.name}: ${role}` : each.name;
+              })
+              .join("\n") || `${person.name} has no other agents.`,
           askAgent: (name, text, paths = []) => {
             if (stop.signal.aborted) return "Stopped.";
             const other = others().find((each) => each.name.toLowerCase() === name.trim().toLowerCase());
@@ -846,6 +888,9 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           .finally(() => stopWaiting(agent.id, lane, "The turn ended."));
         store.addUsage(agent.id, rest.kind, result, sessionId !== null);
         if (sharing && rest.kind !== "job" && !compacted) sharedGiven.set(agent.id, { sessionId: result.sessionId, memory });
+        if (rest.shares && rest.kind === "reply" && !compacted && pendingInstructions !== undefined && instructionsChanged.get(agent.id) === pendingInstructions) {
+          instructionsChanged.delete(agent.id);
+        }
         return result;
       };
       // Why a turn failed, as the chat says it. An error can quote what the turn ran with, and the person's API key never goes with it.
@@ -896,7 +941,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         let failed: string | null = null;
         try {
           const replies: string[] = [];
-          await turn(work ? workPrompt(work, person) : jobPrompt(job!, person, jobNow !== undefined, checked?.fresh), { kind: "job", shares: true, sendUpdate: work || jobNow ? sendUpdate : undefined, seen: () => undefined, replied: (reply) => replies.push(reply) });
+          await turn(work ? workPrompt(work, person) : jobPrompt(job!, person, jobNow !== undefined, now(), checked?.fresh), { kind: "job", shares: true, sendUpdate: work || jobNow ? sendUpdate : undefined, seen: () => undefined, replied: (reply) => replies.push(reply) });
           const reply = replies.at(-1) ?? "";
           // A run stopped as its reply landed sends nothing, and work the person stopped is over already.
           if (!stop.signal.aborted) {
@@ -1157,6 +1202,8 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         for (const { provider, config_dir } of store.accounts(agent.person_id)) await drivers[provider].forget(store.agentHome(agent.id), config_dir);
       } finally {
         removed.delete(agent.id);
+        sharedGiven.delete(agent.id);
+        instructionsChanged.delete(agent.id);
       }
     },
 

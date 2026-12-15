@@ -6,7 +6,7 @@ import { Readable } from "node:stream";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
-import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, SHARED_MEMORY_CHARS, avatarStateOf, effortMoved } from "./contract.ts";
+import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, INSTRUCTIONS_CHARS, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, SHARED_MEMORY_CHARS, avatarStateOf, effortMoved } from "./contract.ts";
 import type { Connection, Effort, JobFields, Model, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
 import type { Connections } from "./connections.ts";
 import type { AgentChanges, Device, Person, Store } from "./store.ts";
@@ -193,6 +193,21 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     const agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent) return c.json({ error: "No such agent." }, 404);
     return c.json(store.about(agent));
+  });
+
+  app.put("/agents/:id/instructions", bodyLimit({ maxSize: 128 * 1024 }), async (c) => {
+    const { text, base } = (await c.req.json<{ text?: unknown; base?: unknown }>().catch(() => null)) ?? {};
+    const agent = ownAgent(c.var.person, c.req.param("id"));
+    if (!agent) return c.json({ error: "No such agent." }, 404);
+    if (typeof text !== "string") return c.json({ error: "Say what the agent should follow." }, 400);
+    const kept = text.replaceAll("\r\n", "\n").trim();
+    if (kept.length > INSTRUCTIONS_CHARS) return c.json({ error: `Instructions hold up to ${INSTRUCTIONS_CHARS} characters.` }, 400);
+    const current = store.instructions(agent);
+    if (typeof base === "string" && base.replaceAll("\r\n", "\n").trim() !== current && kept !== current) {
+      return c.json({ error: "Instructions changed elsewhere while you were editing. Save again to replace them with yours, or cancel to see the new version.", text: current }, 409);
+    }
+    if (kept !== current) store.setInstructions(agent, kept);
+    return c.json({ text: kept });
   });
 
   app.put("/shared-memory", bodyLimit({ maxSize: 32 * 1024 }), async (c) => {
@@ -472,6 +487,10 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
         if (!paired.has(c.var.device.id)) return done.resolve();
         if ("shared_memory" in change) {
           if (change.person_id === person.id) send("memory", { shared_memory: change.shared_memory });
+          return;
+        }
+        if ("instructions" in change) {
+          if (change.person_id === person.id) send("instructions", { agentId: change.agentId, instructions: change.instructions });
           return;
         }
         if ("job" in change || "removedJob" in change) {

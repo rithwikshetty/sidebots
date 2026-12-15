@@ -39,7 +39,7 @@ function PanelTitle({ view }: { view: Content }) {
 
 /** What the panel at the right shows, under its top bar. */
 function PanelContent({ view }: { view: Content }) {
-  if (view.kind === "note") return <Note key={view.note.kind === "memory" ? view.note.name : view.note.kind} view={view} />;
+  if (view.kind === "note") return <Note key={`${view.agentId}:${view.note.kind === "memory" ? view.note.name : view.note.kind}`} view={view} />;
   if (view.kind === "exchange") return <ExchangeView key={view.messageId} view={view} />;
   if (view.kind === "images") return <Images view={view} />;
   return <Page key={view.path} view={view} />;

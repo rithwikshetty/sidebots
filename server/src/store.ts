@@ -6,7 +6,7 @@ import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
-import { COLOR, PAGE, PROVIDERS, RUN, USAGE_DAYS, WORK_LISTED, betweenAgents, nextRun, readableColor, selectionOf } from "./contract.ts";
+import { COLOR, PAGE, PROVIDERS, RUN, USAGE_DAYS, WORK_LISTED, betweenAgents, nextRun, plainText, readableColor, selectionOf } from "./contract.ts";
 import type { About, Agent, AgentWithLatest, Ask, Avatar, Connection, Day, Found, Job, JobFields, Limit, Memory, Message, Plan, Provider, PushToken, Question, Schedule, Selection, Sender, Status, Switched, TurnKind, Usage, Used } from "./contract.ts";
 
 export type Person = { id: string; name: string };
@@ -40,6 +40,7 @@ export type Change =
   | { person_id: string; plan: Plan }
   | { person_id: string; connections: true }
   | { person_id: string; shared_memory: string }
+  | { person_id: string; agentId: string; instructions: string }
   | { person_id: string; job: Job }
   | { person_id: string; removedJob: string; agentId: string };
 /** How this server is known to the relay: its signing key, and the id, the address phones reach it at and the token its tunnel runs with, which the relay gives it once it has registered. */
@@ -133,6 +134,8 @@ update jobs set next_at = null where last_run_status = 'running' and next_at <= 
 alter table jobs rename column gmail_check to last_check;
 alter table jobs rename column gmail_error to check_error;`,
   REFRESH_CODEX_TOOLS,
+  // Existing unmodified morning brief jobs now check connected apps rather than assuming tool presence.
+  `update jobs set what = replace(replace(what, 'from whichever of those you have tools for.', 'from whichever of those are connected.'), 'When you have tools for none of them,', 'When none of them are connected,') where what like 'Brief % on their day. Read today''s calendar, the mail that has come since your last brief and needs an answer from them, and what is due in Notion, from whichever of those you have tools for.%'`,
 ];
 
 const SCHEMA = `
@@ -365,18 +368,41 @@ function toMemory(file: string, text: string): Memory {
   return { name: field("name") || file.replace(/\.md$/, ""), description: field("description"), body: body.trim() };
 }
 
+const UNSET_ROLE = /^You don't (?:know what you're for|have a role) yet\./;
+const SUMMARY_CHARS = 160;
+
 /** An agent's instructions as it starts with them. `purpose` says what it is for, when Sidebots made it for something. */
-function instructions(agentName: string, personName: string, purpose = `You don't know what you're for yet. If this is a new chat, ask what ${personName} wants you to help with, then write what you're for into this file.`): string {
+function instructions(
+  agentName: string,
+  personName: string,
+  purpose = `You don't have a role yet. If ${personName} starts with a task, help with it first, then ask if they want you focused on that kind of work. Otherwise ask what they want you to help with, including anything to watch or run on a schedule, and write your role into this file.`,
+): string {
   return `# ${agentName}
 
-You are ${agentName}, one of ${personName}'s agents in Sidebots. Sidebots runs ${personName}'s agents on their own computer, and each agent is one chat in it, on their phone and computer.
-
-${personName} only sees your final reply, as a text message. They never see your tool calls or working steps. Write the way a capable person texts: short, plain sentences, no headings or tables unless they ask for them.
-
-Your home folder is where you run. Files ${personName} sends you are in \`attachments/\`. To send ${personName} a file, use your \`send_files\` tool.
+You are ${agentName}, one of ${personName}'s agents.
 
 ${purpose} What you learn along the way goes in your memory.
 `;
+}
+
+/** A one-line plain summary of what an agent is for, read from its instructions, or empty when no role is written yet. */
+function summarizeInstructions(agentName: string, text: string): string {
+  const escaped = agentName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const intro = new RegExp(`^You are ${escaped}, one of .+?'s agents(?: in Sidebots)?\\.\\s*`);
+  const paragraphs = text
+    .replaceAll("\r\n", "\n")
+    .split(/\n{2,}/)
+    .map((part) => plainText(part.split("\n").filter((line) => !/^\s*#{1,6}\s/.test(line)).join("\n")).replace(intro, "").trim())
+    .filter(
+      (part) =>
+        part &&
+        part !== agentName &&
+        !part.includes("only sees your final reply, as a text message.") &&
+        !part.startsWith("Your home folder is where you run.") &&
+        !UNSET_ROLE.test(part),
+    );
+  const first = paragraphs[0] ?? "";
+  return first.length > SUMMARY_CHARS ? `${first.slice(0, SUMMARY_CHARS - 1).trimEnd()}…` : first;
 }
 
 export function openStore(home: string) {
@@ -707,11 +733,11 @@ export function openStore(home: string) {
       const next = { ...agent, ...changes };
       const values = columns.map((column) => (typeof changes[column] === "boolean" ? Number(changes[column]) : changes[column]!));
       db.prepare(`update agents set ${columns.map((column) => `${column} = ?`).join(", ")} where id = ?`).run(...values, agent.id);
-      const instructions = (provider: Provider) => join(agentHome(agent.id), PROVIDERS[provider].instructions);
-      if (next.provider !== agent.provider && existsSync(instructions(agent.provider))) renameSync(instructions(agent.provider), instructions(next.provider));
-      if (next.name !== agent.name) {
-        const text = readFileSync(instructions(next.provider), "utf8");
-        writeFileSync(instructions(next.provider), text.replace(`# ${agent.name}\n`, `# ${next.name}\n`).replace(`You are ${agent.name},`, `You are ${next.name},`));
+      const file = (provider: Provider) => join(agentHome(agent.id), PROVIDERS[provider].instructions);
+      if (next.provider !== agent.provider && existsSync(file(agent.provider))) renameSync(file(agent.provider), file(next.provider));
+      if (next.name !== agent.name && existsSync(file(next.provider))) {
+        const text = readFileSync(file(next.provider), "utf8");
+        writeFileSync(file(next.provider), text.replace(`# ${agent.name}\n`, `# ${next.name}\n`).replace(`You are ${agent.name},`, `You are ${next.name},`));
       }
       changed({ agent: withLatest(next), deleted: false });
     },
@@ -754,6 +780,27 @@ export function openStore(home: string) {
       changed({ person_id: personId, shared_memory: text });
     },
 
+    /** The instructions an agent currently follows, trimmed and normalized. */
+    instructions(agent: Pick<Agent, "id" | "provider">): string {
+      const path = join(agentHome(agent.id), PROVIDERS[agent.provider].instructions);
+      return existsSync(path) ? readFileSync(path, "utf8").replaceAll("\r\n", "\n").trim() : "";
+    },
+
+    /** Saves the instructions an agent follows to its file, and notifies paired devices. */
+    setInstructions(agent: Agent, text: string): void {
+      const path = join(agentHome(agent.id), PROVIDERS[agent.provider].instructions);
+      const written = `${path}.new`;
+      mkdirSync(agentHome(agent.id), { recursive: true });
+      writeFileSync(written, text ? `${text}\n` : "");
+      renameSync(written, path);
+      changed({ person_id: agent.person_id, agentId: agent.id, instructions: text });
+    },
+
+    /** A short plain summary of what an agent is for, or empty when no role is written yet. */
+    agentSummary(agent: Pick<Agent, "id" | "provider" | "name">): string {
+      return summarizeInstructions(agent.name, this.instructions(agent));
+    },
+
     /** The instructions an agent follows, what it remembers and what its person keeps for all their agents, its jobs, and the time zone they run in. */
     about(agent: Agent): About {
       const folder = agentHome(agent.id);
@@ -762,7 +809,7 @@ export function openStore(home: string) {
       // MEMORY.md is the agent's list of the other files.
       const files = existsSync(memory) ? readdirSync(memory).filter((file) => file.endsWith(".md") && file !== "MEMORY.md") : [];
       return {
-        instructions: read(join(folder, PROVIDERS[agent.provider].instructions)),
+        instructions: this.instructions(agent),
         memories: files.sort().map((file) => toMemory(file, read(join(memory, file)))),
         shared_memory: this.sharedMemory(agent.person_id) ?? "",
         jobs: jobsFor(agent.id),
