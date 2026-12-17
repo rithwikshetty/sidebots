@@ -188,6 +188,7 @@ function addAgent(name: string, avatarId: string, at: number): Agent {
     muted: false,
     hidden: false,
     color: null,
+    allowed_connections: null,
     session_id: null,
     read_at: at,
     chat_changes: 0,
@@ -373,7 +374,7 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
     case "GET /usage":
       return answer(usage());
     case "GET /connections":
-      return answer(Object.entries(CONNECTIONS).map(([connection, about]) => ({ connection, ...about, account: null })));
+      return answer(Object.entries(CONNECTIONS).map(([connection, about]) => ({ connection, ...about, account: null, accounts: [], available: true })));
     case "GET /search":
       return answer(found(searchParams.get("text") ?? ""));
     case "PUT /push-token":

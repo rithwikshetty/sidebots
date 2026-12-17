@@ -347,9 +347,38 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
   };
   stop.signal.addEventListener("abort", onStop);
   let stopListening: (() => void) | undefined;
+  let stopServers: (() => void) | undefined;
   try {
     const offered = newest(await offers(codex, apiKey), model);
     if (!offered) throw new Error(`Codex offers this account no ${PROVIDERS.codex.models[model as keyof typeof PRICES] ?? model} model.`);
+    const beforeAllowed = turn.allowedServers ? turn.allowedServers() : null;
+    const fetchedServers = await turn.servers();
+    const configReply = await codex.request<{ config?: { mcp_servers?: Record<string, unknown> } }>("config/read", { cwd });
+    const afterAllowed = turn.allowedServers ? turn.allowedServers() : null;
+    const initialServers = afterAllowed
+      ? Object.fromEntries(
+          Object.entries(fetchedServers).filter(([name]) => name in afterAllowed && (beforeAllowed === null || (name in beforeAllowed && beforeAllowed[name] === afterAllowed[name]))),
+        )
+      : fetchedServers;
+    const initialAllowed = afterAllowed ?? Object.fromEntries(Object.keys(initialServers).map((name) => [name, ""]));
+    const existingMcp = Object.keys(configReply?.config?.mcp_servers ?? {});
+    const mcpServers: Record<string, unknown> = {};
+    for (const name of existingMcp) mcpServers[name] = { enabled: false };
+    for (const [name, { url, token }] of Object.entries(initialServers)) {
+      let key = name;
+      while (key in mcpServers) key = `sidebots_${key}`;
+      mcpServers[key] = { url, http_headers: { Authorization: `Bearer ${token}` } };
+    }
+    const checkRevokedServers = () => {
+      if (!Object.keys(initialServers).length || stop.signal.aborted) return;
+      const allowed = turn.allowedServers ? turn.allowedServers() : initialAllowed;
+      if (Object.keys(initialServers).some((name) => !(name in allowed) || allowed[name] !== initialAllowed[name])) {
+        stop.abort([]);
+        codex.close();
+      }
+    };
+    stopServers = turn.onServersChanged?.(checkRevokedServers);
+    checkRevokedServers();
     const settings = {
       cwd,
       model: offered.model,
@@ -361,8 +390,9 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
       config: {
         "memories.use_memories": false,
         "memories.generate_memories": false,
+        "features.apps": false,
         [`apps.${GOOGLE_CALENDAR}.enabled`]: false,
-        ...Object.fromEntries(Object.entries(await turn.servers()).map(([name, { url, token }]) => [`mcp_servers.${name}`, { url, http_headers: { Authorization: `Bearer ${token}` } }])),
+        ...(Object.keys(mcpServers).length ? { mcp_servers: mcpServers } : {}),
       },
     };
     // A thread keeps the tools it starts with, so it starts with them all, and `send_update` answers for itself in a turn nobody waits on.
@@ -398,13 +428,15 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
       const given = called && z.object(called.input).safeParse(input);
       if (!given) return said(`You have no tool called ${tool}.`, false);
       if (!given.success) return said(z.prettifyError(given.error), false);
+      let toolInput = given.data;
       if (called.checked === "acts") {
         const answer = await turn.askTool(called.name, given.data, withdrawn);
         if (!answer.allowed) return said(answer.words, false);
         // A yes that comes once the person has stopped the turn is too late.
         if (stop.signal.aborted || withdrawn.aborted) return said("The turn was stopped.", false);
+        if (answer.updatedInput) toolInput = answer.updatedInput;
       }
-      return said(await called.run(given.data, withdrawn));
+      return said(await called.run(toolInput, withdrawn));
     });
 
     // The files Codex is about to change, by the step that changes them, which its ask names.
@@ -500,6 +532,7 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
   } finally {
     clearTimeout(endLate);
     stop.signal.removeEventListener("abort", onStop);
+    stopServers?.();
     stopListening?.();
     codex.close();
   }

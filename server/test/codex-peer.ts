@@ -45,6 +45,7 @@ if (process.argv[2] === "app-server") {
 
   const handlers: Record<string, (params: Record<string, never>) => object | Promise<object>> = {
     initialize: () => ({ userAgent: "peer" }),
+    "config/read": () => ({ config: existsSync(join(home, "config.json")) ? JSON.parse(readFileSync(join(home, "config.json"), "utf8")) : {} }),
     "account/read": () => ({ account: signedIn ? { type: keyLogin ? "apiKey" : "chatgpt" } : null, requiresOpenaiAuth: true }),
     "account/login/start": () => ((signedIn = true), { type: "apiKey" }),
     "account/rateLimits/read": () => {

@@ -15,7 +15,7 @@ import { addFirstAgent, createQueue, toolsFor, type Driver, type Turn, type Turn
 import { claude } from "../src/claude.ts";
 import { codex } from "../src/codex.ts";
 import { createApi } from "../src/api.ts";
-import { CONTRACT_VERSION, MESSAGE_BYTES, type AgentWithLatest, type Day, type Job, type Limit, type Message, type Question, type Used } from "../src/contract.ts";
+import { CONNECTIONS, CONTRACT_VERSION, MESSAGE_BYTES, type AgentWithLatest, type Day, type Job, type Limit, type Message, type Question, type Used } from "../src/contract.ts";
 import { startPush, type Ended, type Notice, type Sealed } from "../src/push.ts";
 
 /** A turn's reply, as a fake provider gives it. No reply means the fake gave its replies itself. */
@@ -2066,7 +2066,7 @@ test("a calendar move asks with the event and both local times, and withdrawing 
   await queue.kick(agent.id);
   assert.equal(message.ask, "waiting");
   const question = message.question!;
-  assert.deepEqual([question.title, question.what, JSON.parse(question.detail)], ["Google Calendar", "Move “Call Alex”?", input]);
+  assert.deepEqual([question.title, question.what, JSON.parse(question.detail)], ["Google Calendar", "Move “Call Alex”?", { ...input, account: "alex@example.com" }]);
   assert.deepEqual(question.facts.map(([label, value]) => [label, value.replace(/\s+/g, " ")]), [
     ["Calendar", "Work"],
     ["From", "Tue, 15 Dec 2026, 10:00 – 10:15 am"],
@@ -3243,7 +3243,7 @@ test("each message the stream brings carries its chat's count of changes, one mo
   assert.deepEqual(events.slice(-2), [{ deleted: cog.id }, { message: null, agent: now }]);
 });
 
-const GMAIL_SCOPES = "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send";
+const GMAIL_SCOPES = "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send";
 
 /**
  * Google, as it answers Sidebots: tokens for the account `email`, which let
@@ -3297,18 +3297,19 @@ test("an agent asks for a connection, the person makes it by signing in on their
   const turn = queue.kick(theo.id);
   await new Promise((resolve) => setTimeout(resolve, 1));
   const ask = ((await call(ME, "GET", `/agents/${theo.id}/messages`)).json as Message[]).at(-1)!;
-  assert.deepEqual([ask.ask, ask.body, ask.question?.kind, ask.question?.connection], ["waiting", "Connect Gmail: Your agents can search, read and send your mail.", "connection", "gmail"]);
+  assert.deepEqual([ask.ask, ask.body, ask.question?.kind, ask.question?.connection], ["waiting", `Connect Gmail: ${CONNECTIONS.gmail.allows}`, "connection", "gmail"]);
   // Each comes with what the app draws it from, its logo among it, so the app lists one it has never heard of.
-  const listed = (await call(ME, "GET", "/connections")).json as { connection: string; name: string; allows: string; logo: { path: string; color: string | null }; account: string | null }[];
+  const listed = (await call(ME, "GET", "/connections")).json as { connection: string; name: string; allows: string; kind: string; logo: { path: string; color: string | null }; account: string | null; accounts: { account: string }[]; available?: boolean }[];
   assert.deepEqual(
-    listed.map(({ logo, ...rest }) => [rest, logo.color, /^M[\d\s.,a-zA-Z-]+$/.test(logo.path)]),
+    listed.slice(0, 4).map(({ logo, available: _available, ...rest }) => [rest, logo.color, /^M[\d\s.,a-zA-Z-]+$/.test(logo.path)]),
     [
-      [{ connection: "gmail", name: "Gmail", allows: "Your agents can search, read and send your mail.", account: null }, "#EA4335", true],
-      [{ connection: "calendar", name: "Google Calendar", allows: "Your agents can read your calendars, and add, change and remove their events.", account: null }, "#4285F4", true],
-      [{ connection: "drive", name: "Google Drive", allows: "Your agents can search and read your files in Google Drive. They can't change them.", account: null }, "#4285F4", true],
-      [{ connection: "notion", name: "Notion", allows: "Your agents can search and read your Notion, and add to it and change it.", account: null }, null, true],
+      [{ connection: "gmail", name: "Gmail", allows: CONNECTIONS.gmail.allows, kind: "oauth", account: null, accounts: [] }, "#EA4335", true],
+      [{ connection: "calendar", name: "Google Calendar", allows: CONNECTIONS.calendar.allows, kind: "oauth", account: null, accounts: [] }, "#4285F4", true],
+      [{ connection: "drive", name: "Google Drive", allows: CONNECTIONS.drive.allows, kind: "oauth", account: null, accounts: [] }, "#4285F4", true],
+      [{ connection: "notion", name: "Notion", allows: CONNECTIONS.notion.allows, kind: "oauth", account: null, accounts: [] }, null, true],
     ],
   );
+  assert.deepEqual(listed.slice(4).map((c) => [c.connection, c.kind]), [["reminders", "local"], ["notes", "local"], ["contacts", "local"]]);
 
   // The phone opens Google's page, which is asked for what Gmail needs and comes back to the app.
   const signIn = (await call(ME, "POST", "/connections/gmail/sign-in")).json as { url: string; redirect: string };
@@ -3317,7 +3318,7 @@ test("an agent asks for a connection, the person makes it by signing in on their
   assert.equal(`${page.origin}${page.pathname}`, "https://accounts.google.com/o/oauth2/v2/auth");
   assert.deepEqual(
     ["client_id", "redirect_uri", "response_type", "scope", "access_type", "code_challenge_method"].map((name) => page.searchParams.get(name)),
-    ["sidebots-test.apps.googleusercontent.com", signIn.redirect, "code", "openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send", "offline", "S256"],
+    ["sidebots-test.apps.googleusercontent.com", signIn.redirect, "code", "openid email https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send", "offline", "S256"],
   );
   const back = `${signIn.redirect}?state=${page.searchParams.get("state")}&code=one-time`;
   // A sign-in is its own person's to finish, and Sidebots has no connection by another name.

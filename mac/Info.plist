@@ -42,5 +42,11 @@
 	<string>Your agents open and change files on this drive when you ask them to.</string>
 	<key>NSNetworkVolumesUsageDescription</key>
 	<string>Your agents open and change files on this network drive when you ask them to.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Your agents read and update Apple Reminders, Notes and Contacts when you turn them on in Connections.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Your agents read, add and complete reminders when you turn on Apple Reminders in Connections.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Your agents search your contacts when you turn on Apple Contacts in Connections.</string>
 </dict>
 </plist>

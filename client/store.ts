@@ -49,7 +49,7 @@ type State = {
 };
 
 /** What the person can change about an agent. */
-export type AgentChanges = { name?: string; avatarId?: string; provider?: Provider; model?: Model; effort?: Effort; fast?: boolean; muted?: boolean; hidden?: boolean; color?: string | null };
+export type AgentChanges = { name?: string; avatarId?: string; provider?: Provider; model?: Model; effort?: Effort; fast?: boolean; muted?: boolean; hidden?: boolean; color?: string | null; allowed_connections?: Connection[] | null };
 
 /** What a store needs of the app that makes it. `Picked` is a file as that app's pickers give it. */
 export type Platform<Picked> = {
@@ -80,7 +80,7 @@ export type Platform<Picked> = {
 };
 
 // The number changes when the shape of what is saved does.
-const CACHE_KEY = "cache-9";
+const CACHE_KEY = "cache-10";
 const DRAFTS_KEY = "drafts-1";
 const SAVE_DELAY_MS = 300;
 // The computer says something on the stream within every keepalive, and a slow connection may bring it late. A stream quiet for longer than this has dropped.
@@ -741,12 +741,19 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   function changingModel(agentId: string): boolean {
     const changes = state.pending[agentId];
-    return !!changes && (changes.provider !== undefined || changes.model !== undefined || changes.effort !== undefined || changes.fast !== undefined);
+    return !!changes && (changes.provider !== undefined || changes.model !== undefined || changes.effort !== undefined || changes.fast !== undefined || changes.allowed_connections !== undefined);
   }
 
   async function confirmModel(agentId: string): Promise<void> {
     await sendChanges(agentId);
-    if (changingModel(agentId)) throw new ApiError("Couldn't confirm the model change. Try again.", 0);
+    const left = state.pending[agentId];
+    if (!left) return;
+    if (left.provider !== undefined || left.model !== undefined || left.effort !== undefined || left.fast !== undefined) {
+      throw new ApiError("Couldn't confirm the model change. Try again.", 0);
+    }
+    if (left.allowed_connections !== undefined) {
+      throw new ApiError("Couldn't confirm the app access change. Try again.", 0);
+    }
   }
 
   /**
@@ -950,10 +957,15 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     }
   }
 
-  /** Removes a connection, so none of the person's agents can use it. */
-  async function removeConnection(connected: Connected): Promise<void> {
-    await request(`/connections/${connected.connection}`, { method: "DELETE" });
-    keepConnection({ ...connected, account: null });
+  /** Removes a connection, or one specific account from a multi-account connection. */
+  async function removeConnection(connected: Connected, account?: string): Promise<void> {
+    const query = account ? `?account=${encodeURIComponent(account)}` : "";
+    keepConnection(await request<Connected>(`/connections/${connected.connection}${query}`, { method: "DELETE" }));
+  }
+
+  /** Enables or disables a local macOS connection (Apple Reminders, Notes or Contacts). */
+  async function setLocalConnection(connection: Connection, enabled: boolean): Promise<void> {
+    keepConnection(await request<Connected>(`/connections/${connection}/local`, { method: "PUT", body: { enabled } }));
   }
 
   function changeJobs(agentId: string, change: (jobs: Job[]) => Job[]): void {
@@ -1166,6 +1178,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     loadConnections,
     connect,
     removeConnection,
+    setLocalConnection,
     saveJob,
     runJob,
     removeJob,

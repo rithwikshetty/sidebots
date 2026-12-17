@@ -129,7 +129,7 @@ sign --preserve-metadata=entitlements "$sparkle/XPCServices/Downloader.xpc"
 sign "$sparkle/Autoupdate" "$sparkle/Updater.app"
 sign "$app/Contents/Frameworks/Sparkle.framework"
 sign_desktop "$app/Contents/Helpers/Sidebots.app"
-sign "$app"
+sign --entitlements "$mac/app.entitlements" "$app"
 codesign --verify --strict --deep "$app"
 
 if [ "${1:-}" = dev ]; then

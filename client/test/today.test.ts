@@ -55,6 +55,7 @@ const agent = (id: string, rest: Partial<AgentWithLatest> = {}): AgentWithLatest
   muted: false,
   hidden: false,
   color: null,
+  allowed_connections: null,
   session_id: null,
   read_at: 0,
   chat_changes: 0,
@@ -165,10 +166,11 @@ test("the summary counts what needs the person and what is in progress", () => {
 });
 
 test("getting started waits for the connections, then marks the steps the person has done", () => {
-  const gmail: Connected = { connection: "gmail", name: "Gmail", allows: "", logo: { path: "", color: null }, account: null };
+  const gmail: Connected = { connection: "gmail", name: "Gmail", allows: "", logo: { path: "", color: null }, kind: "oauth", account: null, accounts: [] };
   const notion: Connected = { ...gmail, connection: "notion", name: "Notion" };
+  const reminders: Connected = { ...gmail, connection: "reminders", name: "Apple Reminders", kind: "local", available: false };
   assert.deepEqual(quickStart([], null), []);
-  const fresh = quickStart([], [gmail, notion]);
+  const fresh = quickStart([], [gmail, notion, reminders]);
   assert.deepEqual(fresh.map((step) => [step.id, step.done]), [["agent", false], ["apps", false], ["job", false]]);
   assert.equal(fresh[1].note, "Let your agents read Gmail and Notion.");
   const going = quickStart([agent("ruby", { has_jobs: true, next_job: job("digest") })], [{ ...gmail, account: "me@example.com" }]);

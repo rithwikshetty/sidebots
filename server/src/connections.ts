@@ -2,11 +2,15 @@
 // signs in to each, and the tools it gives their agents. An app whose maker
 // runs a server that gives its tools, as MCP, has no tools here: a turn is
 // handed the server with a token, and the provider it runs on reads the
-// server's tools and uses them. For the rest, this is the only module that
-// talks to the app.
+// server's tools and uses them. Local macOS apps run on this Mac via Apple
+// Automation without OAuth.
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, extname, join, relative } from "node:path";
+import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
+import { APPLE_TOOLS, appleQuestion as buildAppleQuestion, extractPdfText, isMac, probeLocalAccess, runOsascript, type JxaRunner, type LocalConnection } from "./apple.ts";
 import { CONNECTIONS, SIGN_IN, SIGN_IN_MS, signInReply, type Connected, type Connection, type Question, type SignIn } from "./contract.ts";
 import type { Store, ConditionCheck, Device } from "./store.ts";
 
@@ -14,24 +18,15 @@ import type { Store, ConditionCheck, Device } from "./store.ts";
 type Granted = { access_token: string; expires_in: number; refresh_token?: string; scope?: string; id_token?: string; workspace_name?: string };
 type Refused = { error: string; error_description?: string };
 
-/**
- * The tool servers of the connections a person has made whose makers run one,
- * by connection: each with its address and a token that asks it as the person.
- */
+/** The tool servers of the connections a person has made whose makers run one, by connection: each with its address and a token that asks it as the person. */
 export type Servers = Partial<Record<Connection, { url: string; token: string }>>;
 
 const NOTION = "https://mcp.notion.com/mcp";
+const LOCAL_ACCOUNT = "On this Mac";
 
 /**
  * How a person signs in with an app's maker: OAuth's authorization code flow
  * with PKCE, which is how an app that can keep no secret signs in.
- * `authorize` is the maker's page the person signs in on, `asks` is what that
- * page takes besides what OAuth names, and `token` is where the code the page
- * hands back is swapped for tokens. `scopes` go with every sign-in.
- * `resource` is the server the tokens are for, when the maker is told it with
- * every request. `account` reads who signed in from what was granted, when
- * the maker says. `redirect` is the address the page goes to once the person
- * has signed in, for the client id Sidebots signs in with.
  */
 type SignInWith = {
   name: string;
@@ -45,7 +40,6 @@ type SignInWith = {
   redirect(client: string): string;
 };
 
-/** The makers of the apps. */
 const MAKERS: Record<"google" | "notion", SignInWith> = {
   google: {
     name: "Google",
@@ -53,7 +47,6 @@ const MAKERS: Record<"google" | "notion", SignInWith> = {
     // Offline access has Google grant a token that lasts, and asking for consent has it grant one at every sign-in, not only the first.
     asks: { access_type: "offline", prompt: "consent" },
     token: "https://oauth2.googleapis.com/token",
-    // These have Google say who signed in.
     scopes: ["openid", "email"],
     // The id token names the account. It comes straight from Google, so there is no signature to check.
     account: (granted) => (JSON.parse(Buffer.from(granted.id_token?.split(".")[1] ?? "", "base64url").toString() || "{}") as { email?: string }).email,
@@ -71,60 +64,168 @@ const MAKERS: Record<"google" | "notion", SignInWith> = {
 };
 type Maker = keyof typeof MAKERS;
 
-/** Something a tool can't do, in words the agent reads. */
-class Told extends Error {}
+/** Something a tool can't do, in words the agent reads. Carries optional HTTP status and API error reasons when returned by an upstream app. */
+class Told extends Error {
+  status?: number;
+  reasons: string[];
+  constructor(message: string, status?: number, reasons: string[] = []) {
+    super(message);
+    this.status = status;
+    this.reasons = reasons;
+  }
+}
 
-/** Asks an app something as the person, and answers what the app said. With `text`, it answers what the app sent as `Read`, its words and not its JSON. */
-type Call = <Said>(url: string, request?: { method?: string; body?: unknown; text?: true }) => Promise<Said>;
-/** What a file says, as far as Sidebots reads it, and whether the file goes on past that. */
+type CallRequest = { method?: string; body?: unknown; rawBody?: BodyInit; headers?: Record<string, string>; text?: true; bytes?: true };
+type Call = <Said>(url: string, request?: CallRequest) => Promise<Said>;
 type Read = { words: string; cut: boolean };
-// The most of a file Sidebots downloads, which is the most Google exports of one of its own.
+type Binary = { bytes: Uint8Array; cut: boolean; contentType: string };
+type ToolContext = { agentHome?: string; signal?: AbortSignal; extractPdf?: typeof extractPdfText; checkAllowed?: () => string | null };
+
 const READ_BYTES = 10 * 1024 * 1024;
-/** The words an answer carries, up to READ_BYTES of them, reading no further. */
-async function wordsIn(response: Response): Promise<Read> {
+const DOWNLOAD_BYTES = 25 * 1024 * 1024;
+
+async function bytesIn(response: Response, limit = READ_BYTES): Promise<Binary> {
   const chunks: Uint8Array[] = [];
   let had = 0;
   const reader = response.body?.getReader();
-  while (reader && had <= READ_BYTES) {
+  while (reader && had <= limit) {
     const { done, value } = await reader.read();
     if (done) break;
     chunks.push(value);
     had += value.length;
   }
   await reader?.cancel().catch(() => undefined);
-  // A cut can split a character, which then reads as one that can't be shown.
-  return { words: new TextDecoder().decode(Buffer.concat(chunks).subarray(0, READ_BYTES)).replace(/\uFFFD$/, ""), cut: had > READ_BYTES };
+  return {
+    bytes: new Uint8Array(Buffer.concat(chunks).subarray(0, limit)),
+    cut: had > limit,
+    contentType: response.headers.get("content-type") ?? "",
+  };
 }
 
-/**
- * A tool an app gives the agents: its name, what the agent is told it does,
- * what it takes, and what it does through `call`, in words the agent reads. A
- * tool that is `checked` acts as the person: it changes something in the app
- * or speaks as them, as sending a mail does.
- */
+async function wordsIn(response: Response): Promise<Read> {
+  const { bytes, cut } = await bytesIn(response, READ_BYTES);
+  // A cut can split a character, which then reads as one that can't be shown.
+  return { words: new TextDecoder().decode(bytes).replace(/\uFFFD$/, ""), cut };
+}
+
+function saveAttachment(agentHome: string | undefined, rawName: string, data: Uint8Array): string {
+  if (!agentHome) throw new Told("No agent folder is available to save this file.");
+  const homeReal = realpathSync(agentHome);
+  const dir = join(homeReal, "attachments");
+  mkdirSync(dir, { recursive: true });
+  const stat = lstatSync(dir);
+  const dirReal = realpathSync(dir);
+  const rel = relative(homeReal, dirReal);
+  if (!stat.isDirectory() || stat.isSymbolicLink() || rel.startsWith("..") || rel.includes("..")) {
+    throw new Told("The agent's attachments folder is unavailable.");
+  }
+  const cleaned = basename(rawName || "file").replace(/[^\w.-]+/g, "_").replace(/^\.+/, "") || "file";
+  const ext = extname(cleaned);
+  const stem = ext ? cleaned.slice(0, -ext.length) : cleaned;
+  for (let i = 1; i <= 1000; i++) {
+    const candidate = i === 1 ? cleaned : `${stem}-${i}${ext}`;
+    try {
+      writeFileSync(join(dirReal, candidate), data, { flag: "wx", mode: 0o600 });
+      return `attachments/${candidate}`;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw error;
+    }
+  }
+  throw new Told("Couldn't find a free filename in attachments/.");
+}
+
+export type ZipEntry = { name: string; method: number; compressedSize: number; uncompressedSize: number; localHeaderOffset: number };
+
+/** Lists entries from a ZIP central directory without decompressing any payload. */
+export function listZipEntries(zip: Uint8Array): ZipEntry[] {
+  const buf = Buffer.from(zip);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) return [];
+  const totalEntries = buf.readUInt16LE(eocd + 10);
+  let offset = buf.readUInt32LE(eocd + 16);
+  const entries: ZipEntry[] = [];
+  for (let i = 0; i < totalEntries && offset + 46 <= buf.length; i++) {
+    if (buf.readUInt32LE(offset) !== 0x02014b50) break;
+    const method = buf.readUInt16LE(offset + 10);
+    const compressedSize = buf.readUInt32LE(offset + 20);
+    const uncompressedSize = buf.readUInt32LE(offset + 24);
+    const nameLen = buf.readUInt16LE(offset + 28);
+    const extraLen = buf.readUInt16LE(offset + 30);
+    const commentLen = buf.readUInt16LE(offset + 32);
+    const localHeaderOffset = buf.readUInt32LE(offset + 42);
+    const name = buf.subarray(offset + 46, offset + 46 + nameLen).toString("utf8");
+    offset += 46 + nameLen + extraLen + commentLen;
+    if (!name.endsWith("/")) entries.push({ name, method, compressedSize, uncompressedSize, localHeaderOffset });
+  }
+  return entries;
+}
+
+/** Decompresses a single ZIP entry with a strict maximum expanded-size budget. */
+export function extractZipEntry(zip: Uint8Array, entry: ZipEntry, maxBytes = READ_BYTES): string | null {
+  const buf = Buffer.from(zip);
+  if (entry.localHeaderOffset + 30 > buf.length || buf.readUInt32LE(entry.localHeaderOffset) !== 0x04034b50) return null;
+  const localNameLen = buf.readUInt16LE(entry.localHeaderOffset + 26);
+  const localExtraLen = buf.readUInt16LE(entry.localHeaderOffset + 28);
+  const dataStart = entry.localHeaderOffset + 30 + localNameLen + localExtraLen;
+  if (dataStart + entry.compressedSize > buf.length) return null;
+  const slice = buf.subarray(dataStart, dataStart + entry.compressedSize);
+  try {
+    if (entry.method === 0) {
+      if (slice.length > maxBytes) return null;
+      return slice.toString("utf8");
+    }
+    if (entry.method === 8) {
+      const inflated = inflateRawSync(slice, { maxOutputLength: maxBytes });
+      return inflated.toString("utf8");
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 type AppTool<Input extends z.ZodRawShape = z.ZodRawShape> = {
   name: string;
   description: string;
   checked?: "acts";
   input: Input;
-  run(input: z.infer<z.ZodObject<Input>>, call: Call): Promise<string>;
+  run(input: z.infer<z.ZodObject<Input>>, call: Call, context: ToolContext): Promise<string>;
 };
 const define = <Input extends z.ZodRawShape>(tool: AppTool<Input>): AppTool => tool as AppTool;
 
+const ACCOUNT = {
+  account: z.string().optional().describe("Which connected account to use, by email address. Leave out for the default account."),
+};
+
 const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
-// The most of a mail's words an agent is given.
 const MAIL_CHARS = 40_000;
-type Part = { mimeType?: string; filename?: string; headers?: { name: string; value: string }[]; body?: { data?: string }; parts?: Part[] };
+type Part = {
+  mimeType?: string;
+  filename?: string;
+  headers?: { name: string; value: string }[];
+  body?: { data?: string; attachmentId?: string; size?: number };
+  parts?: Part[];
+};
 type Mail = { id: string; threadId: string; labelIds?: string[]; snippet?: string; payload?: Part };
 
 const header = (mail: Mail, name: string) => mail.payload?.headers?.find((each) => each.name.toLowerCase() === name.toLowerCase())?.value ?? "";
-/** The headers a mail has among `names`, a line each. */
 const headers = (mail: Mail, names: string[]) => names.flatMap((name) => (header(mail, name) ? [`${name}: ${header(mail, name)}`] : []));
 const everyPart = (part: Part): Part[] => [part, ...(part.parts ?? []).flatMap(everyPart)];
-/** Text with HTML's names for characters as the characters. */
 const unescaped = (text: string) =>
-  text.replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code))).replace(/&amp;/g, "&");
-/** A page of HTML as the words on it. */
+  text
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
+    .replace(/&amp;/g, "&");
 const wordsOn = (html: string) =>
   unescaped(
     html
@@ -138,39 +239,68 @@ const wordsOn = (html: string) =>
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-/** What a mail says: its plain text when it has some, and otherwise its HTML as words. */
+
 function mailWords(mail: Mail): string {
   const parts = everyPart(mail.payload ?? {}).filter((part) => !part.filename && part.body?.data);
-  // A mail can say what it says in several parts, as one does with a picture set between its paragraphs.
   const read = (type: string) => parts.filter((part) => part.mimeType === type).map((part) => Buffer.from(part.body!.data!, "base64url").toString().trim()).filter(Boolean).join("\n\n") || undefined;
   const page = read("text/html");
   const words = read("text/plain") ?? (page ? wordsOn(page) : "");
   return words.length > MAIL_CHARS ? `${words.slice(0, MAIL_CHARS)}\n\nThe mail goes on past here.` : words;
 }
+
 /** A search with each day it looks before or after as the instant that day starts by this machine's clock. Gmail reads a day alone as one that starts at midnight in California. */
 const byThisClock = (query: string) =>
   query.replace(/\b(after|before|newer|older):(\d{4})[/-](\d{1,2})[/-](\d{1,2})\b/gi, (_, word: string, year: string, month: string, day: string) => `${word}:${Math.floor(new Date(Number(year), Number(month) - 1, Number(day)).getTime() / 1000)}`);
 const searchMail = (call: Call, query: string, most: number) =>
   call<{ messages?: { id: string }[]; nextPageToken?: string }>(`${GMAIL}/messages?${new URLSearchParams({ q: byThisClock(query), maxResults: String(most) })}`);
-/** A value as one line of a mail's header. */
 const oneLine = (value: string) => value.replace(/[\r\n]+/g, " ").trim();
-/** A subject as a mail's header carries it: as it is in ASCII, and encoded otherwise. */
 const subjectLine = (subject: string) => (/^[\x20-\x7e]*$/.test(oneLine(subject)) ? oneLine(subject) : `=?UTF-8?B?${Buffer.from(oneLine(subject)).toString("base64")}?=`);
 
+async function buildRawMail(call: Call, input: { to: string[]; subject?: string; body: string; cc?: string[]; answers?: string }) {
+  if (input.to.length === 0) throw new Told("Say who the mail goes to.");
+  const answered = input.answers
+    ? await call<Mail>(`${GMAIL}/messages/${encodeURIComponent(input.answers)}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References&metadataHeaders=Subject`)
+    : undefined;
+  const id = answered && header(answered, "Message-ID");
+  // Gmail keeps an answer in a thread only under the subject of the mail it answers.
+  const about = answered ? header(answered, "Subject").replace(/^(?!re:)/i, "Re: ") : input.subject;
+  if (!about) throw new Told("Say the mail's subject.");
+  const head = [
+    `To: ${input.to.map(oneLine).join(", ")}`,
+    ...(input.cc?.length ? [`Cc: ${input.cc.map(oneLine).join(", ")}`] : []),
+    `Subject: ${subjectLine(about)}`,
+    ...(id ? [`In-Reply-To: ${id}`, `References: ${[header(answered, "References"), id].filter(Boolean).join(" ")}`] : []),
+    "MIME-Version: 1.0",
+    "Content-Type: text/plain; charset=utf-8",
+    "Content-Transfer-Encoding: base64",
+  ];
+  const raw = `${head.join("\r\n")}\r\n\r\n${Buffer.from(input.body).toString("base64").replace(/.{76}/g, "$&\r\n")}`;
+  return { raw: Buffer.from(raw).toString("base64url"), threadId: answered?.threadId, subject: about };
+}
+
+function isInsufficientScope(error: unknown): boolean {
+  if (!(error instanceof Told) || error.status !== 403) return false;
+  if (error.reasons.some((r) => r === "ACCESS_TOKEN_SCOPE_INSUFFICIENT" || r === "insufficientPermissions")) return true;
+  return /insufficient authentication scopes|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(error.message);
+}
+
+function scopeHint(connection: "gmail" | "drive", error: unknown): never {
+  if (isInsufficientScope(error)) {
+    const label = connection === "gmail" ? "drafting and triaging mail" : "creating files in Google Drive";
+    throw new Told(`${CONNECTIONS[connection].name} was connected without permission for ${label}. Call \`connect\` with \`${connection}\` and \`reconnect: true\` so the person can reconnect the same Google account with updated access.`);
+  }
+  throw error;
+}
+
 const CALENDAR = "https://www.googleapis.com/calendar/v3";
-// The most events one look at the calendars answers, and asks Google for of each calendar, and the most of an event's notes.
 const EVENTS_MOST = 50;
 const NOTES_CHARS = 300;
-/** A calendar in the person's list in Google Calendar: their own, which is `primary`, and each one they made, follow or were shared. `selected` is whether they have it ticked there, `summaryOverride` is the name they gave it, and `accessRole` is what they may do with its events. */
 type Calendar = { id: string; summary?: string; summaryOverride?: string; primary?: boolean; selected?: boolean; accessRole?: string };
 const nameOf = (calendar: Calendar) => calendar.summaryOverride ?? calendar.summary ?? "(No name)";
-/** Whether the person can read a calendar's events and not change them, as with one they follow. */
 const readOnly = (calendar: Calendar) => calendar.accessRole === "reader" || calendar.accessRole === "freeBusyReader";
-/** The person's own calendar, by the name Google has for it whoever asks. */
 const OWN: Calendar = { id: "primary", primary: true };
-/** The person's calendars in Google Calendar, ticked or not. */
 const calendarsOf = async (call: Call) => (await call<{ items?: Calendar[] }>(`${CALENDAR}/users/me/calendarList?maxResults=250`)).items ?? [];
-/** The calendar an agent named, by its id or by its name when one calendar has it. With none named it is the person's own. */
+
 async function calendarNamed(call: Call, named?: string): Promise<Calendar> {
   const wanted = named?.trim();
   if (!wanted || wanted === OWN.id) return OWN;
@@ -180,9 +310,7 @@ async function calendarNamed(call: Call, named?: string): Promise<Calendar> {
   if (!found) throw new Told(`The person has no one calendar called ${wanted}. Their calendars: ${calendars.map((calendar) => `${nameOf(calendar)} (id ${calendar.id})`).join(", ")}.`);
   return found;
 }
-/** Where Google keeps a calendar's events. */
 const eventsOf = (calendar: Calendar) => `${CALENDAR}/calendars/${encodeURIComponent(calendar.id)}/events`;
-/** The zone of this machine's clock, which Google is asked to answer an event's times in. */
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 type Moment = { date?: string | null; dateTime?: string | null };
 type Event = {
@@ -202,16 +330,13 @@ type Event = {
 };
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-/** A time as an agent writes one, as an instant. A time with no zone is this machine's own, and a day alone is the start of it. */
 function instant(time: string, name: string): string {
   const at = new Date(DAY.test(time) ? `${time}T00:00` : time);
   if (Number.isNaN(at.getTime())) throw new Told(`${name} must be a time such as 2026-11-16T17:00.`);
   return at.toISOString();
 }
-/** When an event starts or ends, as Google takes it: a day alone for an event that takes whole days, and otherwise an instant. Naming the other as null changes an event from one to the other. */
 const moment = (time: string, name: string) => (DAY.test(time) ? { date: time, dateTime: null } : { date: null, dateTime: instant(time, name) });
 type EventChanges = { title?: string; start?: string; end?: string; place?: string; notes?: string; guests?: string[] };
-/** An event as Google takes one, from the parts of it an agent gave. */
 const eventOf = ({ title, start, end, place, notes, guests }: EventChanges) => ({
   ...(title !== undefined && { summary: title }),
   ...(start !== undefined && { start: moment(start, "start") }),
@@ -234,9 +359,7 @@ function eventTime(start?: Moment, end?: Moment) {
   return new Intl.DateTimeFormat("en-GB", { ...date, hour: "numeric", minute: "2-digit", hour12: true }).formatRange(from, to);
 }
 
-/** When an event starts, as a number to sort by. One that takes whole days starts with its first day, by this machine's clock. */
 const starts = (event: Event) => Date.parse(event.start?.dateTime ?? `${event.start?.date}T00:00`);
-/** An event as an agent reads it, on the calendar it is on, with its notes cut to `notes` characters. One on a calendar that isn't the person's own names the calendar. Google marks as `self` the guest whose calendar an event is on, who is the person only on their own. */
 const eventLines = (event: Event, calendar: Calendar, notes = NOTES_CHARS) => {
   const join = event.hangoutLink ?? event.conferenceData?.entryPoints?.find((entry) => entry.entryPointType === "video")?.uri;
   return [
@@ -263,6 +386,7 @@ async function eventsBetween(call: Call, since: string, until: string, text?: st
   const failed = answers.flatMap((answer, at) => (answer.status === "rejected" ? [{ on: looked[at], why: answer.reason as unknown }] : []));
   if (failed.length && failed.length === looked.length) throw failed[0].why;
   const found = answers.flatMap((answer, at) => (answer.status === "fulfilled" ? [{ on: looked[at], ...answer.value }] : []));
+  // Deduplicate shared events appearing across multiple calendars (preferring the person's primary calendar copy).
   const told = new Set<string>();
   const events = found
     .sort((one, other) => Number(other.on.primary ?? false) - Number(one.on.primary ?? false))
@@ -283,9 +407,13 @@ const EVENT_PARTS = {
   guests: z.array(z.string()).optional().describe("Who is invited, each an email address. Google mails each of them the invitation."),
 };
 const WHEN = "as YYYY-MM-DDTHH:MM by this machine's clock, or as YYYY-MM-DD for an event that takes whole days";
-const ON = { calendar: z.string().optional().describe("The calendar the event is on: its id or its name, as calendar_events and calendar_list give them. Leave it out for the person's own calendar.") };
+const ON = {
+  calendar: z.string().optional().describe("The calendar the event is on: its id or its name, as calendar_events and calendar_list give them. Leave it out for the person's own calendar."),
+  ...ACCOUNT,
+};
 
 const DRIVE = "https://www.googleapis.com/drive/v3";
+const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3";
 const FILE_CHARS = 40_000;
 type DriveFile = { id: string; name?: string; mimeType?: string; modifiedTime?: string; webViewLink?: string; owners?: { displayName?: string; emailAddress?: string }[]; shortcutDetails?: { targetId?: string } };
 const FILE_FIELDS = "id,name,mimeType,modifiedTime,webViewLink,owners(displayName,emailAddress),shortcutDetails(targetId)";
@@ -299,6 +427,11 @@ const KINDS = {
   folder: ["Folder", `${GOOGLE_TYPE}folder`],
 } as const;
 const EXPORTS: Record<string, string> = { [KINDS.doc[1]]: "text/markdown", [KINDS.sheet[1]]: "text/csv", [KINDS.slides[1]]: "text/plain" };
+const DOWNLOAD_EXPORTS: Record<string, { mimeType: string; ext: string }> = {
+  [KINDS.doc[1]]: { mimeType: "application/pdf", ext: ".pdf" },
+  [KINDS.sheet[1]]: { mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ext: ".xlsx" },
+  [KINDS.slides[1]]: { mimeType: "application/pdf", ext: ".pdf" },
+};
 const isText = (type = "") => type.startsWith("text/") || /^application\/(json|xml|x-yaml|yaml|javascript|x-sh)$/.test(type);
 const quoted = (text: string) => `'${text.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 const fileLines = (file: DriveFile) =>
@@ -313,15 +446,31 @@ const fileLines = (file: DriveFile) =>
     .filter(Boolean)
     .join("\n");
 
-/**
- * What Sidebots knows of each connection: whose app it is, what its sign-in
- * asks that maker to allow, and the tools it gives the agents, or `server`,
- * where its maker serves them.
- */
-const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[]; server?: string }> = {
+function sheetHtmlToTsv(html: string): string {
+  const rows: string[] = [];
+  for (const rowMatch of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    // Skip <th> row-number headers emitted by Google Sheets HTML export; read <td> data cells only.
+    const cells = [...rowMatch[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((m) =>
+      unescaped(m[1].replace(/<br\s*\/?>/gi, " ").replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim(),
+    );
+    if (cells.some(Boolean)) rows.push(cells.join("\t"));
+  }
+  return rows.join("\n") || wordsOn(html);
+}
+
+function hasOtherGmailMods(input: { archive?: boolean; mark_read?: boolean; mark_unread?: boolean; star?: boolean; unstar?: boolean; add_labels?: string[]; remove_labels?: string[] }): boolean {
+  return Boolean(input.archive || input.mark_read || input.mark_unread || input.star || input.unstar || input.add_labels?.length || input.remove_labels?.length);
+}
+
+type OAuthConnection = "gmail" | "calendar" | "drive" | "notion";
+
+const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scopes: string[]; requiredScopes?: string[]; anyScopeOf?: string[]; tools: AppTool[]; server?: string }> = {
   gmail: {
     maker: "google",
-    scopes: ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.send"],
+    multiAccount: true,
+    scopes: ["https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.send"],
+    requiredScopes: ["https://www.googleapis.com/auth/gmail.send"],
+    anyScopeOf: ["https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.readonly"],
     tools: [
       define({
         name: "gmail_search",
@@ -329,6 +478,7 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
         input: {
           query: z.string().describe("What to look for, in the words Gmail's own search takes, such as `from:anna newer_than:7d`, `is:unread` or `subject:invoice`"),
           most: z.number().optional().describe("How many to answer at most, up to 25. 10 when left out."),
+          ...ACCOUNT,
         },
         run: async ({ query, most = 10 }, call) => {
           const { messages = [], nextPageToken } = await searchMail(call, query, Math.min(Math.max(Math.trunc(most), 1), 25));
@@ -342,12 +492,127 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
       }),
       define({
         name: "gmail_read",
-        description: "Read one mail in the person's Gmail in full: who it is from and to, where it asks for answers to go, its subject, its date, what it says and the names of the files sent with it.",
-        input: { id: z.string().describe("The mail's id, as gmail_search gives it") },
+        description: "Read one mail in the person's Gmail in full: who it is from and to, where it asks for answers to go, its subject, its date, what it says and the files sent with it (with attachment_id so you can download them with gmail_attachment).",
+        input: {
+          id: z.string().describe("The mail's id, as gmail_search gives it"),
+          ...ACCOUNT,
+        },
         run: async ({ id }, call) => {
           const mail = await call<Mail>(`${GMAIL}/messages/${encodeURIComponent(id)}?format=full`);
-          const files = everyPart(mail.payload ?? {}).flatMap((part) => (part.filename ? [part.filename] : []));
-          return [...headers(mail, ["From", "Reply-To", "To", "Cc", "Subject", "Date"]), ...(files.length ? [`Files: ${files.join(", ")}`] : []), "", mailWords(mail)].join("\n");
+          const files = everyPart(mail.payload ?? {}).flatMap((part) => {
+            if (!part.filename) return [];
+            if (!part.body?.attachmentId) return [part.filename];
+            const details = [part.mimeType, part.body?.size ? `${Math.max(1, Math.round(part.body.size / 1024))} KB` : "", `attachment_id ${part.body.attachmentId}`].filter(Boolean);
+            return [`${part.filename} (${details.join(", ")})`];
+          });
+          return [...headers(mail, ["From", "Reply-To", "To", "Cc", "Subject", "Date"]), ...(files.length ? [`Files: ${files.join("; ")}`] : []), "", mailWords(mail)].join("\n");
+        },
+      }),
+      define({
+        name: "gmail_attachment",
+        description: "Download an attachment from a Gmail message into your home folder (`attachments/`) so you can read, inspect or send it. Get the attachment_id from gmail_read.",
+        input: {
+          id: z.string().describe("The mail's id"),
+          attachment_id: z.string().describe("The attachment_id from gmail_read"),
+          filename: z.string().optional().describe("Suggested filename for the saved attachment"),
+          ...ACCOUNT,
+        },
+        run: async ({ id, attachment_id, filename }, call, context) => {
+          const data = await call<{ data?: string; size?: number }>(`${GMAIL}/messages/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attachment_id)}`);
+          if (!data.data) throw new Told("That attachment has no data.");
+          const bytes = new Uint8Array(Buffer.from(data.data, "base64url"));
+          if (bytes.byteLength > DOWNLOAD_BYTES) throw new Told("That attachment is larger than the 25 MB download limit.");
+          const saved = saveAttachment(context.agentHome, filename ?? `attachment-${id.slice(0, 8)}`, bytes);
+          return `Saved attachment to ${saved} (${bytes.byteLength.toLocaleString("en")} bytes).`;
+        },
+      }),
+      define({
+        name: "gmail_draft",
+        description: "Save a draft email in the person's Gmail without sending it. Great for preparing replies for the person to review.",
+        checked: "acts",
+        input: {
+          to: z.array(z.string()).describe("Who it goes to, each an email address"),
+          subject: z.string().optional().describe("The mail's subject. Leave it out of an answer, which takes the subject of the mail it answers."),
+          body: z.string().describe("What the mail says, as plain text"),
+          cc: z.array(z.string()).optional().describe("Who gets a copy, each an email address"),
+          answers: z.string().optional().describe("The id of the mail this draft answers, so it joins that thread."),
+          ...ACCOUNT,
+        },
+        run: async ({ to, subject, body, cc = [], answers }, call) => {
+          const built = await buildRawMail(call, { to, subject, body, cc, answers });
+          try {
+            const draft = await call<{ id: string }>(`${GMAIL}/drafts`, {
+              method: "POST",
+              body: { message: { raw: built.raw, ...(built.threadId && { threadId: built.threadId }) } },
+            });
+            return `Saved draft ${draft.id} ("${built.subject}") for ${[...to, ...cc].map(oneLine).join(", ")}.`;
+          } catch (error) {
+            scopeHint("gmail", error);
+          }
+        },
+      }),
+      define({
+        name: "gmail_modify",
+        description: "Triage emails in the person's Gmail: archive, mark read or unread, star or unstar, add or remove labels, or move to trash (not combined with other changes). Accepts up to 25 message ids.",
+        checked: "acts",
+        input: {
+          ids: z.array(z.string().trim().min(1)).min(1).max(25).describe("Message ids to update, from gmail_search"),
+          archive: z.boolean().optional().describe("True to archive (remove INBOX label)"),
+          mark_read: z.boolean().optional().describe("True to mark as read"),
+          mark_unread: z.boolean().optional().describe("True to mark as unread"),
+          star: z.boolean().optional().describe("True to star"),
+          unstar: z.boolean().optional().describe("True to unstar"),
+          add_labels: z.array(z.string().trim().min(1)).optional().describe("Label names or ids to add"),
+          remove_labels: z.array(z.string().trim().min(1)).optional().describe("Label names or ids to remove"),
+          trash: z.boolean().optional().describe("True to move to Trash. Cannot be combined with other modifications."),
+          ...ACCOUNT,
+        },
+        run: async ({ ids, archive, mark_read, mark_unread, star, unstar, add_labels = [], remove_labels = [], trash }, call) => {
+          if (trash && hasOtherGmailMods({ archive, mark_read, mark_unread, star, unstar, add_labels, remove_labels })) {
+            throw new Told("Don't combine trash with other modifications. Move to Trash on its own, or update labels without trash.");
+          }
+          try {
+            if (trash) {
+              const settled = await Promise.allSettled(ids.map((id) => call(`${GMAIL}/messages/${encodeURIComponent(id)}/trash`, { method: "POST" })));
+              const failures: string[] = [];
+              let trashed = 0;
+              for (let i = 0; i < settled.length; i++) {
+                const res = settled[i];
+                if (res.status === "fulfilled") trashed++;
+                else {
+                  if (isInsufficientScope(res.reason)) throw res.reason;
+                  failures.push(`${ids[i]}: ${res.reason instanceof Error ? res.reason.message : String(res.reason)}`);
+                }
+              }
+              if (failures.length === 0) return `Moved ${trashed} ${trashed === 1 ? "email" : "emails"} to Trash.`;
+              return `Moved ${trashed} of ${ids.length} emails to Trash. Failed: ${failures.join("; ")}.`;
+            }
+            const add = new Set<string>();
+            const remove = new Set<string>();
+            if (archive) remove.add("INBOX");
+            if (mark_read) remove.add("UNREAD");
+            if (mark_unread) add.add("UNREAD");
+            if (star) add.add("STARRED");
+            if (unstar) remove.add("STARRED");
+            if (add_labels.length || remove_labels.length) {
+              const { labels = [] } = await call<{ labels?: { id: string; name: string }[] }>(`${GMAIL}/labels`);
+              const resolveLabel = (wanted: string) => {
+                const hit = labels.find((l) => l.id === wanted || l.name.toLowerCase() === wanted.toLowerCase());
+                if (!hit) throw new Told(`No Gmail label named "${wanted}".`);
+                return hit.id;
+              };
+              for (const name of add_labels) add.add(resolveLabel(name));
+              for (const name of remove_labels) remove.add(resolveLabel(name));
+            }
+            if (!add.size && !remove.size) throw new Told("Specify at least one change: archive, mark_read, mark_unread, star, unstar, add_labels, remove_labels or trash.");
+            await call(`${GMAIL}/messages/batchModify`, {
+              method: "POST",
+              body: { ids, addLabelIds: [...add], removeLabelIds: [...remove] },
+            });
+            return `Updated ${ids.length} ${ids.length === 1 ? "email" : "emails"}.`;
+          } catch (error) {
+            scopeHint("gmail", error);
+          }
         },
       }),
       define({
@@ -360,25 +625,11 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
           body: z.string().describe("What the mail says, as plain text"),
           cc: z.array(z.string()).optional().describe("Who gets a copy, each an email address"),
           answers: z.string().optional().describe("The id of the mail this one answers, as gmail_search gives it. The mail then joins that one's thread."),
+          ...ACCOUNT,
         },
         run: async ({ to, subject, body, cc = [], answers }, call) => {
-          if (to.length === 0) throw new Told("Say who the mail goes to.");
-          const answered = answers ? await call<Mail>(`${GMAIL}/messages/${encodeURIComponent(answers)}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References&metadataHeaders=Subject`) : undefined;
-          const id = answered && header(answered, "Message-ID");
-          // Gmail keeps an answer in a thread only under the subject of the mail it answers.
-          const about = answered ? header(answered, "Subject").replace(/^(?!re:)/i, "Re: ") : subject;
-          if (!about) throw new Told("Say the mail's subject.");
-          const head = [
-            `To: ${to.map(oneLine).join(", ")}`,
-            ...(cc.length ? [`Cc: ${cc.map(oneLine).join(", ")}`] : []),
-            `Subject: ${subjectLine(about)}`,
-            ...(id ? [`In-Reply-To: ${id}`, `References: ${[header(answered, "References"), id].filter(Boolean).join(" ")}`] : []),
-            "MIME-Version: 1.0",
-            "Content-Type: text/plain; charset=utf-8",
-            "Content-Transfer-Encoding: base64",
-          ];
-          const raw = `${head.join("\r\n")}\r\n\r\n${Buffer.from(body).toString("base64").replace(/.{76}/g, "$&\r\n")}`;
-          await call(`${GMAIL}/messages/send`, { method: "POST", body: { raw: Buffer.from(raw).toString("base64url"), ...(answered && { threadId: answered.threadId }) } });
+          const built = await buildRawMail(call, { to, subject, body, cc, answers });
+          await call(`${GMAIL}/messages/send`, { method: "POST", body: { raw: built.raw, ...(built.threadId && { threadId: built.threadId }) } });
           return `Sent to ${[...to, ...cc].map(oneLine).join(", ")}.`;
         },
       }),
@@ -386,7 +637,7 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
   },
   calendar: {
     maker: "google",
-    // The first is for the events of every calendar, and the second for which calendars the person has.
+    multiAccount: true,
     scopes: ["https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar.calendarlist.readonly"],
     tools: [
       define({
@@ -398,6 +649,7 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
           to: z.string().describe("The end of the time to look in, written the same way"),
           text: z.string().optional().describe("Words the events have in them"),
           calendar: z.string().optional().describe("The one calendar to look at, ticked or not: its id or its name. Leave it out for every calendar the person has ticked."),
+          ...ACCOUNT,
         },
         run: async ({ from, to, text, calendar }, call) => {
           const { events, more, failed, unticked } = await eventsBetween(call, instant(from, "from"), instant(to, "to"), text, calendar);
@@ -418,7 +670,7 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
       define({
         name: "calendar_list",
         description: "List the person's calendars in Google Calendar: each with its name and its id, and whether it is their own, whether they have it ticked there, and whether its events can only be read.",
-        input: {},
+        input: { ...ACCOUNT },
         run: async (_, call) =>
           (await calendarsOf(call))
             .map((calendar) => [nameOf(calendar), `id ${calendar.id}`, calendar.primary && "the person's own", calendar.selected ? "ticked" : "unticked", readOnly(calendar) && "read only"].filter(Boolean).join(", "))
@@ -435,7 +687,7 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
           ...ON,
           ...EVENT_PARTS,
         },
-        run: async ({ calendar, ...event }, call) => {
+        run: async ({ calendar, account: _account, ...event }, call) => {
           const added = await call<Event>(`${eventsOf(await calendarNamed(call, calendar))}?sendUpdates=all`, { method: "POST", body: eventOf(event) });
           return `Added, as event ${added.id}: ${added.htmlLink}`;
         },
@@ -453,7 +705,7 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
           ...EVENT_PARTS,
           guests: z.array(z.string()).optional().describe("Everyone who is invited from now on, each an email address. It takes the place of the whole list, so name those who stay too."),
         },
-        run: async ({ id, calendar, ...changes }, call) => {
+        run: async ({ id, calendar, account: _account, ...changes }, call) => {
           const on = await calendarNamed(call, calendar);
           return eventLines(await call<Event>(`${eventsOf(on)}/${encodeURIComponent(id)}?sendUpdates=all`, { method: "PATCH", body: eventOf(changes) }), on);
         },
@@ -472,17 +724,20 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
   },
   drive: {
     maker: "google",
-    scopes: ["https://www.googleapis.com/auth/drive.readonly"],
+    multiAccount: true,
+    scopes: ["https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/drive.file"],
+    requiredScopes: ["https://www.googleapis.com/auth/drive.readonly"],
     tools: [
       define({
         name: "drive_search",
         description:
-          "Search the person's Google Drive, their own files and the shared drives they are in. Answers the files that match, each with its id, its name, its kind, when it last changed, who owns it and its link, and says when more match than it answers. With no words, answers the files changed most lately. Read one with drive_read.",
+          "Search the person's Google Drive, their own files and the shared drives they are in. Answers the files that match, each with its id, its name, its kind, when it last changed, who owns it and its link, and says when more match than it answers. With no words, answers the files changed most lately. Read one with drive_read or download it with drive_download.",
         input: {
           text: z.string().optional().describe("Words in the file's name or in what it says"),
           kind: z.enum(Object.keys(KINDS) as [keyof typeof KINDS, ...(keyof typeof KINDS)[]]).optional().describe("Keep to one kind of file"),
           folder: z.string().optional().describe("A folder's id, as this search gives it, to look only at what is in that folder"),
           most: z.number().optional().describe("How many to answer at most, up to 25. 10 when left out."),
+          ...ACCOUNT,
         },
         run: async ({ text, kind, folder, most = 10 }, call) => {
           const q = ["trashed = false", text?.trim() && `fullText contains ${quoted(text.trim())}`, kind && `mimeType = '${KINDS[kind][1]}'`, folder?.trim() && `${quoted(folder.trim())} in parents`].filter(Boolean).join(" and ");
@@ -503,20 +758,50 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
       }),
       define({
         name: "drive_read",
-        description: `Read one file in the person's Google Drive: a Google Doc as Markdown, the first tab of a Google Sheet as CSV, the words of Google Slides, or a text file such as a CSV or JSON, ${FILE_CHARS.toLocaleString("en")} characters at a time. Other files, such as a PDF or an image, answer only what the file is and its link.`,
+        description: `Read one file in the person's Google Drive: a Google Doc as Markdown, a Google Sheet (pass \`list_tabs: true\` to list tabs or \`sheet\` to read a named tab), Google Slides, a PDF (extracted text on Mac), or a text file such as CSV or JSON, ${FILE_CHARS.toLocaleString("en")} characters at a time. For images or other binary files, use drive_download.`,
         input: {
           id: z.string().describe("The file's id, as drive_search gives it"),
           from: z.number().optional().describe("Where to start reading, in characters, as the last read of the file said. 0 when left out."),
+          sheet: z.string().optional().describe("For a Google Sheet, the tab name to read. Leave out for the first tab."),
+          list_tabs: z.boolean().optional().describe("For a Google Sheet, set true to list all tab names."),
+          ...ACCOUNT,
         },
-        run: async ({ id, from = 0 }, call) => {
+        run: async ({ id, from = 0, sheet, list_tabs }, call, context) => {
           const about = (fileId: string) => call<DriveFile>(`${DRIVE}/files/${encodeURIComponent(fileId)}?${new URLSearchParams({ fields: FILE_FIELDS, ...EVERY_DRIVE })}`);
           const named = await about(id);
           const file = named.shortcutDetails?.targetId ? await about(named.shortcutDetails.targetId) : named;
           const at = `${DRIVE}/files/${encodeURIComponent(file.id)}`;
           const type = file.mimeType ?? "";
           if (type === KINDS.folder[1]) return `${fileLines(file)}\n\nThis is a folder. See what is in it with drive_search and its id as \`folder\`.`;
+          if (type === KINDS.pdf[1]) {
+            const binary = await call<Binary>(`${at}?${new URLSearchParams({ alt: "media", ...EVERY_DRIVE })}`, { bytes: true });
+            const start = Math.max(0, Math.trunc(from));
+            const extractor = context.extractPdf ?? extractPdfText;
+            const extracted = await extractor(binary.bytes, start, context.signal);
+            if (!extracted) return `${fileLines(file)}\n\nCouldn't extract text from this PDF. Use drive_download to save it locally or open it at its link.`;
+            const after = extracted.hasMore ? `The PDF goes on. Read on with from ${extracted.nextFrom}.` : binary.cut ? "The PDF goes on past the download limit." : undefined;
+            return [fileLines(file), `Pages: ${extracted.pages}`, start ? `From character ${start}:` : undefined, extracted.text || "(No selectable text in this PDF.)", after].filter((line) => line !== undefined).join("\n\n");
+          }
+          if (type === KINDS.sheet[1] && (list_tabs || sheet?.trim())) {
+            const zip = await call<Binary>(`${at}/export?${new URLSearchParams({ mimeType: "application/zip" })}`, { bytes: true });
+            const entries = listZipEntries(zip.bytes).filter((entry) => /\.html?$/i.test(entry.name));
+            if (!entries.length) return `${fileLines(file)}\n\nCouldn't read individual tabs. Leave \`sheet\` and \`list_tabs\` out to read the first tab as CSV.`;
+            const tabNames = entries.map((t) => basename(t.name).replace(/\.html?$/i, ""));
+            if (list_tabs) {
+              return [fileLines(file), `Tabs (${tabNames.length}): ${tabNames.join(", ")}`].join("\n\n");
+            }
+            const idx = tabNames.findIndex((name) => name.toLowerCase() === sheet!.trim().toLowerCase());
+            if (idx < 0) return `${fileLines(file)}\n\nNo tab named "${sheet}". Available tabs: ${tabNames.join(", ")}.`;
+            const html = extractZipEntry(zip.bytes, entries[idx], READ_BYTES);
+            if (html === null) return `${fileLines(file)}\n\nThat tab exceeds the 10 MB reading limit. Use drive_download to save the spreadsheet locally.`;
+            const words = sheetHtmlToTsv(html);
+            const start = Math.min(Math.max(Math.trunc(from), 0), words.length);
+            const end = start + FILE_CHARS;
+            const after = end < words.length ? `The tab goes on. Read on with from ${end}.` : `Tab "${tabNames[idx]}" of ${tabNames.length} (${tabNames.join(", ")}).`;
+            return [fileLines(file), `Tab: ${tabNames[idx]}`, start ? `From character ${start}:` : undefined, words.slice(start, end), after].filter((line) => line !== undefined).join("\n\n");
+          }
           const exported = EXPORTS[type];
-          if (!exported && !isText(type)) return `${fileLines(file)}\n\nSidebots can't read this kind of file as words. The person can open it at its link.`;
+          if (!exported && !isText(type)) return `${fileLines(file)}\n\nSidebots can't read this kind of file as words. Use drive_download to save a copy locally, or open it at its link.`;
           const read = await call<Read>(exported ? `${at}/export?${new URLSearchParams({ mimeType: exported })}` : `${at}?${new URLSearchParams({ alt: "media", ...EVERY_DRIVE })}`, { text: true });
           const words = read.words.replace(/<?data:image\/[\w.+-]+;base64,[\w+/=]+>?/g, "(a picture)");
           const start = Math.min(Math.max(Math.trunc(from), 0), words.length);
@@ -524,138 +809,272 @@ const APPS: Record<Connection, { maker: Maker; scopes: string[]; tools: AppTool[
           const after =
             end < words.length ? `The file goes on. Read on with from ${end}.`
             : read.cut ? "The file goes on, past the 10 MB that Sidebots reads of a file."
-            : type === KINDS.sheet[1] ? "That is the sheet's first tab. The person can open the rest at its link."
+            : type === KINDS.sheet[1] ? "That is the sheet's first tab. Pass `list_tabs: true` to list all tabs, or `sheet` with a tab name to read another tab."
             : undefined;
           return [fileLines(file), start ? `From character ${start}:` : undefined, words.slice(start, end), after].filter((line) => line !== undefined).join("\n\n");
         },
       }),
+      define({
+        name: "drive_download",
+        description: "Download a file from Google Drive into your home folder (`attachments/`) so you can inspect images, PDFs, spreadsheets or send them with send_files. Google Docs/Slides export as PDF; Google Sheets export as XLSX.",
+        input: {
+          id: z.string().describe("The file's id, as drive_search gives it"),
+          filename: z.string().optional().describe("Optional local filename"),
+          ...ACCOUNT,
+        },
+        run: async ({ id, filename }, call, context) => {
+          const about = (fileId: string) => call<DriveFile>(`${DRIVE}/files/${encodeURIComponent(fileId)}?${new URLSearchParams({ fields: FILE_FIELDS, ...EVERY_DRIVE })}`);
+          const named = await about(id);
+          const file = named.shortcutDetails?.targetId ? await about(named.shortcutDetails.targetId) : named;
+          const type = file.mimeType ?? "";
+          if (type === KINDS.folder[1]) throw new Told("That is a folder, not a file.");
+          const exportInfo = DOWNLOAD_EXPORTS[type];
+          const at = `${DRIVE}/files/${encodeURIComponent(file.id)}`;
+          const binary = await call<Binary>(
+            exportInfo ? `${at}/export?${new URLSearchParams({ mimeType: exportInfo.mimeType })}` : `${at}?${new URLSearchParams({ alt: "media", ...EVERY_DRIVE })}`,
+            { bytes: true },
+          );
+          if (binary.cut) throw new Told("That file is larger than the 25 MB download limit.");
+          const defaultName = (file.name || `drive-${file.id.slice(0, 8)}`) + (exportInfo && !file.name?.endsWith(exportInfo.ext) ? exportInfo.ext : "");
+          const saved = saveAttachment(context.agentHome, filename ?? defaultName, binary.bytes);
+          return `Downloaded "${file.name ?? file.id}" to ${saved} (${binary.bytes.byteLength.toLocaleString("en")} bytes).`;
+        },
+      }),
+      define({
+        name: "drive_create",
+        description: "Create a new file in the person's Google Drive: a Google Doc (`doc`), plain text/Markdown (`text`), or CSV (`csv`).",
+        checked: "acts",
+        input: {
+          name: z.string().trim().min(1).describe("Name of the new file"),
+          content: z.string().describe("Text, Markdown or CSV content of the file"),
+          kind: z.enum(["doc", "text", "csv"]).optional().describe("File type: `doc` (Google Doc, default), `text` (plain text/Markdown), or `csv`"),
+          folder: z.string().optional().describe("Optional parent folder id in Google Drive"),
+          ...ACCOUNT,
+        },
+        run: async ({ name, content, kind = "doc", folder }, call) => {
+          const boundary = `sidebots_${randomBytes(12).toString("hex")}`;
+          const targetMime = kind === "doc" ? KINDS.doc[1] : kind === "csv" ? "text/csv" : "text/plain";
+          const uploadMime = kind === "doc" ? "text/markdown" : kind === "csv" ? "text/csv" : "text/plain";
+          const metadata = { name, mimeType: targetMime, ...(folder?.trim() ? { parents: [folder.trim()] } : {}) };
+          const body =
+            `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
+            `--${boundary}\r\nContent-Type: ${uploadMime}; charset=UTF-8\r\n\r\n${content}\r\n` +
+            `--${boundary}--`;
+          try {
+            const created = await call<DriveFile>(`${DRIVE_UPLOAD}/files?${new URLSearchParams({ uploadType: "multipart", fields: FILE_FIELDS, ...EVERY_DRIVE })}`, {
+              method: "POST",
+              headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
+              rawBody: body,
+            });
+            return `Created ${created.name ?? name} (id ${created.id})${created.webViewLink ? `: ${created.webViewLink}` : ""}.`;
+          } catch (error) {
+            scopeHint("drive", error);
+          }
+        },
+      }),
     ],
   },
-  notion: { maker: "notion", scopes: [], tools: [], server: NOTION },
+  notion: { maker: "notion", multiAccount: false, scopes: [], tools: [], server: NOTION },
 };
 
-/** Whether what a maker granted allows all a connection needs. It allows less when the person unticked part of what the sign-in asked for, and when the sign-in asked for less than the connection needs. */
-const allowsAll = (connection: Connection, granted: Granted) => APPS[connection].scopes.every((scope) => granted.scope?.split(" ").includes(scope));
+const isOAuth = (connection: Connection): connection is OAuthConnection => CONNECTIONS[connection].kind === "oauth";
+const isLocal = (connection: Connection): connection is LocalConnection => CONNECTIONS[connection].kind === "local";
 
-/** Every connection's tools, each with the connection it is of. */
-export const CONNECTION_TOOLS = (Object.keys(APPS) as Connection[]).flatMap((connection) => APPS[connection].tools.map((tool) => ({ ...tool, connection })));
+/** Fresh sign-ins require all requested scopes; existing token renewals accept minimum scopes so prior logins keep working. */
+function allowsAll(connection: OAuthConnection, granted: Granted, strict = false): boolean {
+  const scopes = granted.scope?.split(" ") ?? [];
+  const app = APPS[connection];
+  if (strict) return app.scopes.every((scope) => scopes.includes(scope));
+  const required = app.requiredScopes ?? app.scopes;
+  if (!required.every((scope) => scopes.includes(scope))) return false;
+  if (app.anyScopeOf && !app.anyScopeOf.some((scope) => scopes.includes(scope))) return false;
+  return true;
+}
 
-// A token can go to a turn for as long as the turn runs, so one in hand with less than this left is replaced.
+export const CONNECTION_TOOLS: { name: string; description: string; checked?: "acts"; input: z.ZodRawShape; connection: Connection }[] = [
+  ...(Object.keys(APPS) as OAuthConnection[]).flatMap((connection) => APPS[connection].tools.map((tool) => ({ ...tool, connection }))),
+  ...APPLE_TOOLS.map(({ name, description, checked, input, connection }) => ({ name, description, checked, input, connection })),
+];
+
 const TURN_MS = 30 * 60_000;
-// How long a maker has to answer a request for tokens, since a turn waits for it before it starts.
 const GRANT_MS = 10_000;
 
-/**
- * A person's connections. `clients` holds the client id each maker gave this
- * Sidebots, and a maker with none can't be signed in to. A phone starts a
- * sign-in, opens its page, and brings back the address the page ended on,
- * which carries a code that works once. `finish` swaps the code for the
- * maker's tokens and keeps the one that lasts. From then on every agent of
- * the person's can `use` the connection's tools.
- */
-export function createConnections(store: Store, clients: Partial<Record<Maker | "googleMac", string>>, request: typeof fetch = fetch, now: () => number = Date.now) {
+export function createConnections(
+  store: Store,
+  clients: Partial<Record<Maker | "googleMac", string>>,
+  request: typeof fetch = fetch,
+  now: () => number = Date.now,
+  local: { runJxa?: JxaRunner; isMac?: () => boolean; extractPdf?: typeof extractPdfText } = {},
+) {
   const signIns = new Map<string, { state: string; device?: string; client: string; redirect: string; verifier: string; until: number }>();
-  // The token each connection is asking its app with, until it runs out, and the next one while its maker is asked for it.
+  const localGen = new Map<string, number>();
   const tokens = new Map<string, { token: string; until: number }>();
   const renewals = new Map<string, Promise<string>>();
-  const key = (personId: string, connection: Connection) => `${personId} ${connection}`;
+  const signInKey = (personId: string, connection: Connection) => `${personId} ${connection}`;
+  const bumpLocal = (personId: string, connection: Connection) => {
+    const key = signInKey(personId, connection);
+    const next = (localGen.get(key) ?? 0) + 1;
+    localGen.set(key, next);
+    return next;
+  };
+  const tokenKey = (personId: string, connection: Connection, account: string) => `${personId} ${connection} ${account.toLowerCase()}`;
+  const checkMac = local.isMac ?? isMac;
+  const runJxa = local.runJxa ?? runOsascript;
 
-  /** Asks a maker for tokens. */
   const grant = async (maker: Maker, fields: Record<string, string>): Promise<Granted | Refused> => {
     const { token, resource } = MAKERS[maker];
     const asked: RequestInit = { method: "POST", redirect: "error", body: new URLSearchParams({ client_id: clients[maker] ?? "", ...(resource && { resource }), ...fields }), signal: AbortSignal.timeout(GRANT_MS) };
     const response = await request(token, asked);
-    const result = await response.json() as Granted | Refused;
+    const result = (await response.json()) as Granted | Refused;
     if (result && "error" in result) return result;
     if (!response.ok || !result?.access_token || !(result.expires_in > 0)) throw new Error(`${MAKERS[maker].name} didn't return a usable sign-in. Try again.`);
     return result;
   };
 
-  const listed = (personId: string, connection: Connection): Connected => ({ connection, ...CONNECTIONS[connection], account: store.connection(personId, connection)?.account ?? null });
+  const listed = (personId: string, connection: Connection): Connected => {
+    const meta = CONNECTIONS[connection];
+    const kept = store.connectionAccounts(personId, connection);
+    const available = meta.kind === "local" ? checkMac() : true;
+    return {
+      connection,
+      name: meta.name,
+      allows: meta.allows,
+      logo: meta.logo,
+      kind: meta.kind,
+      account: kept[0]?.account ?? null,
+      accounts: kept.map(({ account }) => ({ account })),
+      available,
+    };
+  };
 
-  const hold = (personId: string, connection: Connection, granted: Granted) => {
-    tokens.set(key(personId, connection), { token: granted.access_token, until: now() + granted.expires_in * 1000 - TURN_MS });
+  const hold = (personId: string, connection: Connection, account: string, granted: Granted) => {
+    tokens.set(tokenKey(personId, connection, account), { token: granted.access_token, until: now() + granted.expires_in * 1000 - TURN_MS });
     return granted.access_token;
   };
 
-  /** The token a connection is asking its app with, while it lasts. */
-  const inHand = (personId: string, connection: Connection) => {
-    const held = tokens.get(key(personId, connection));
+  const inHand = (personId: string, connection: Connection, account: string) => {
+    const held = tokens.get(tokenKey(personId, connection, account));
     return held && held.until > now() ? held.token : undefined;
   };
 
-  /** A new token for a connection, from its maker. */
-  async function renewed(personId: string, connection: Connection): Promise<string> {
+  function resolveAccount(personId: string, connection: OAuthConnection, requested?: string) {
     const { name } = CONNECTIONS[connection];
     const connect = `Call \`connect\` with \`${connection}\`, which asks the person to sign in to it.`;
-    const kept = store.connection(personId, connection);
-    if (!kept) throw new Told(`${name} isn't connected. ${connect}`);
-    const maker = APPS[connection].maker;
-    const granted = await grant(maker, { ...(kept.client && { client_id: kept.client }), grant_type: "refresh_token", refresh_token: kept.token });
-    // The person may have removed the connection, or made it again, while the maker answered. What it said is then of a sign-in that is gone.
-    if (store.connection(personId, connection)?.token !== kept.token) return inHand(personId, connection) ?? renewed(personId, connection);
-    if (!("error" in granted) && allowsAll(connection, granted)) {
-      // A maker may answer with a new token that lasts, which ends the one before it.
-      if (granted.refresh_token && granted.refresh_token !== kept.token) store.setConnection(personId, connection, { ...kept, token: granted.refresh_token });
-      return hold(personId, connection, granted);
+    const accounts = store.connectionAccounts(personId, connection);
+    if (accounts.length === 0) throw new Told(`${name} isn't connected. ${connect}`);
+    if (!requested?.trim()) return accounts[0];
+    const match = accounts.find((each) => each.account.trim().toLowerCase() === requested.trim().toLowerCase());
+    if (!match) {
+      throw new Told(`No connected ${name} account named "${requested}". Connected accounts: ${accounts.map((a) => a.account).join(", ")}.`);
     }
-    if ("error" in granted && granted.error !== "invalid_grant") throw new Told(`${MAKERS[maker].name} wouldn't renew the sign-in to ${name}: ${granted.error_description ?? granted.error}`);
-    // The person took the connection back at the maker's, the maker ended it, or its sign-in allows less than the connection needs.
-    store.setConnection(personId, connection, null);
-    tokens.delete(key(personId, connection));
-    throw new Told(`${name} is no longer connected. ${connect}`);
+    return match;
   }
 
-  /** A token to ask a connection's app with as the person: the one in hand, or a new one from the maker once that has run out. */
-  function token(personId: string, connection: Connection): Promise<string> {
-    const held = inHand(personId, connection);
-    if (held && store.connection(personId, connection)) return Promise.resolve(held);
-    // Those that ask at once wait for one new token between them, since a maker may end the token that lasts as it answers with the next.
-    const renewal = renewals.get(key(personId, connection)) ?? renewed(personId, connection).finally(() => renewals.delete(key(personId, connection)));
-    renewals.set(key(personId, connection), renewal);
+  /** Renews the exact bound account. Never substitutes a different connected account when an account is revoked. */
+  async function renewed(personId: string, connection: OAuthConnection, kept: ReturnType<typeof resolveAccount>): Promise<string> {
+    const { name } = CONNECTIONS[connection];
+    const connect = `Call \`connect\` with \`${connection}\`, which asks the person to sign in to it.`;
+    const maker = APPS[connection].maker;
+    const granted = await grant(maker, { ...(kept.client && { client_id: kept.client }), grant_type: "refresh_token", refresh_token: kept.token });
+    // If the person re-signed this exact account while renewal was in flight, use its replacement token.
+    const latest = store.connection(personId, connection, kept.account);
+    if (latest && (latest.token !== kept.token || (latest.grant ?? "") !== (kept.grant ?? ""))) return inHand(personId, connection, latest.account) ?? renewed(personId, connection, latest);
+    if (!latest) throw new Told(`${name} (${kept.account}) was removed. ${connect}`);
+    if (!("error" in granted) && allowsAll(connection, granted, false)) {
+      if (granted.refresh_token && granted.refresh_token !== kept.token) store.setConnection(personId, connection, { ...kept, token: granted.refresh_token });
+      return hold(personId, connection, kept.account, granted);
+    }
+    if ("error" in granted && granted.error !== "invalid_grant") throw new Told(`${MAKERS[maker].name} wouldn't renew the sign-in to ${name}: ${granted.error_description ?? granted.error}`);
+    const hadMultiple = store.connectionAccounts(personId, connection).length > 1;
+    store.setConnection(personId, connection, null, kept.account);
+    tokens.delete(tokenKey(personId, connection, kept.account));
+    throw new Told(`${name}${hadMultiple ? ` (${kept.account})` : ""} is no longer connected. ${connect}`);
+  }
+
+  function token(personId: string, connection: OAuthConnection, account?: string): Promise<string> {
+    const kept = resolveAccount(personId, connection, account);
+    const held = inHand(personId, connection, kept.account);
+    if (held) return Promise.resolve(held);
+    const key = tokenKey(personId, connection, kept.account);
+    const renewal = renewals.get(key) ?? renewed(personId, connection, kept).finally(() => renewals.delete(key));
+    renewals.set(key, renewal);
     return renewal;
   }
 
-  async function callFor(personId: string, connection: Connection, signal?: AbortSignal): Promise<Call> {
+  async function callFor(personId: string, connection: OAuthConnection, signal?: AbortSignal, account?: string, checkAllowed?: () => string | null): Promise<Call> {
     const { name } = CONNECTIONS[connection];
-    const held = await token(personId, connection);
-    return async <Said>(url: string, { method = "GET", body, text }: { method?: string; body?: unknown; text?: true } = {}) => {
+    const kept = resolveAccount(personId, connection, account);
+    const held = await token(personId, connection, kept.account);
+    return async <Said>(url: string, { method = "GET", body, rawBody, headers: extraHeaders, text, bytes }: CallRequest = {}) => {
+      const denied = checkAllowed?.();
+      if (denied) throw new Told(denied);
+      if (!store.connectionAccounts(personId, connection).some((each) => each.account.toLowerCase() === kept.account.toLowerCase())) {
+        throw new Told(`${name} is no longer connected as ${kept.account}.`);
+      }
       const response = await request(url, {
         method,
         signal,
-        headers: { Authorization: `Bearer ${held}`, ...(body !== undefined && { "Content-Type": "application/json" }) },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        headers: {
+          Authorization: `Bearer ${held}`,
+          ...(body !== undefined && rawBody === undefined && { "Content-Type": "application/json" }),
+          ...extraHeaders,
+        },
+        body: rawBody !== undefined ? rawBody : body === undefined ? undefined : JSON.stringify(body),
       });
+      if (bytes && response.ok) return (await bytesIn(response, DOWNLOAD_BYTES)) as Said;
       if (text && response.ok) return (await wordsIn(response)) as Said;
-      // An app answers some things, such as a removal, with nothing.
       const answered = (await response.json().catch((error) => {
         if (response.ok && response.status !== 204 && method === "GET") throw error;
         return {};
-      })) as Said & { error?: { message?: string } };
-      if (!response.ok) throw new Told(`${name} refused that: ${answered.error?.message ?? response.statusText}`);
+      })) as Said & { error?: { message?: string; errors?: { reason?: string }[]; details?: { reason?: string }[] } };
+      if (!response.ok) {
+        const reasons = [
+          ...(answered.error?.errors ?? []).map((e) => e.reason ?? ""),
+          ...(answered.error?.details ?? []).map((d) => d.reason ?? ""),
+        ].filter(Boolean);
+        throw new Told(`${name} refused that: ${answered.error?.message ?? response.statusText}`, response.status, reasons);
+      }
       return answered;
     };
   }
 
   return {
-    /** Every connection, each with the account the person connected it as. */
     list(personId: string): Connected[] {
       return (Object.keys(CONNECTIONS) as Connection[]).map((connection) => listed(personId, connection));
     },
 
-    /** The account the person signed in to a connection with, or null while it isn't connected. */
     account(personId: string, connection: Connection): string | null {
       return listed(personId, connection).account;
     },
 
-    /** Starts the person's sign-in to a connection, and answers where a phone opens it. It fails in words for the person. */
+    accounts(personId: string, connection: Connection): string[] {
+      return store.connectionAccounts(personId, connection).map((each) => each.account);
+    },
+
+    isMultiAccount(connection: Connection): boolean {
+      return isOAuth(connection) && APPS[connection].multiAccount;
+    },
+
+    async setLocal(personId: string, connection: Connection, enabled: boolean): Promise<Connected> {
+      if (!isLocal(connection)) throw new Error(`${CONNECTIONS[connection].name} signs in with OAuth.`);
+      const gen = bumpLocal(personId, connection);
+      if (enabled) {
+        if (!checkMac()) throw new Error(`${CONNECTIONS[connection].name} is only available on a Mac.`);
+        await probeLocalAccess(connection, runJxa, checkMac);
+        if (localGen.get(signInKey(personId, connection)) !== gen) return listed(personId, connection);
+      }
+      store.setConnection(personId, connection, enabled ? { account: LOCAL_ACCOUNT, token: "local" } : null);
+      return listed(personId, connection);
+    },
+
     signIn(personId: string, connection: Connection, device?: Pick<Device, "id" | "kind">): SignIn {
+      if (!isOAuth(connection)) throw new Error(`${CONNECTIONS[connection].name} runs locally on this Mac and doesn't need OAuth sign-in.`);
       const { maker, scopes } = APPS[connection];
       const { name, authorize, asks, redirect, scopes: who, resource } = MAKERS[maker];
       const client = maker === "google" && device?.kind === "desktop" ? clients.googleMac ?? clients.google : clients[maker];
       if (!client) throw new Error(`Sidebots on your computer isn't set up to sign in to ${name}.`);
       const [state, verifier] = [randomBytes(16).toString("base64url"), randomBytes(32).toString("base64url")];
-      signIns.set(key(personId, connection), { state, device: device?.id, client, redirect: redirect(client), verifier, until: now() + SIGN_IN_MS });
+      signIns.set(signInKey(personId, connection), { state, device: device?.id, client, redirect: redirect(client), verifier, until: now() + SIGN_IN_MS });
       const asked = {
         ...asks,
         ...(resource && { resource }),
@@ -664,7 +1083,7 @@ export function createConnections(store: Store, clients: Partial<Record<Maker | 
         response_type: "code",
         scope: [...who, ...scopes].join(" "),
         state,
-        // The maker hands tokens only to whoever holds what this is the hash of, so a code read off the phone is no use to anyone else.
+        // PKCE: the maker hands tokens only to whoever holds the verifier for this challenge.
         code_challenge: createHash("sha256").update(verifier).digest("base64url"),
         code_challenge_method: "S256",
       };
@@ -672,15 +1091,16 @@ export function createConnections(store: Store, clients: Partial<Record<Maker | 
     },
 
     cancel(personId: string, connection: Connection, device: string, state: string) {
-      const id = key(personId, connection);
+      const id = signInKey(personId, connection);
       const pending = signIns.get(id);
       if (pending?.device === device && pending.state === state) signIns.delete(id);
     },
 
     async finish(personId: string, connection: Connection, url: string, device?: string): Promise<Connected> {
-      const { maker } = APPS[connection];
+      if (!isOAuth(connection)) throw new Error(`${CONNECTIONS[connection].name} doesn't use OAuth sign-in.`);
+      const { maker, multiAccount } = APPS[connection];
       const { name, issuer } = MAKERS[maker];
-      const id = key(personId, connection);
+      const id = signInKey(personId, connection);
       const pending = signIns.get(id);
       const expired = "That sign-in has run out. Start it again.";
       if (!pending?.verifier || pending.device !== device || pending.until <= now()) throw new Error(expired);
@@ -698,56 +1118,109 @@ export function createConnections(store: Store, clients: Partial<Record<Maker | 
       } finally {
         if (signIns.get(id) === pending) signIns.delete(id);
       }
-      if (!granted.refresh_token || !allowsAll(connection, granted)) {
+      if (!granted.refresh_token || !allowsAll(connection, granted, true)) {
         throw new Error(`${name} didn't allow everything ${CONNECTIONS[connection].name} needs. Connect it again, and allow all it asks for.`);
       }
-      store.setConnection(personId, connection, { account: MAKERS[maker].account(granted) ?? name, token: granted.refresh_token, ...(maker === "google" && { client: pending.client }) });
-      hold(personId, connection, granted);
+      const account = MAKERS[maker].account(granted)?.trim() || name;
+      if (!multiAccount) {
+        for (const old of store.connectionAccounts(personId, connection)) tokens.delete(tokenKey(personId, connection, old.account));
+      }
+      store.setConnection(personId, connection, { account, token: granted.refresh_token, grant: randomUUID(), ...(maker === "google" && { client: pending.client }) }, undefined, !multiAccount);
+      hold(personId, connection, account, granted);
       return listed(personId, connection);
     },
 
-    /** Forgets a connection the person made, so no agent of theirs can use it. */
-    remove(personId: string, connection: Connection): void {
-      signIns.delete(key(personId, connection));
-      store.setConnection(personId, connection, null);
-      tokens.delete(key(personId, connection));
+    remove(personId: string, connection: Connection, account?: string): Connected {
+      signIns.delete(signInKey(personId, connection));
+      bumpLocal(personId, connection);
+      if (account) {
+        store.setConnection(personId, connection, null, account);
+        tokens.delete(tokenKey(personId, connection, account));
+      } else {
+        for (const each of store.connectionAccounts(personId, connection)) {
+          tokens.delete(tokenKey(personId, connection, each.account));
+        }
+        store.setConnection(personId, connection, null);
+      }
+      return listed(personId, connection);
     },
 
-    /**
-     * The tool servers of the connections the person has made whose makers
-     * run one, each with a token that lasts a turn. One whose maker won't
-     * renew its sign-in, or can't be reached, is left out.
-     */
-    async servers(personId: string): Promise<Servers> {
-      const made = (Object.keys(APPS) as Connection[]).flatMap((connection) => (APPS[connection].server && store.connection(personId, connection) ? [{ connection, url: APPS[connection].server }] : []));
-      const each = await Promise.all(made.map(({ connection, url }) => token(personId, connection).then((held) => [[connection, { url, token: held }]] as const, () => [])));
+    allowedServers(personId: string, allowed?: Connection[] | null): Record<string, string> {
+      const entries = (Object.keys(APPS) as OAuthConnection[]).flatMap((connection) => {
+        if ((allowed && !allowed.includes(connection)) || !APPS[connection].server) return [];
+        const kept = store.connection(personId, connection);
+        return kept ? [[connection, `${kept.account}\0${kept.grant ?? ""}`] as const] : [];
+      });
+      return Object.fromEntries(entries);
+    },
+
+    async servers(personId: string, allowed?: Connection[] | null | (() => Connection[] | null)): Promise<Servers> {
+      const readAllowed = () => (typeof allowed === "function" ? allowed() : allowed);
+      const initialAllowed = readAllowed();
+      const made = (Object.keys(APPS) as OAuthConnection[]).flatMap((connection) => {
+        if (initialAllowed && !initialAllowed.includes(connection)) return [];
+        const kept = APPS[connection].server ? store.connection(personId, connection) : undefined;
+        return kept ? [{ connection, url: APPS[connection].server!, kept }] : [];
+      });
+      const each = await Promise.all(
+        made.map(({ connection, url, kept }) =>
+          token(personId, connection, kept.account).then(
+            (held) => {
+              const currentAllowed = readAllowed();
+              if (currentAllowed && !currentAllowed.includes(connection)) return [];
+              const latest = store.connection(personId, connection);
+              if (!latest || latest.account !== kept.account || (latest.grant ?? "") !== (kept.grant ?? "")) return [];
+              return [[connection, { url, token: held }]] as const;
+            },
+            () => [],
+          ),
+        ),
+      );
       return Object.fromEntries(each.flat());
     },
 
-    async matchingMail(personId: string, query: string, last: ConditionCheck | undefined, stop: AbortSignal) {
-      const account = listed(personId, "gmail").account;
-      if (!account) throw new Error("Connect Gmail to check this job.");
-      const before = last?.account === account ? last : undefined;
+    async matchingMail(personId: string, query: string, last: ConditionCheck | undefined, stop: AbortSignal, checkAllowed?: () => string | null) {
+      const denied = checkAllowed?.();
+      if (denied) throw new Error(denied);
+      const connected = store.connectionAccounts(personId, "gmail");
+      if (!connected.length) throw new Error("Connect Gmail to check this job.");
+      const pinned = last?.account ? connected.find((each) => each.account.toLowerCase() === last.account.toLowerCase()) : connected[0];
+      if (!pinned) throw new Error(`This job checks Gmail for ${last!.account}, which is no longer connected. Reconnect ${last!.account}, or clear and re-save its Gmail search to switch accounts.`);
+      const account = pinned.account;
+      const before = last?.at !== undefined && last.account.toLowerCase() === account.toLowerCase() ? last : undefined;
       const at = now();
-      const search = before ? `(${query}) after:${Math.floor(before.at / 1000) - 60}` : query;
-      const call = await callFor(personId, "gmail", AbortSignal.any([stop, AbortSignal.timeout(15_000)]));
+      const search = before ? `(${query}) after:${Math.floor(before.at! / 1000) - 60}` : query;
+      const call = await callFor(personId, "gmail", AbortSignal.any([stop, AbortSignal.timeout(15_000)]), account, checkAllowed);
       const { messages = [], nextPageToken } = await searchMail(call, search, 500);
       if (nextPageToken) throw new Error("More than 500 emails match. Narrow the search or check more often.");
-      if (account !== listed(personId, "gmail").account) throw new Error("The Gmail account changed during the check.");
+      const deniedAfter = checkAllowed?.();
+      if (deniedAfter) throw new Error(deniedAfter);
+      if (!store.connectionAccounts(personId, "gmail").some((each) => each.account.toLowerCase() === account.toLowerCase())) {
+        throw new Error("The Gmail account changed during the check.");
+      }
       const ids = messages.map(({ id }) => id);
       const seen = new Set(before?.ids);
       return { check: { account, at, ids }, fresh: ids.filter((id) => !seen.has(id)) };
     },
 
-    async approachingMeetings(personId: string, minutes: number, last: ConditionCheck | undefined, stop: AbortSignal) {
-      const account = listed(personId, "calendar").account;
-      if (!account) throw new Error("Connect Google Calendar to check this job.");
-      const before = last?.account === account ? last : undefined;
+    async approachingMeetings(personId: string, minutes: number, last: ConditionCheck | undefined, stop: AbortSignal, checkAllowed?: () => string | null) {
+      const denied = checkAllowed?.();
+      if (denied) throw new Error(denied);
+      const connected = store.connectionAccounts(personId, "calendar");
+      if (!connected.length) throw new Error("Connect Google Calendar to check this job.");
+      const pinned = last?.account ? connected.find((each) => each.account.toLowerCase() === last.account.toLowerCase()) : connected[0];
+      if (!pinned) throw new Error(`This job checks Google Calendar for ${last!.account}, which is no longer connected. Reconnect ${last!.account}, or clear and re-save its meeting trigger to switch accounts.`);
+      const account = pinned.account;
+      const before = last?.at !== undefined && last.account.toLowerCase() === account.toLowerCase() ? last : undefined;
       const at = now();
       const until = at + minutes * 60_000;
-      const call = await callFor(personId, "calendar", AbortSignal.any([stop, AbortSignal.timeout(15_000)]));
+      const call = await callFor(personId, "calendar", AbortSignal.any([stop, AbortSignal.timeout(15_000)]), account, checkAllowed);
       const { events, more, failed } = await eventsBetween(call, new Date(at).toISOString(), new Date(until + 1000).toISOString());
-      if (account !== listed(personId, "calendar").account) throw new Error("The Google Calendar account changed during the check.");
+      const deniedAfter = checkAllowed?.();
+      if (deniedAfter) throw new Error(deniedAfter);
+      if (!store.connectionAccounts(personId, "calendar").some((each) => each.account.toLowerCase() === account.toLowerCase())) {
+        throw new Error("The Google Calendar account changed during the check.");
+      }
       const meetings = events.filter(({ event }) => event.start?.dateTime && starts(event) > at && starts(event) <= until && !event.attendees?.some((guest) => guest.self && guest.responseStatus === "declined"));
       const ids = meetings.map(({ event }) => `${event.iCalUID ?? event.id} ${starts(event)}`);
       const seen = new Set(before?.ids);
@@ -755,14 +1228,16 @@ export function createConnections(store: Store, clients: Partial<Record<Maker | 
       return { check: { account, at, ids: kept }, fresh: meetings.flatMap(({ event, on }, index) => (seen.has(ids[index]) ? [] : [`id ${event.id} on calendar ${on.id}`])) };
     },
 
-    async calendarQuestion(personId: string, tool: string, input: EventChanges & { id?: string; calendar?: string }, signal: AbortSignal): Promise<Question> {
-      const call = await callFor(personId, "calendar", signal);
+    async calendarQuestion(personId: string, tool: string, input: EventChanges & { id?: string; calendar?: string; account?: string }, signal: AbortSignal, checkAllowed?: () => string | null): Promise<{ question: Question; account: string }> {
+      const kept = resolveAccount(personId, "calendar", input.account);
+      const call = await callFor(personId, "calendar", signal, kept.account, checkAllowed);
       const on = await calendarNamed(call, input.calendar);
       const current = input.id !== undefined ? await eventOn(call, on, input.id) : undefined;
       const changingTime = input.start !== undefined || input.end !== undefined;
       const action = tool === "calendar_add_event" ? "Add" : tool === "calendar_remove_event" ? "Remove" : changingTime ? "Move" : "Update";
       const title = current ? current.summary : input.title;
       const facts: Question["facts"] = [["Calendar", on.primary ? "Primary" : nameOf(on)]];
+      if (store.connectionAccounts(personId, "calendar").length > 1 || input.account) facts.push(["Account", kept.account]);
       if (current) facts.push([changingTime ? "From" : "When", eventTime(current.start, current.end)]);
       if (changingTime) {
         const start = input.start === undefined ? current?.start : moment(input.start, "start");
@@ -776,17 +1251,127 @@ export function createConnections(store: Store, clients: Partial<Record<Maker | 
         facts.push(["Guests", guests.length > 80 ? `${input.guests.length} invited · See details` : guests || "Remove all guests"]);
       }
       if (input.notes !== undefined) facts.push(["Notes", input.notes ? "See details" : "Remove notes"]);
-      return { kind: "tool", title: CONNECTIONS.calendar.name, what: `${action} “${title || "(No title)"}”?`, facts, detail: JSON.stringify(input, null, 2) };
+      return {
+        account: kept.account,
+        question: { kind: "tool", title: CONNECTIONS.calendar.name, what: `${action} “${title || "(No title)"}”?`, facts, detail: JSON.stringify({ ...input, account: kept.account }, null, 2) },
+      };
     },
 
-    /** Uses a tool of one of the person's connections as them. Answers in words the agent reads, also when the connection isn't made or its app refuses. */
-    async use(personId: string, toolName: string, input: unknown): Promise<string> {
-      const tool = CONNECTION_TOOLS.find((each) => each.name === toolName);
-      if (!tool) return `You have no tool called ${toolName}.`;
-      const { name } = CONNECTIONS[tool.connection];
+    async gmailQuestion(personId: string, tool: string, input: Record<string, unknown>, signal: AbortSignal, checkAllowed?: () => string | null): Promise<{ question: Question; account: string }> {
+      const requested = typeof input.account === "string" ? input.account : undefined;
+      const kept = resolveAccount(personId, "gmail", requested);
+      const showAccount = store.connectionAccounts(personId, "gmail").length > 1 || Boolean(requested);
+      if (tool === "gmail_send" || tool === "gmail_draft") {
+        const toList = Array.isArray(input.to) ? input.to.map(String) : [];
+        const ccList = Array.isArray(input.cc) ? input.cc.map(String) : [];
+        const to = toList.join(", ");
+        const cc = ccList.join(", ");
+        let subject = typeof input.subject === "string" ? input.subject : "";
+        if (typeof input.answers === "string" && input.answers) {
+          const call = await callFor(personId, "gmail", signal, kept.account, checkAllowed);
+          const answered = await call<Mail>(`${GMAIL}/messages/${encodeURIComponent(input.answers)}?format=metadata&metadataHeaders=Subject`);
+          const base = header(answered, "Subject");
+          if (base) subject = base.replace(/^(?!re:)/i, "Re: ");
+        }
+        const shownSubject = subject || (input.answers ? "Reply" : "(No subject)");
+        const facts: Question["facts"] = [];
+        if (showAccount) facts.push(["From", kept.account]);
+        if (to) facts.push(["To", to.length > 80 ? `${toList.length} recipients · See details` : to]);
+        if (cc) facts.push(["Cc", cc.length > 80 ? `${ccList.length} copied · See details` : cc]);
+        const detail = [
+          `From: ${kept.account}`,
+          `To: ${to || "(none)"}`,
+          ...(cc ? [`Cc: ${cc}`] : []),
+          `Subject: ${shownSubject}`,
+          "",
+          typeof input.body === "string" ? input.body : "",
+        ].join("\n");
+        const verb = tool === "gmail_draft" ? "Save draft" : "Send";
+        return { account: kept.account, question: { kind: "tool", title: CONNECTIONS.gmail.name, what: `${verb} “${shownSubject}”?`, facts, detail } };
+      }
+      if (input.trash && hasOtherGmailMods(input as Record<string, never>)) {
+        throw new Told("Don't combine trash with other modifications.");
+      }
+      const ids = Array.isArray(input.ids) ? input.ids.map(String) : [];
+      const actions = [
+        input.trash && "Move to Trash",
+        input.archive && "Archive",
+        input.mark_read && "Mark as read",
+        input.mark_unread && "Mark as unread",
+        input.star && "Star",
+        input.unstar && "Unstar",
+        Array.isArray(input.add_labels) && input.add_labels.length && `Add ${input.add_labels.join(", ")}`,
+        Array.isArray(input.remove_labels) && input.remove_labels.length && `Remove ${input.remove_labels.join(", ")}`,
+      ].filter(Boolean) as string[];
+      const previews: string[] = [];
+      if (ids.length) {
+        const call = await callFor(personId, "gmail", signal, kept.account, checkAllowed);
+        const looked = await Promise.allSettled(
+          ids.map((id) => call<Mail>(`${GMAIL}/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`)),
+        );
+        for (let i = 0; i < looked.length; i++) {
+          const res = looked[i];
+          if (res.status === "fulfilled") {
+            const from = header(res.value, "From") || "(Unknown sender)";
+            const subj = header(res.value, "Subject") || "(No subject)";
+            previews.push(`• ${subj} — ${from} (${ids[i]})`);
+          } else {
+            if (res.reason instanceof Told && (res.reason.status === 401 || isInsufficientScope(res.reason))) throw res.reason;
+            previews.push(`• ${ids[i]}`);
+          }
+        }
+      }
+      const facts: Question["facts"] = [["Emails", `${ids.length} ${ids.length === 1 ? "message" : "messages"}`]];
+      if (showAccount) facts.push(["Account", kept.account]);
+      const detail = [
+        `Account: ${kept.account}`,
+        `Actions: ${actions.join(", ") || "Modify mail"}`,
+        "",
+        ...(previews.length ? previews : ids.map((id) => `• ${id}`)),
+      ].join("\n");
+      return { account: kept.account, question: { kind: "tool", title: CONNECTIONS.gmail.name, what: `${actions.join(", ") || "Modify mail"}?`, facts, detail } };
+    },
+
+    driveQuestion(personId: string, _tool: string, input: Record<string, unknown>): { question: Question; account: string } {
+      const requested = typeof input.account === "string" ? input.account : undefined;
+      const kept = resolveAccount(personId, "drive", requested);
+      const name = typeof input.name === "string" ? input.name : "Untitled";
+      const kind = input.kind === "csv" ? "CSV" : input.kind === "text" ? "Text file" : "Google Doc";
+      const facts: Question["facts"] = [["Type", kind]];
+      if (store.connectionAccounts(personId, "drive").length > 1 || requested) facts.push(["Account", kept.account]);
+      if (typeof input.folder === "string" && input.folder) facts.push(["Folder ID", input.folder]);
+      const detail = [`Account: ${kept.account}`, `Name: ${name}`, `Type: ${kind}`, "", typeof input.content === "string" ? input.content : ""].join("\n");
+      return { account: kept.account, question: { kind: "tool", title: CONNECTIONS.drive.name, what: `Create “${name}”?`, facts, detail } };
+    },
+
+    async appleQuestion(personId: string, tool: string, input: Record<string, unknown>, signal: AbortSignal): Promise<Question | null> {
+      const appleTool = APPLE_TOOLS.find((each) => each.name === tool);
+      if (!appleTool) return null;
+      if (!checkMac() || !store.connection(personId, appleTool.connection)) return buildAppleQuestion(tool, input, async () => "{}");
+      return buildAppleQuestion(tool, input, runJxa, signal);
+    },
+
+    async use(personId: string, toolName: string, input: unknown, context: ToolContext = {}): Promise<string> {
+      const appleTool = APPLE_TOOLS.find((each) => each.name === toolName);
+      if (appleTool) {
+        const meta = CONNECTIONS[appleTool.connection];
+        if (!checkMac()) return `${meta.name} is only available on a Mac.`;
+        if (!store.connection(personId, appleTool.connection)) {
+          return `${meta.name} isn't turned on yet. The person can turn it on under Settings → Connections.`;
+        }
+        try {
+          return await appleTool.run(input as never, runJxa, context.signal);
+        } catch (error) {
+          return `${meta.name} failed: ${error instanceof Error ? error.message : String(error)}`;
+        }
+      }
+      const entry = (Object.keys(APPS) as OAuthConnection[]).flatMap((connection) => APPS[connection].tools.map((tool) => ({ tool, connection }))).find(({ tool }) => tool.name === toolName);
+      if (!entry) return `You have no tool called ${toolName}.`;
+      const { name } = CONNECTIONS[entry.connection];
+      const requestedAccount = input && typeof input === "object" && "account" in input && typeof (input as { account?: unknown }).account === "string" ? (input as { account: string }).account : undefined;
       try {
-        const call = await callFor(personId, tool.connection);
-        return await tool.run(input as never, call);
+        const call = await callFor(personId, entry.connection, context.signal, requestedAccount, context.checkAllowed);
+        return await entry.tool.run(input as never, call, { ...context, extractPdf: local.extractPdf ?? context.extractPdf });
       } catch (error) {
         return error instanceof Told ? error.message : `${name} couldn't be reached: ${error instanceof Error ? error.message : String(error)}`;
       }

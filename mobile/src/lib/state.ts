@@ -87,6 +87,7 @@ export const {
   loadConnections,
   connect,
   removeConnection,
+  setLocalConnection,
   saveJob,
   runJob,
   removeJob,

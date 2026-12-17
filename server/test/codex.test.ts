@@ -165,14 +165,17 @@ test("a turn starts a thread with the agent's tools, on the newest model of its 
 
   const started = requests().find((each) => each.method === "thread/start")!.params;
   assert.deepEqual(
-    [started.cwd, started.model, started.approvalPolicy, started.approvalsReviewer, started.sandbox, started.ephemeral],
-    ["/agents/maya", "gpt-6.2-sol", "on-request", "auto_review", "workspace-write", false],
+    [started.cwd, started.model, started.approvalPolicy, started.approvalsReviewer, started.sandbox, started.ephemeral, (started.config as Record<string, unknown>)["features.apps"]],
+    ["/agents/maya", "gpt-6.2-sol", "on-request", "auto_review", "workspace-write", false, false],
   );
   // Every tool is there from the start, `send_update` too, since a thread keeps the tools it started with.
   const tools = (started.dynamicTools as { name: string; inputSchema: { properties: object } }[]).map((tool) => tool.name);
   assert.deepEqual(tools, [
     ...["ask_user", "request_secret", "search_history", "schedule_job", "list_jobs", "cancel_job", "run_job_now", "suggest", "list_agents", "ask_agent", "send_files", "connect"],
-    ...["gmail_search", "gmail_read", "gmail_send", "calendar_events", "calendar_event", "calendar_list", "calendar_add_event", "calendar_change_event", "calendar_remove_event", "drive_search", "drive_read", "send_update"],
+    ...["gmail_search", "gmail_read", "gmail_attachment", "gmail_draft", "gmail_modify", "gmail_send"],
+    ...["calendar_events", "calendar_event", "calendar_list", "calendar_add_event", "calendar_change_event", "calendar_remove_event"],
+    ...["drive_search", "drive_read", "drive_download", "drive_create"],
+    ...["reminders_lists", "reminders_list", "reminders_add", "reminders_complete", "notes_search", "notes_read", "notes_create", "contacts_search", "send_update"],
   ]);
   assert.match(started.developerInstructions, /memory\/MEMORY\.md/);
   // The agent is told when its reply comes with something to look at.
@@ -295,8 +298,9 @@ test("a thread is given the tool servers of the person's connections as it start
     assert.deepEqual(requests().find((each) => each.method === method)!.params.config, {
       "memories.use_memories": false,
       "memories.generate_memories": false,
+      "features.apps": false,
       "apps.connector_947e0d954944416db111db556030eea6.enabled": false,
-      "mcp_servers.notion": { url: "https://mcp.notion.com/mcp", http_headers: { Authorization: "Bearer access-1" } },
+      mcp_servers: { notion: { url: "https://mcp.notion.com/mcp", http_headers: { Authorization: "Bearer access-1" } } },
     });
   }
 });
@@ -408,4 +412,61 @@ test("a deleted agent's threads go, the ones Codex lists for its folder", async 
   assert.ok(existsSync(join(configDir, "deleted")));
   assert.equal(requests().find((each) => each.method === "thread/list")!.params.cwd, "/agents/maya");
   assert.deepEqual(requests().filter((each) => each.method === "thread/delete").map((each) => each.params.threadId), ["thread-1", "thread-2"]);
+});
+
+test("unmanaged MCP servers from config/read are disabled in a nested mcp_servers object and revoking or replacing a server mid-turn cleanly aborts the Codex turn", async () => {
+  const { driver, configDir, turn, requests } = setup();
+  writeFileSync(
+    join(configDir, "config.json"),
+    JSON.stringify({
+      mcp_servers: {
+        notion: { command: "npx", args: ["notion-mcp"] },
+        sidebots_notion: { command: "npx", args: ["collision"] },
+        "foo.bar": { url: "https://example.com/mcp" },
+        "@scope/srv": { url: "https://example.com/scoped" },
+        "my server": { url: "https://example.com/spaced" },
+      },
+    }),
+  );
+  await driver.runTurn(
+    turn("hello", {
+      servers: async () => ({ notion: { url: "https://mcp.notion.com/mcp", token: "tok" } }),
+      allowedServers: () => ({ notion: "Workspace A" }),
+    }),
+  );
+  assert.deepEqual(requests().find((each) => each.method === "config/read")!.params, { cwd: "/agents/maya" });
+  const cfg = requests().find((each) => each.method === "thread/start")!.params.config as Record<string, unknown>;
+  assert.deepEqual(cfg.mcp_servers, {
+    notion: { enabled: false },
+    sidebots_notion: { enabled: false },
+    "foo.bar": { enabled: false },
+    "@scope/srv": { enabled: false },
+    "my server": { enabled: false },
+    sidebots_sidebots_notion: { url: "https://mcp.notion.com/mcp", http_headers: { Authorization: "Bearer tok" } },
+  });
+
+  // Replacing the Notion workspace mid-turn also aborts Codex so the previous workspace token is dropped.
+  const live = setup();
+  let workspace = "Workspace A";
+  let notifyServers: (() => void) | undefined;
+  const stop = new AbortController();
+  const started = Promise.withResolvers<void>();
+  const run = live.driver.runTurn(
+    live.turn("hold", {
+      stop,
+      servers: async () => ({ notion: { url: "https://mcp.notion.com/mcp", token: "tok" } }),
+      allowedServers: () => ({ notion: workspace }),
+      onServersChanged: (listener) => {
+        notifyServers = listener;
+        return () => undefined;
+      },
+      seen: () => started.resolve(),
+    }),
+  );
+  await started.promise;
+  workspace = "Workspace B";
+  notifyServers?.();
+  await run.catch(() => undefined);
+  assert.equal(stop.signal.aborted, true);
+  assert.deepEqual(stop.signal.reason, []);
 });
