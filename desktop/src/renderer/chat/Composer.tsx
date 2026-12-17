@@ -1,22 +1,26 @@
 import { useRef, type ClipboardEvent, type KeyboardEvent, type RefObject } from "react";
-import { ArrowUp, ChevronRight, Plus, Reply, Square, X } from "lucide-react";
+import { ArrowUp, ChevronRight, Mic, Plus, Reply, Square, X } from "lucide-react";
 import type { AgentWithLatest, Message } from "@server/contract.ts";
 import { MAX_FILES, fileKind, fileMeta, isImage } from "@client/files.ts";
 import { preview } from "@client/messages.ts";
 import type { Beside } from "@client/suggestions.ts";
+import { problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
 import type { AgentChanges } from "../lib/store.ts";
 import { openPanel } from "../lib/view.ts";
+import { useVoice } from "../lib/voice.ts";
+import { mac } from "../lib/window.ts";
 import { IconButton } from "../ui/Button.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { FileTile } from "./Attachments.tsx";
+import { useDictation } from "./dictation.ts";
 import { FILE_ICONS, usePreviews } from "./files.ts";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { FlowDots } from "./WorkingLine.tsx";
 
 /**
  * The message field grows from one line to about eight and then scrolls.
- * The row below holds the file picker, the model and Send.
+ * The row below holds the file picker, the model, Mac dictation and Send.
  * Enter sends and Shift+Enter starts a new line; Enter while an input method
  * is still composing a character does neither. Picked files sit in a tray
  * above the text, each with a button that removes it, and a message can go
@@ -63,7 +67,9 @@ export function Composer({
 }) {
   const { name } = agent;
   const picker = useRef<HTMLInputElement>(null);
-  const canSend = online && (value.trim().length > 0 || files.length > 0);
+  const inCall = useVoice().status !== "idle";
+  const dictation = useDictation(field, inCall, (error) => problem("Couldn't dictate", error));
+  const canSend = !dictation.phase && online && (value.trim().length > 0 || files.length > 0);
   // With nothing to send, the button stops the agent's work instead.
   const stops = !canSend && online && onStop !== undefined && value.trim().length === 0 && files.length === 0;
 
@@ -81,7 +87,15 @@ export function Composer({
   };
 
   return (
-    <div className="px-6 pt-3 pb-5.5" data-testid="composer">
+    <div
+      className="px-6 pt-3 pb-5.5"
+      data-testid="composer"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || !dictation.phase) return;
+        event.preventDefault();
+        dictation.cancel();
+      }}
+    >
       {online ? null : (
         <p role="status" className="mb-2 animate-fade-in text-center text-sm text-ink2" data-testid="offline-line">
           Can't reach Sidebots on this computer.
@@ -148,7 +162,7 @@ export function Composer({
           className="block field-sizing-content max-h-[8lh] w-full resize-none bg-transparent px-1 text-message text-ink outline-none placeholder:truncate placeholder:text-ink2"
           data-testid="message-field"
         />
-        <div className="mt-3.5 flex items-center gap-2.5">
+        <div className="mt-3.5 flex min-h-8 items-center gap-2.5">
           <IconButton
             icon={Plus}
             label="Add files"
@@ -158,23 +172,44 @@ export function Composer({
             className="[&>svg]:size-4.5"
             data-testid="add-files"
           />
-          <ModelPicker agent={agent} onSet={onSet} returnTo={field} />
-          <Tooltip label={stops ? "Stop" : "Send"} shortcut={stops ? undefined : ["↩"]} side="top">
-            <button
-              type="button"
-              onClick={() => (stops ? onStop?.() : canSend && onSend())}
-              disabled={!canSend && !stops}
-              aria-label={stops ? "Stop" : "Send message"}
-              className="grid size-8 shrink-0 place-items-center rounded-full bg-chat text-on-tint transition-[opacity,filter,scale] duration-150 ease-out hover:brightness-110 active:scale-95 disabled:bg-field disabled:text-ink2 disabled:hover:brightness-100"
-              data-testid={stops ? "stop" : "send"}
-            >
-              {stops ? (
-                <Square key="stop" aria-hidden className="size-3 animate-fade-in fill-current" strokeWidth={2.5} />
-              ) : (
-                <ArrowUp key="send" aria-hidden className="size-[18px] animate-fade-in" strokeWidth={2.5} />
-              )}
-            </button>
-          </Tooltip>
+          {dictation.phase ? (
+            <>
+              <span role="status" className="ml-auto flex min-w-0 items-center gap-2 text-sm text-ink2">
+                <FlowDots count={3} size={4} className="shrink-0 gap-1 text-chat" />
+                <span className="truncate">{{
+                  starting: "Preparing dictation…",
+                  downloading: "Downloading Apple speech model…",
+                  listening: "Listening on this Mac",
+                  finishing: "Transcribing…",
+                }[dictation.phase]}</span>
+              </span>
+              <IconButton icon={X} label="Cancel dictation" shortcut={["Esc"]} tooltipSide="top" onClick={dictation.cancel} />
+              {dictation.phase === "listening" ? (
+                <IconButton icon={Square} label="Stop dictation" tooltipSide="top" onClick={dictation.stop} className="rounded-full bg-chat text-on-tint hover:bg-chat hover:text-on-tint [&>svg]:size-3 [&>svg]:fill-current" />
+              ) : null}
+            </>
+          ) : (
+            <>
+              <ModelPicker agent={agent} onSet={onSet} returnTo={field} />
+              {mac && !inCall ? <IconButton icon={Mic} label="Dictate on this Mac" tooltipSide="top" onClick={() => void dictation.start()} /> : null}
+              <Tooltip label={stops ? "Stop" : "Send"} shortcut={stops ? undefined : ["↩"]} side="top">
+                <button
+                  type="button"
+                  onClick={() => (stops ? onStop?.() : canSend && onSend())}
+                  disabled={!canSend && !stops}
+                  aria-label={stops ? "Stop" : "Send message"}
+                  className="grid size-8 shrink-0 place-items-center rounded-full bg-chat text-on-tint transition-[opacity,filter,scale] duration-150 ease-out hover:brightness-110 active:scale-95 disabled:bg-field disabled:text-ink2 disabled:hover:brightness-100"
+                  data-testid={stops ? "stop" : "send"}
+                >
+                  {stops ? (
+                    <Square key="stop" aria-hidden className="size-3 animate-fade-in fill-current" strokeWidth={2.5} />
+                  ) : (
+                    <ArrowUp key="send" aria-hidden className="size-[18px] animate-fade-in" strokeWidth={2.5} />
+                  )}
+                </button>
+              </Tooltip>
+            </>
+          )}
         </div>
       </div>
     </div>

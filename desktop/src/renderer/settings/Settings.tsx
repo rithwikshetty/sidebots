@@ -1,12 +1,13 @@
 import type { ComponentType, KeyboardEvent } from "react";
-import { ArrowUpRight, Cable, ChartNoAxesColumn, Info, Smartphone, X } from "lucide-react";
+import { Activity, ArrowUpRight, Cable, ChartNoAxesColumn, Info, Smartphone, X } from "lucide-react";
 import { cn } from "../lib/cn.ts";
 import { useConnection } from "../lib/store.ts";
 import { closeSettings, openSettings, useSettings, type SettingsSection } from "../lib/view.ts";
 import { IconButton } from "../ui/Button.tsx";
 import { Dialog, DialogClose } from "../ui/Dialog.tsx";
 import { Connections } from "./Connections.tsx";
-import { SectionTitle } from "./Group.tsx";
+import { Diagnostics } from "./Diagnostics.tsx";
+import { Fact, SectionTitle } from "./Group.tsx";
 import { Phones } from "./Phones.tsx";
 import { Usage } from "./Usage.tsx";
 
@@ -18,6 +19,7 @@ const SECTIONS: Record<SettingsSection, { name: string; icon: ComponentType<{ cl
   usage: { name: "Usage", icon: ChartNoAxesColumn, Body: Usage },
   connections: { name: "Connections", icon: Cable, Body: Connections },
   phones: { name: "Phones", icon: Smartphone, Body: Phones },
+  diagnostics: { name: "Diagnostics", icon: Activity, Body: Diagnostics },
   about: { name: "About", icon: Info, Body: About },
 };
 const IDS = Object.keys(SECTIONS) as SettingsSection[];
@@ -88,17 +90,6 @@ function About() {
         <Link href={PRIVACY}>Privacy</Link>
       </div>
     </>
-  );
-}
-
-function Fact({ label, children }: { label: string; children: string }) {
-  return (
-    <div className="flex h-10 items-center justify-between gap-4 px-0.5">
-      <dt className="text-ink2">{label}</dt>
-      <dd data-selectable className="truncate font-medium">
-        {children}
-      </dd>
-    </div>
   );
 }
 

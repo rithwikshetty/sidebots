@@ -68,7 +68,7 @@ export function Exchange({ asked, state, arriving, onOpen }: { asked: Message; s
           <Text numberOfLines={2} style={[styles.words, { color: theme.ink2 }]}>
             <Text style={[styles.loud, { color: theme.ink }]}>{from.name}</Text> asked <Text style={[styles.loud, { color: theme.ink }]}>{to.name}</Text>
           </Text>
-          <FadingText style={[styles.words, state === "Needs your OK" ? [styles.loud, { color: theme.tintInk }] : { color: theme.ink2 }]}>
+          <FadingText style={[styles.words, state === "Needs your OK" || state === "Needs your answer" ? [styles.loud, { color: theme.tintInk }] : { color: theme.ink2 }]}>
             {state}
           </FadingText>
         </View>

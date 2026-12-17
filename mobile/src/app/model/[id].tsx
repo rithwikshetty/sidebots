@@ -9,7 +9,7 @@ import { Choices } from "@/components/Choices";
 import { Section } from "@/components/Section";
 import { SheetDone } from "@/components/SheetBar";
 import { problem } from "@/lib/alerts";
-import { changeAgent, loadUsage, useAgent, useUsage, type AgentChanges } from "@/lib/state";
+import { changeAgent, loadUsage, useAgent, useCatalogs, useUsage, type AgentChanges } from "@/lib/state";
 import { MOVE, SHOW } from "@/lib/motion";
 import { useTheme } from "@/lib/theme";
 
@@ -31,7 +31,8 @@ function Model({ agent }: { agent: AgentWithLatest }) {
   }, []);
   // The provider whose models are listed, which starts as the agent's own.
   const [listed, setListed] = useState(agent.provider);
-  const provider: Offered = PROVIDERS[listed];
+  const catalogs = useCatalogs();
+  const provider: Offered = { ...PROVIDERS[listed], ...catalogs[listed] };
   const own = listed === agent.provider;
   const change = (changes: AgentChanges) => void changeAgent(agent.id, changes).catch((failure) => problem("Couldn't change that", failure));
   const pick = (model: AgentWithLatest["model"]) => change(own ? { model } : { provider: listed, model, effort: effortMoved(listed, agent.effort) });
@@ -42,7 +43,7 @@ function Model({ agent }: { agent: AgentWithLatest }) {
       <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: theme.bg }} contentContainerStyle={styles.page}>
         <View style={styles.provider}>
           <BrandLogo logo={PROVIDERS[agent.provider].logo} size={24} />
-          <Text style={[styles.current, { color: theme.ink2 }]}>{selectionWords(agent).join(" · ")}</Text>
+          <Text style={[styles.current, { color: theme.ink2 }]}>{selectionWords(agent, undefined, catalogs).join(" · ")}</Text>
         </View>
         {providers.length > 1 ? (
           <Animated.View entering={SHOW} layout={MOVE} style={styles.providers}>
@@ -60,8 +61,8 @@ function Model({ agent }: { agent: AgentWithLatest }) {
           </Section>
         ) : null}
         {own && provider.fast.includes(agent.model) ? (
-          <Section title="Speed" note={runsFast(agent) ? "Fast uses more of your plan or API credit." : undefined}>
-            <Choices options={SPEEDS} value={runsFast(agent) ? "fast" : "standard"} onChange={(speed) => change({ fast: speed === "fast" })} />
+          <Section title="Speed" note={runsFast(agent, catalogs) ? "Fast uses more of your plan or API credit." : undefined}>
+            <Choices options={SPEEDS} value={runsFast(agent, catalogs) ? "fast" : "standard"} onChange={(speed) => change({ fast: speed === "fast" })} />
           </Section>
         ) : null}
       </ScrollView>

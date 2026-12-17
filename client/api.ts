@@ -2,7 +2,7 @@
 // makes its calls with its own fetch, to its own address for the server, and
 // says in its own words when Sidebots couldn't be reached.
 
-import { CONTRACT_HEADER, CONTRACT_VERSION } from "../server/src/contract.ts";
+import { CONTRACT_HEADER, CONTRACT_VERSION, KEY_TIMEOUT_MS } from "../server/src/contract.ts";
 
 const TIMEOUT_MS = 10_000;
 // A message carrying photos and files, over a slow connection.
@@ -68,7 +68,8 @@ export async function call<T>(caller: Caller, url: string, init: { method?: stri
   const { fetch } = caller;
   const form = init.body instanceof FormData ? init.body : null;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), form ? UPLOAD_TIMEOUT_MS : TIMEOUT_MS);
+  const voice = init.method === "POST" && url.endsWith("/voice");
+  const timer = setTimeout(() => controller.abort(), form ? UPLOAD_TIMEOUT_MS : voice ? TIMEOUT_MS + KEY_TIMEOUT_MS : TIMEOUT_MS);
   // The app says which version of the contract it speaks, which the computer checks before it pairs a device.
   const headers = { ...init.headers, [CONTRACT_HEADER]: String(CONTRACT_VERSION) };
   try {

@@ -4,13 +4,13 @@ import { Stack } from "expo-router";
 import Animated, { LayoutAnimationConfig, useAnimatedStyle, withTiming } from "react-native-reanimated";
 import { PROVIDERS, USAGE_DAYS, type Day, type Limit, type Usage } from "@server/contract";
 import { dayLabel, listTime, nextTime } from "@client/time";
-import { COST_NOTE, KINDS, MEASURES, TOKENS_NOTE, amount, dayTime, sum, usedBy, type Measure } from "@client/usage";
+import { COST_NOTE, KINDS, MEASURES, TOKENS_NOTE, amount, dayTime, providerUpdates, sum, usedBy, type Measure } from "@client/usage";
 import { AvatarView } from "@/components/AvatarView";
 import { Bar } from "@/components/Bar";
 import { Choices } from "@/components/Choices";
 import { FadingText } from "@/components/FadingText";
 import { Rule, Section } from "@/components/Section";
-import { ApiError, UPDATE } from "@/lib/api";
+import { ApiError, request, UPDATE } from "@/lib/api";
 import { EASE, HIDE, MOVE, SHOW } from "@/lib/motion";
 import { loadUsage, useAgents, useUsage } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
@@ -29,6 +29,11 @@ import { useTheme } from "@/lib/theme";
 export default function UsagePage() {
   const theme = useTheme();
   const usage = useUsage();
+  const [updates, setUpdates] = useState<string[] | null>([]);
+  const check = async () => {
+    setUpdates(null);
+    setUpdates(await providerUpdates(request));
+  };
   const [failure, setFailure] = useState<string | null>(null);
   useEffect(() => {
     loadUsage().catch((reason) => {
@@ -48,6 +53,12 @@ export default function UsagePage() {
                 <Plan key={account.provider} account={account} />
               ))}
               <LastDays usage={usage} />
+              <Section title="Provider programs">
+                {updates?.map((line) => <Text key={line} style={[styles.note, { color: theme.ink2 }]}>{line}</Text>)}
+                <Pressable accessibilityRole="button" disabled={!updates} onPress={check} style={styles.row}>
+                  <Text style={[styles.name, { color: theme.tintInk }]}>{updates ? "Check for updates" : "Checking…"}</Text>
+                </Pressable>
+              </Section>
             </Animated.View>
           ) : failure ? (
             <FadingText style={[styles.failure, { color: theme.ink2 }]}>{failure}</FadingText>

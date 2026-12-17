@@ -17,6 +17,7 @@ sign_desktop() {
   sign "$electron"/Libraries/*.dylib "$electron"/Helpers/* "$frameworks/Squirrel.framework/Versions/A/Resources/ShipIt"
   find "$desktop" -type f -name '*.node' -print0 |
     while IFS= read -r -d '' file; do sign "$file"; done
+  sign --entitlements "$mac/desktop.entitlements" "$desktop/Contents/Resources/Dictation"
   sign "$frameworks"/*.framework
   sign --entitlements "$mac/desktop.entitlements" "$frameworks/Sidebots Helper.app" "$frameworks/Sidebots Helper (Renderer).app" "$frameworks/Sidebots Helper (GPU).app"
   sign --entitlements "$mac/desktop-plugin.entitlements" "$frameworks/Sidebots Helper (Plugin).app"

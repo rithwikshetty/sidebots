@@ -42,6 +42,8 @@ export type OpenChat = { agentId: string; messageId: string };
 /** What the app menu asks the window to do. */
 export type MenuAction = "new-agent" | "settings" | "today" | "toggle-sidebar" | "search" | "write";
 
+export type DictationStatus = "downloading" | "listening";
+
 export type Desktop = {
   /** The system the app runs on, as Node names it: `darwin` for a Mac, `win32` for Windows. */
   platform: string;
@@ -74,6 +76,11 @@ export type Desktop = {
   /** Makes the link that pairs one more phone. It fails, with words for the person, while the computer has no address for phones yet. */
   pairPhone(): Promise<PhonePairing>;
   removePhone(id: string): Promise<void>;
+
+  dictate(): Promise<string | null>;
+  onDictationStatus(listener: (status: DictationStatus) => void): () => void;
+  stopDictation(): void;
+  cancelDictation(): void;
 
   signIn(url: string, redirect: string): Promise<string | null>;
   cancelSignIn(): void;
@@ -118,6 +125,10 @@ export const CHANNELS = {
   listPhones: "desktop:list-phones",
   pairPhone: "desktop:pair-phone",
   removePhone: "desktop:remove-phone",
+  dictate: "desktop:dictate",
+  dictationStatus: "desktop:dictation-status",
+  stopDictation: "desktop:stop-dictation",
+  cancelDictation: "desktop:cancel-dictation",
   signIn: "desktop:sign-in",
   cancelSignIn: "desktop:cancel-sign-in",
   openExternal: "desktop:open-external",

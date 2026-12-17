@@ -1,5 +1,6 @@
 import { StyleSheet, Text, View } from "react-native";
 import { PROVIDERS, selectionWords, type Message, type Selection, type Switched } from "@server/contract";
+import { useCatalogs } from "@/lib/state";
 import { BrandLogo } from "@/components/BrandLogo";
 import { FlowDot } from "@/components/FlowDot";
 import { useTheme } from "@/lib/theme";
@@ -31,11 +32,12 @@ export function SwitchNotice({ message, switched: { from, to } }: { message: Mes
 
 /** One side of the change: the parts of `selection` that differ from `other`, after its provider's logo when the two are on different providers. */
 function Side({ selection, other, color, strong = false }: { selection: Selection; other: Selection; color: string; strong?: boolean }) {
+  const catalogs = useCatalogs();
   return (
     <View style={styles.side}>
       {selection.provider === other.provider ? null : <BrandLogo logo={PROVIDERS[selection.provider].logo} size={14} />}
       <Text numberOfLines={1} style={[styles.words, { color }, strong && styles.strong]}>
-        {selectionWords(selection, other).join(" · ")}
+        {selectionWords(selection, other, catalogs).join(" · ")}
       </Text>
     </View>
   );

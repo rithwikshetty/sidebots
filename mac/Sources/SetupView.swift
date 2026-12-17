@@ -300,7 +300,7 @@ struct SetupView: View {
 
   private func apiKey(_ provider: Provider) -> some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text("Paste your API key.")
+      Text("Paste your API key or a 1Password reference (op://).")
       SecureField(provider.keyStart, text: $key).textFieldStyle(.roundedBorder).onSubmit(saveKey)
       Text(.init("Make one in the \(provider.keyPage). Sidebots keeps it on this computer."))
         .foregroundStyle(.secondary)

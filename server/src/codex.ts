@@ -47,6 +47,7 @@ type Count = { threadId: string; turnId: string; tokenUsage: { total: Tokens; la
 
 /** What tokens cost on a kind of model, in US dollars at OpenAI's API prices. Codex counts tokens and says nothing of money. */
 export function costOf(tokens: Tokens, model: string): number {
+  if (!Object.hasOwn(PRICES, model)) return 0;
   const price = PRICES[model as keyof typeof PRICES];
   const fresh = tokens.inputTokens - tokens.cachedInputTokens - tokens.cacheWriteInputTokens;
   return (fresh * price.input + tokens.cachedInputTokens * price.cached + tokens.cacheWriteInputTokens * price.written + tokens.outputTokens * price.output) / 1_000_000;
@@ -58,6 +59,7 @@ export function costOf(tokens: Tokens, model: string): number {
  * version and its kind, and offers the older versions beside the newest.
  */
 export function newest<Offered extends { model: string }>(models: Offered[], kind: string): Offered | undefined {
+  if (!Object.hasOwn(PROVIDERS.codex.models, kind)) return models.find((offered) => offered.model === kind);
   const versions = models.flatMap((offered) => {
     const version = new RegExp(`^gpt-([\\d.]+)-${kind}$`).exec(offered.model)?.[1];
     return version ? [{ offered, version }] : [];
@@ -66,12 +68,12 @@ export function newest<Offered extends { model: string }>(models: Offered[], kin
 }
 
 /** A model as Codex offers it: its name, the efforts it can think at, lowest first, and the tiers it answers sooner at, the mildest first, which Codex names Fast. */
-type Offer = { model: string; supportedReasoningEfforts: { reasoningEffort: string }[]; serviceTiers?: { id: string }[] };
+type Offer = { model: string; displayName?: string; hidden?: boolean; isDefault?: boolean; supportedReasoningEfforts?: { reasoningEffort: string }[]; serviceTiers?: { id: string }[] };
 
 /** The effort a turn on a model runs at: the agent's, or the highest the model has when it hasn't that one, as Luna has no Ultra. */
-export function effortOn(model: Offer, effort: string): string {
-  const has = model.supportedReasoningEfforts.map((each) => each.reasoningEffort);
-  return has.includes(effort) ? effort : (has.at(-1) ?? effort);
+export function effortOn(model: Offer, effort: string): string | undefined {
+  const has = model.supportedReasoningEfforts?.map((each) => each.reasoningEffort);
+  return has?.includes(effort) ? effort : has?.at(-1);
 }
 
 /** The tier a turn on a model answers at: for a fast turn the mildest of its faster ones, when it has any, and otherwise its standard one, whatever the person's own Codex is set to. */
@@ -251,6 +253,51 @@ async function greet(codex: Codex): Promise<void> {
   codex.notify("initialized");
 }
 
+async function offers(codex: Codex, apiKey?: string): Promise<Offer[]> {
+  await greet(codex);
+  // A key is handed to this one process, which keeps it in its memory, so the login in the config folder is left as it is.
+  if (apiKey) await codex.request("account/login/start", { type: "apiKey", apiKey });
+  else {
+    const { account, requiresOpenaiAuth } = await codex.request<{ account: object | null; requiresOpenaiAuth: boolean }>("account/read", { refreshToken: false });
+    if (!account && requiresOpenaiAuth) throw new Error("Not logged in");
+  }
+  const models: Offer[] = [];
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  do {
+    const page: { data: Offer[]; nextCursor?: string | null } = await codex.request("model/list", cursor ? { cursor } : {});
+    models.push(...page.data.filter((offer) => !offer.hidden && typeof offer.model === "string" && offer.model.trim()));
+    cursor = page.nextCursor ?? null;
+    if (cursor && seen.has(cursor)) throw new Error("Codex repeated a page of models.");
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  return models;
+}
+
+const modelsNow = (start: () => Promise<Start>): Driver["models"] => async (configDir, apiKey, giveUp) => {
+  const started = await start();
+  giveUp.throwIfAborted();
+  const codex = connect(started, configDir, apiKey !== undefined);
+  giveUp.addEventListener("abort", codex.close);
+  try {
+    const models = await offers(codex, apiKey);
+    const kinds = new Set(models.map(({ model }) => {
+      const kind = /^gpt-[\d.]+-(.+)$/.exec(model)?.[1];
+      return kind && Object.hasOwn(PROVIDERS.codex.models, kind) ? kind : model;
+    }));
+    return [...kinds].flatMap((id) => {
+      const offer = newest(models, id);
+      if (!offer) return [];
+      const display = offer.displayName?.trim();
+      const name = display && display !== offer.model ? display : offer.model.replace(/^gpt-([\d.]+)-([a-z])/, (_, version, first) => `GPT-${version} ${first.toUpperCase()}`);
+      return [{ id, name, fast: tierOn(offer, true) !== "default", preferred: offer.isDefault }];
+    });
+  } finally {
+    giveUp.removeEventListener("abort", codex.close);
+    codex.close();
+  }
+};
+
 const text = (words: string) => [{ type: "text", text: words, text_elements: [] }];
 const said = (words: string, success = true) => ({ contentItems: [{ type: "inputText", text: words }], success });
 
@@ -301,15 +348,8 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
   stop.signal.addEventListener("abort", onStop);
   let stopListening: (() => void) | undefined;
   try {
-    await greet(codex);
-    // A key is handed to this one process, which keeps it in its memory, so the login in the config folder is left as it is.
-    if (apiKey) await codex.request("account/login/start", { type: "apiKey", apiKey });
-    else {
-      const { account, requiresOpenaiAuth } = await codex.request<{ account: object | null; requiresOpenaiAuth: boolean }>("account/read", { refreshToken: false });
-      if (!account && requiresOpenaiAuth) throw new Error("Not logged in");
-    }
-    const offered = newest((await codex.request<{ data: Offer[] }>("model/list", {})).data, model);
-    if (!offered) throw new Error(`Codex offers this account no ${PROVIDERS.codex.models[model as keyof typeof PRICES]} model.`);
+    const offered = newest(await offers(codex, apiKey), model);
+    if (!offered) throw new Error(`Codex offers this account no ${PROVIDERS.codex.models[model as keyof typeof PRICES] ?? model} model.`);
     const settings = {
       cwd,
       model: offered.model,
@@ -364,7 +404,7 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
         // A yes that comes once the person has stopped the turn is too late.
         if (stop.signal.aborted || withdrawn.aborted) return said("The turn was stopped.", false);
       }
-      return said(await called.run(given.data));
+      return said(await called.run(given.data, withdrawn));
     });
 
     // The files Codex is about to change, by the step that changes them, which its ask names.
@@ -522,7 +562,7 @@ const limitsNow = (start: () => Promise<Start>): Driver["limits"] => async (conf
 
 /** A driver that starts Codex as `start` says. */
 export function codexOn(start: () => Promise<Start>): Driver {
-  return { runTurn: runTurn(start), failure, forget: forget(start), limits: limitsNow(start) };
+  return { runTurn: runTurn(start), failure, forget: forget(start), models: modelsNow(start), limits: limitsNow(start) };
 }
 
 /** The Codex on this computer. */

@@ -10,6 +10,8 @@ import {
   createSdkMcpServer,
   query,
   tool,
+  type ModelInfo,
+  type Query,
   type SDKControlGetUsageResponse,
   type SDKControlInterruptResponse,
   type SDKMessage,
@@ -218,7 +220,7 @@ const runTurn: RunTurn = async (turn) => {
   });
   const sidebots = createSdkMcpServer({
     name: "sidebots",
-    tools: tools.map((each) => tool(each.name, each.description, each.input, async (input) => text(await each.run(input)))),
+    tools: tools.map((each) => tool(each.name, each.description, each.input, async (input, extra) => text(await each.run(input, (extra as { signal?: AbortSignal } | undefined)?.signal)))),
   });
   const input = inbox();
   // Sent to Claude Code and not yet answered.
@@ -280,7 +282,6 @@ const runTurn: RunTurn = async (turn) => {
       mcpServers: { sidebots, ...remote(servers) },
       allowedTools: tools.filter((each) => !each.checked).map((each) => `mcp__sidebots__${each.name}`),
       permissionMode: "auto",
-      // The agent asks the person in its reply, as anyone does in a chat.
       disallowedTools: ["AskUserQuestion"],
       // Auto mode judges every tool that isn't allowed above, a checked one among them. It asks here when its classifier can't decide, and the person answers on their phone.
       canUseTool: async (toolName, input, { signal, mcpServer, decisionReason }) => {
@@ -381,30 +382,39 @@ function forget(cwd: string, configDir: string): void {
   rmSync(join(configDir, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-")), { recursive: true, force: true });
 }
 
-/**
- * Asks Claude Code where the plan's limits stand, in a session that is sent
- * no message, so no turn runs in it and nothing of it is kept. The SDK marks
- * the request as one that may change.
- */
-const limitsNow: Driver["limits"] = async (configDir, giveUp) => {
+export function modelsIn(models: ModelInfo[]) {
+  return models.flatMap(({ value, displayName, supportsFastMode }) => {
+    if (!value?.trim() || value === "default") return [];
+    const fast = supportsFastMode ?? PROVIDERS.claude.fast.some((id) => id === value);
+    return [{ id: value, name: displayName?.trim() || value, fast }];
+  });
+}
+
+async function inspect<T>(configDir: string, apiKey: string | undefined, giveUp: AbortSignal, read: (run: Query) => Promise<T>): Promise<T> {
   const [claudeCode, env] = [await program("claude"), await environment()];
+  giveUp.throwIfAborted();
   const input = inbox();
   const end = new AbortController();
   giveUp.addEventListener("abort", () => end.abort());
   const run = query({
     prompt: input.messages(),
-    options: { abortController: end, pathToClaudeCodeExecutable: claudeCode, env: inFolder("claude", configDir, env), settingSources: [], persistSession: false },
+    options: { abortController: end, pathToClaudeCodeExecutable: claudeCode, env: { ...inFolder("claude", configDir, env), ...(apiKey && { ANTHROPIC_API_KEY: apiKey }) }, settingSources: [], persistSession: false },
   });
   try {
-    // Asked for in full, the answer also says what the sessions on this computer were spent on, which takes a read of them all.
-    return limitsAnswered(await run.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), Date.now());
+    return await read(run);
   } finally {
     input.end();
     end.abort();
   }
-};
+}
+
+const modelsNow: Driver["models"] = (configDir, apiKey, giveUp) => inspect(configDir, apiKey, giveUp, async (run) => modelsIn(await run.supportedModels()));
+
+const limitsNow: Driver["limits"] = (configDir, giveUp) => inspect(configDir, undefined, giveUp, async (run) =>
+  limitsAnswered(await run.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), Date.now()),
+);
 
 /** Claude Code's own command compacts a large session that has sat until Anthropic keeps nothing of it, so the turn after reads the summary. */
 const compactFirst: Driver["compactFirst"] = ({ held, idleMs, onKey }) => (held >= WORTH_COMPACTING && idleMs >= (onKey ? KEPT_MS.key : KEPT_MS.plan) ? "/compact" : null);
 
-export const claude: Driver = { runTurn, failure, forget, limits: limitsNow, compactFirst };
+export const claude: Driver = { runTurn, failure, forget, models: modelsNow, limits: limitsNow, compactFirst };

@@ -1,13 +1,13 @@
 // The store owns the database and the agent folders. Nothing else touches
 // SQLite or ~/.sidebots.
 
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
 import { COLOR, PAGE, PROVIDERS, RUN, USAGE_DAYS, WORK_LISTED, betweenAgents, nextRun, plainText, readableColor, selectionOf } from "./contract.ts";
-import type { About, Agent, AgentWithLatest, Ask, Avatar, Connection, Day, Found, Job, JobFields, Limit, Memory, Message, Plan, Provider, PushToken, Question, Schedule, Selection, Sender, Status, Switched, TurnKind, Usage, Used } from "./contract.ts";
+import type { About, Agent, AgentWithLatest, Ask, Avatar, Connection, Day, Diagnostics, Found, Job, JobFields, Limit, Memory, Message, Plan, Provider, PushToken, Question, Schedule, Selection, Sender, Status, Switched, TurnKind, Usage, Used } from "./contract.ts";
 
 export type Person = { id: string; name: string };
 /** How a person's agents sign in to a provider: the provider's config folder of the person's own, which holds their login, rules, skills and sessions. */
@@ -136,6 +136,7 @@ alter table jobs rename column gmail_error to check_error;`,
   REFRESH_CODEX_TOOLS,
   // Existing unmodified morning brief jobs now check connected apps rather than assuming tool presence.
   `update jobs set what = replace(replace(what, 'from whichever of those you have tools for.', 'from whichever of those are connected.'), 'When you have tools for none of them,', 'When none of them are connected,') where what like 'Brief % on their day. Read today''s calendar, the mail that has come since your last brief and needs an answer from them, and what is due in Notion, from whichever of those you have tools for.%'`,
+  REFRESH_CODEX_TOOLS,
 ];
 
 const SCHEMA = `
@@ -435,6 +436,7 @@ export function openStore(home: string) {
   const agentHome = (agentId: string) => join(home, "agents", agentId);
   const avatarsHome = join(home, "avatars");
   const machinePath = join(home, "machine.json");
+  const privateFiles = join(home, ".turn-secrets");
   const apiKeysPath = join(home, "api-keys.json");
   /**
    * Each person's API keys, by the person's id and then by provider, for the
@@ -622,6 +624,24 @@ export function openStore(home: string) {
       return db.prepare("select * from people order by rowid").all() as Person[];
     },
 
+    recentFailures(personId: string): Diagnostics["failures"] {
+      return db.prepare(`select m.id, a.name as agent, m.created_at as at, substr(m.body, 1, 500) as reason
+        from messages m indexed by messages_failure join agents a on a.id = m.agent_id
+        where a.person_id = ? and m.sender = 'sidebots' and m.status = 'failed'
+        order by m.created_at desc, m.rowid desc limit 10`).all(personId) as Diagnostics["failures"];
+    },
+
+    storage() {
+      const { bsize, bavail } = statfsSync(home);
+      const { database, reclaimable } = db.prepare(`select page_count * page_size as database, freelist_count * page_size as reclaimable
+        from pragma_page_count, pragma_page_size, pragma_freelist_count`).get() as { database: number; reclaimable: number };
+      return { database, reclaimable, available: bsize * bavail };
+    },
+
+    compact() {
+      db.exec("vacuum; pragma wal_checkpoint(truncate)");
+    },
+
     personByName(name: string): Person | undefined {
       return db.prepare("select * from people where name = ?").get(name) as Person | undefined;
     },
@@ -648,6 +668,20 @@ export function openStore(home: string) {
       return apiKeys()[personId]?.[provider];
     },
 
+    secretFile(value: string) {
+      mkdirSync(privateFiles, { recursive: true, mode: 0o700 });
+      if (!lstatSync(privateFiles).isDirectory()) throw new Error("Private folder unavailable.");
+      const path = join(privateFiles, randomUUID());
+      const remove = () => rmSync(path, { force: true });
+      try {
+        writeFileSync(path, value, { flag: "wx", mode: 0o600 });
+        return { path, remove };
+      } catch (error) {
+        remove();
+        throw error;
+      }
+    },
+
     /** Keeps a connection the person made, for all their agents from their next turn, or forgets it. */
     setConnection(personId: string, connection: Connection, kept: Kept | null): void {
       const all = connections();
@@ -666,7 +700,7 @@ export function openStore(home: string) {
     },
 
     /** Adds an agent that runs on a provider, on the model and effort a new agent starts on there. One made for something starts with that `purpose` in its instructions. */
-    createAgent(person: Person, name: string, avatarId: string, provider: Provider, purpose?: string): Agent {
+    createAgent(person: Person, name: string, avatarId: string, provider: Provider, purpose?: string, model: string = PROVIDERS[provider].model): Agent {
       const now = Date.now();
       const agent: Agent = {
         id: randomUUID(),
@@ -674,7 +708,7 @@ export function openStore(home: string) {
         name,
         avatar_id: avatarId,
         provider,
-        model: PROVIDERS[provider].model,
+        model,
         effort: PROVIDERS[provider].effort,
         fast: false,
         ran_on: null,
@@ -1102,7 +1136,9 @@ export function openStore(home: string) {
       const full = resolve(agentHome(agentId), path);
       const file = statSync(full, { throwIfNoEntry: false });
       if (!file?.isFile()) return undefined;
-      const inside = own && relative(realpathSync(agentHome(agentId)), realpathSync(full));
+      const target = realpathSync(full);
+      if (existsSync(privateFiles) && target.startsWith(realpathSync(privateFiles) + "/")) return undefined;
+      const inside = own && relative(realpathSync(agentHome(agentId)), target);
       if (own && (!inside || inside.startsWith("..") || isAbsolute(inside))) return undefined;
       return file.size > room ? "too big" : { name: basename(full), bytes: readFileSync(full) };
     },
@@ -1131,8 +1167,9 @@ export function openStore(home: string) {
     },
 
     /** Records where an ask that was waiting now stands. A suggestion the person started waits for its run from then. */
-    answerAsk(messageId: string, answer: Exclude<Ask, "waiting">): void {
-      const answered = db.prepare(`update messages set ask = ?1, status = iif(?1 = 'allowed' and ${SUGGESTION}, 'queued', status) where id = ?2 and ask = 'waiting'`).run(answer, messageId).changes > 0;
+    answerAsk(messageId: string, answer: Exclude<Ask, "waiting">, selected?: string): void {
+      const answered = db.prepare(`update messages set ask = ?1, status = iif(?1 = 'allowed' and ${SUGGESTION}, 'queued', status),
+        question = iif(?3 is null, question, json_set(question, '$.selected', ?3)) where id = ?2 and ask = 'waiting'`).run(answer, messageId, selected ?? null).changes > 0;
       const message = answered ? one(`select ${MESSAGE} from messages where id = ?`, messageId) : undefined;
       if (message) messageChanged(message);
     },
@@ -1242,6 +1279,9 @@ export function openStore(home: string) {
     },
 
     requeueInterrupted(now = Date.now(), offer?: (work: Message, progress?: Message) => void): string[] {
+      if (lstatSync(privateFiles, { throwIfNoEntry: false })?.isDirectory()) {
+        for (const name of readdirSync(privateFiles)) if (/^[a-f0-9-]{36}$/.test(name)) rmSync(join(privateFiles, name), { force: true });
+      }
       db.prepare("update messages set status = iif(switched is null, 'queued', 'done') where status = 'running' and sender = 'sidebots'").run();
       db.prepare("update messages set status = 'failed' where status = 'queued' and request_id in (select id from messages where status = 'running')").run();
       const interrupted = db.prepare("update messages set status = 'failed' where status = 'running' returning agent_id, id, interim, ask").all();

@@ -2,7 +2,7 @@ import type { ComponentType, ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import * as Application from "expo-application";
 import { Stack, useRouter } from "expo-router";
-import { ArrowUpRight, Cable, ChartNoAxesColumn, ChevronRight, ShieldCheck, Unplug } from "lucide-react-native";
+import { Activity, ArrowUpRight, Cable, ChartNoAxesColumn, ChevronRight, ShieldCheck, Unplug } from "lucide-react-native";
 import { Computer } from "@/components/Computer";
 import { Rule, Section } from "@/components/Section";
 import { SheetDone } from "@/components/SheetBar";
@@ -18,7 +18,7 @@ const PRIVACY = "https://sidebots.app/privacy";
  * with the computer this phone has paired with and whether the phone reaches
  * it. Under that are Usage, which opens what the agents on that computer
  * used, and Connections, which opens the apps those agents can use as the
- * person, each beside Settings in the sheet. Then the privacy policy and
+ * person, and Diagnostics for the computer. Then the privacy policy and
  * Disconnect, with the app's version below. Disconnect asks first, has the
  * computer forget the phone, and leaves the phone on the welcome screen.
  */
@@ -42,6 +42,10 @@ export default function Settings() {
           </Row>
           <Rule />
           <Row icon={Cable} label="Connections" color={theme.ink} onPress={() => router.push("/settings/connections")}>
+            <ChevronRight size={18} strokeWidth={2} color={theme.ink2} />
+          </Row>
+          <Rule />
+          <Row icon={Activity} label="Diagnostics" color={theme.ink} onPress={() => router.push("/settings/diagnostics")}>
             <ChevronRight size={18} strokeWidth={2} color={theme.ink2} />
           </Row>
         </Section>

@@ -577,6 +577,17 @@ test("a Codex session from before the connections' tools, or before those tools 
   const titled = openStore(home);
   assert.deepEqual(titled.messages(maya.id).map((message) => message.status), ["done", "done", "done", "queued"]);
   assert.deepEqual(titled.messages(ruby.id), []);
+  titled.close();
+
+  const cards = new DatabaseSync(join(home, "sidebots.sqlite"));
+  cards.exec("update messages set status = 'done'; pragma user_version = 32");
+  cards.close();
+  const refreshed = openStore(home);
+  assert.deepEqual([maya, theo, ruby].map(({ id }) => refreshed.nextQueued(id)?.body), ["Fresh start", undefined, undefined]);
+  refreshed.close();
+  const reopened = openStore(home);
+  assert.equal(reopened.messages(maya.id).length, 5);
+  reopened.close();
 });
 
 test("a first agent's brief from before agents could offer work is told to offer it, and one the agent has rewritten stays as it is", () => {
@@ -796,8 +807,7 @@ test("renaming an agent succeeds even if its instructions file was removed, and 
   store.close();
 
   const old = new DatabaseSync(join(home, "sidebots.sqlite"));
-  const { user_version } = old.prepare("pragma user_version").get() as { user_version: number };
-  old.exec(`pragma user_version = ${user_version - 1}`);
+  old.exec("pragma user_version = 31");
   old.close();
 
   const upgraded = openStore(home);

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { useAnimatedStyle, withTiming } from "react-native-reanimated";
-import { Cable, ChevronRight, FilePenLine, Globe, Lightbulb, Plug, Terminal } from "lucide-react-native";
+import { Cable, ChevronRight, FilePenLine, Globe, Lightbulb, ListChecks, LockKeyhole, Plug, Terminal } from "lucide-react-native";
 import { fenced, type Question } from "@server/contract";
 import type { Stacked } from "@client/suggestions";
 import { AvatarView } from "@/components/AvatarView";
@@ -12,9 +12,9 @@ import { EASE, HIDE, SHOW } from "@/lib/motion";
 import { useAgent, useConnections } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
-const ICONS = { command: Terminal, page: Globe, file: FilePenLine, tool: Plug, connection: Cable, work: Lightbulb };
+const ICONS = { command: Terminal, page: Globe, file: FilePenLine, tool: Plug, connection: Cable, choice: ListChecks, secret: LockKeyhole, work: Lightbulb };
 // What an ask of each kind keeps behind its tap, as the words after "Show" and "Hide". An ask for a connection keeps nothing there.
-const DETAIL = { command: "the command", page: "the address", file: "the file", tool: "everything it was given", connection: "", work: "what it will do" };
+const DETAIL = { command: "the command", page: "the address", file: "the file", tool: "everything it was given", connection: "", choice: "details", secret: "details", work: "what it will do" };
 
 /**
  * What an agent asks to do: the sort of thing it is, this

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { homedir } from "node:os";
-import { limitsAnswered, limitsIn, question, readIds } from "../src/claude.ts";
+import { limitsAnswered, limitsIn, modelsIn, question, readIds } from "../src/claude.ts";
 
 /** What Claude Code says of a plan's limits as a turn runs, with the limits it lists as the SDK's types leave them out. */
 const said = (info: object) => limitsIn(info as Parameters<typeof limitsIn>[0], 5);
@@ -94,4 +94,12 @@ test("an ask leads with plain words, lists the facts that matter, and keeps the 
     ],
     detail: JSON.stringify(mail, null, 2),
   });
+});
+
+test("Claude's catalog carries its aliases, display names and explicit fast support", () => {
+  assert.deepEqual(modelsIn([
+    { value: "default", displayName: "Default", description: "" },
+    { value: "opus", displayName: "Opus 7", description: "", supportsFastMode: false },
+    { value: "nova", displayName: "Nova", description: "", supportsFastMode: true },
+  ]), [{ id: "opus", name: "Opus 7", fast: false }, { id: "nova", name: "Nova", fast: true }]);
 });

@@ -7,7 +7,7 @@ import { accessSync, constants, mkdirSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { PROVIDERS, type Provider } from "./contract.ts";
+import { KEY_TIMEOUT_MS, PROVIDERS, type ProgramUpdate, type Provider } from "./contract.ts";
 
 /**
  * What Sidebots knows of each provider's program: the command a terminal runs
@@ -16,9 +16,10 @@ import { PROVIDERS, type Provider } from "./contract.ts";
  * in the person's home without one, and its commands to sign in through the
  * browser and to say whether it is signed in.
  */
-export const PROGRAMS: Record<Provider, { command: string; oldest: string; installer: string; configVariable: string; configDir: string; signIn: string[]; signedIn: string[] }> = {
+export const PROGRAMS: Record<Provider, { command: string; package: string; oldest: string; installer: string; configVariable: string; configDir: string; signIn: string[]; signedIn: string[] }> = {
   claude: {
     command: "claude",
+    package: "@anthropic-ai/claude-code",
     oldest: "2.1.325",
     installer: "curl -fsSL https://claude.ai/install.sh | bash",
     configVariable: "CLAUDE_CONFIG_DIR",
@@ -28,6 +29,7 @@ export const PROGRAMS: Record<Provider, { command: string; oldest: string; insta
   },
   codex: {
     command: "codex",
+    package: "@openai/codex",
     oldest: "0.170.0",
     // Its installer asks whether to start Codex once it is in, unless told not to ask.
     installer: "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh",
@@ -134,6 +136,23 @@ export async function installed(provider: Provider, path?: string): Promise<Inst
   return program && version ? { path: program, version, supported: later(version, oldest) >= 0 } : undefined;
 }
 
+export async function checkUpdate(provider: Provider, path?: string, request = fetch): Promise<ProgramUpdate> {
+  const found = await installed(provider, path).catch(() => undefined);
+  let latest: string | null = null;
+  if (found) {
+    try {
+      const response = await request(`https://registry.npmjs.org/${PROGRAMS[provider].package}/latest`, { signal: AbortSignal.timeout(5_000) });
+      if (response.ok) {
+        const { version } = await response.json() as { version?: string };
+        if (typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version)) latest = version;
+      }
+    } catch {
+      latest = null;
+    }
+  }
+  return { provider, installed: found?.version ?? null, supported: found?.supported ?? false, latest, available: !!found && !!latest && later(latest, found.version) > 0 };
+}
+
 /**
  * The provider's program to run a turn on. A turn fails without one, or with
  * one older than the driver works with, in words for the person on their
@@ -203,4 +222,15 @@ export async function install(provider: Provider): Promise<number> {
     child.on("error", () => resolve(1));
     child.on("close", (status) => resolve(status ?? 1));
   });
+}
+
+export async function resolveKey(reference: string, signal: AbortSignal, path?: string): Promise<string> {
+  if (!reference.startsWith("op://")) return reference;
+  try {
+    const { stdout } = await run("op", ["read", reference], { env: path ? { PATH: path } : await environment(), signal, timeout: KEY_TIMEOUT_MS, maxBuffer: 64 * 1024 });
+    if (stdout.trim()) return stdout.trim();
+  } catch {
+    signal.throwIfAborted();
+  }
+  throw new Error("Couldn’t read the API key from 1Password. Check the reference and unlock the 1Password CLI on your Mac.");
 }

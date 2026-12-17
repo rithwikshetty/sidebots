@@ -27,6 +27,7 @@ import { createApi } from "./api.ts";
 import { startPush } from "./push.ts";
 import { relay } from "./relay.ts";
 import { startTunnel } from "./tunnel.ts";
+import { keepMacAwake } from "./awake.ts";
 
 const home = process.env.SIDEBOTS_HOME ?? join(homedir(), ".sidebots");
 const port = Number(process.env.PORT ?? 4317);
@@ -286,7 +287,7 @@ const connections = createConnections(store, {
   google: process.env.SIDEBOTS_GOOGLE_CLIENT ?? GOOGLE_CLIENT,
   notion: "https://sidebots.app/oauth-client.json",
 });
-const queue = createQueue(store, { claude, codex }, connections);
+const queue = createQueue(store, { claude, codex }, connections, Date.now, keepMacAwake());
 queue.recover();
 queue.startClock();
 

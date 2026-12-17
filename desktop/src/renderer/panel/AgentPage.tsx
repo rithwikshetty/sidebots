@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { AudioLines, ChevronRight, CircleAlert, CircleCheck, Clock3, NotebookText, X } from "lucide-react";
-import { PROVIDERS, SHARED_MEMORY_CHARS, USAGE_DAYS, plainText, type About, type AgentWithLatest, type Job, type Message, type Offered } from "@server/contract.ts";
+import { selectionWords, SHARED_MEMORY_CHARS, USAGE_DAYS, plainText, type About, type AgentWithLatest, type Job, type Message, type Catalogs } from "@server/contract.ts";
 import { ApiError } from "@client/api.ts";
 import { WORK } from "@client/suggestions.ts";
 import { listTime } from "@client/time.ts";
 import { COST_NOTE, KINDS, dollars, usedBy } from "@client/usage.ts";
 import { changeOrSay, confirmDelete, problem } from "../lib/alerts.ts";
-import { answerAsk, loadAbout, loadUsage, saveSharedMemory, useAbout, useAgent, useChatColor, useUsage, type AgentChanges } from "../lib/store.ts";
+import { answerAsk, loadAbout, loadUsage, saveSharedMemory, useAbout, useAgent, useChatColor, useCatalogs, useUsage, type AgentChanges } from "../lib/store.ts";
 import { closePanel, openChat, openPanel, type AgentTab } from "../lib/view.ts";
 import { mac, useToday } from "../lib/window.ts";
 import { TopBar } from "../shell/TopBar.tsx";
@@ -153,9 +153,9 @@ function Hero({ avatarId, color, children }: { avatarId: string; color?: string 
 }
 
 /** The line under the agent's name: its model and effort, and whether it is muted or hidden. */
-function caption(agent: AgentWithLatest): string {
-  const { models, efforts }: Offered = PROVIDERS[agent.provider];
-  return [`${models[agent.model]} · ${efforts[agent.effort]} effort`, agent.muted ? "Muted" : null, agent.hidden ? "Hidden" : null].filter(Boolean).join(" · ");
+function caption(agent: AgentWithLatest, catalogs: Catalogs): string {
+  const [model, effort] = selectionWords(agent, undefined, catalogs);
+  return [`${model} · ${effort} effort`, agent.muted ? "Muted" : null, agent.hidden ? "Hidden" : null].filter(Boolean).join(" · ");
 }
 
 /**
@@ -237,6 +237,7 @@ function EditAgent({ agent, onDone, change }: { agent: AgentWithLatest; onDone: 
 
 function SettingsTab({ agent, change, edit, turn }: { agent: AgentWithLatest; change: (changes: AgentChanges) => void; edit: () => void; turn: string }) {
   const usage = useLoading(loadUsage, turn);
+  const catalogs = useCatalogs();
   return (
     <>
       <div className="flex flex-col items-center gap-2 text-center">
@@ -245,7 +246,7 @@ function SettingsTab({ agent, change, edit, turn }: { agent: AgentWithLatest; ch
           {agent.name}
         </h2>
         <p className="text-xs text-ink2" data-testid="agent-page-caption">
-          {caption(agent)}
+          {caption(agent, catalogs)}
         </p>
         <Button size="sm" variant="ghost" className="text-tint-ink" onClick={edit} data-testid="edit-agent">
           Edit

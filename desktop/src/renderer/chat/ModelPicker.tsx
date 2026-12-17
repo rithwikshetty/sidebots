@@ -4,9 +4,9 @@ import { RadioGroup } from "@base-ui/react/radio-group";
 import { Tabs } from "@base-ui/react/tabs";
 import { Check, ChevronDown, Gauge, Zap } from "lucide-react";
 import { useState, type RefObject } from "react";
-import { PROVIDERS, effortMoved, runsFast, type AgentWithLatest, type Logo, type Offered, type Provider } from "@server/contract.ts";
+import { PROVIDERS, catalogFor, effortMoved, runsFast, selectionWords, type AgentWithLatest, type Logo, type Offered, type Provider } from "@server/contract.ts";
 import { cn } from "../lib/cn.ts";
-import { loadUsage, useUsage, type AgentChanges } from "../lib/store.ts";
+import { loadUsage, useCatalogs, useUsage, type AgentChanges } from "../lib/store.ts";
 import { BrandLogo } from "../ui/BrandLogo.tsx";
 import { Segmented } from "../ui/Segmented.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -41,14 +41,16 @@ const SPEEDS = {
  * leaves the person at `returnTo`, where they write.
  */
 export function ModelPicker({ agent, onSet, returnTo }: { agent: AgentWithLatest; onSet: (changes: AgentChanges) => void; returnTo: RefObject<HTMLElement | null> }) {
-  const own: Offered = PROVIDERS[agent.provider];
-  const fast = runsFast(agent);
+  const catalogs = useCatalogs();
+  const own: Offered = { ...PROVIDERS[agent.provider], ...catalogs[agent.provider] };
+  const [modelName, effortName] = selectionWords(agent, undefined, catalogs);
+  const fast = runsFast(agent, catalogs);
   // The providers the person has set up, which the computer lists once the panel has opened. Until it has, every provider counts.
   const usage = useUsage();
   const setUp = (provider: Provider) => usage === null || usage.accounts.some((account) => account.provider === provider);
   // The provider whose models the panel lists, which starts as the agent's own each time it opens.
   const [listed, setListed] = useState(agent.provider);
-  const label = [own.models[agent.model], `${own.efforts[agent.effort]} effort`, ...(fast ? ["Fast"] : [])].join(" · ");
+  const label = [modelName, `${effortName} effort`, ...(fast ? ["Fast"] : [])].join(" · ");
 
   const pick = (provider: Provider, model: AgentChanges["model"]) =>
     onSet(provider === agent.provider ? { model } : { provider, model, effort: effortMoved(provider, agent.effort) });
@@ -68,7 +70,7 @@ export function ModelPicker({ agent, onSet, returnTo }: { agent: AgentWithLatest
           data-testid="model"
         >
           <BrandLogo logo={own.logo} size={18} />
-          <span className="truncate">{own.models[agent.model]?.replace(/^Claude /, "")}</span>
+          <span className="truncate">{modelName.replace(/^Claude /, "")}</span>
           <ChevronDown aria-hidden className="size-3.5 shrink-0" />
         </Popover.Trigger>
       </Tooltip>
@@ -99,7 +101,8 @@ export function ModelPicker({ agent, onSet, returnTo }: { agent: AgentWithLatest
                   <Tabs.Indicator className="absolute bottom-0 left-(--active-tab-left) h-0.5 w-(--active-tab-width) rounded-full bg-tint-ink transition-[left,width] duration-200 ease-out" />
                 </Tabs.List>
                 {(Object.keys(PROVIDERS) as Provider[]).map((provider) => {
-                  const { name, models }: Offered = PROVIDERS[provider];
+                  const { name } = PROVIDERS[provider];
+                  const { models } = catalogFor(provider, catalogs);
                   return (
                     <Tabs.Panel key={provider} value={provider} className="flex min-h-0 flex-1 flex-col outline-none">
                       {setUp(provider) ? (
@@ -116,12 +119,12 @@ export function ModelPicker({ agent, onSet, returnTo }: { agent: AgentWithLatest
               <div className="flex w-44 shrink-0 flex-col">
                 <div className="mx-2.5 flex h-10 shrink-0 items-center gap-2 text-sm">
                   <span className="font-semibold">Effort</span>
-                  <span className="ml-auto truncate text-xs text-ink2">{own.models[agent.model]}</span>
+                  <span className="ml-auto truncate text-xs text-ink2">{modelName}</span>
                 </div>
                 <Options label="Effort" options={own.efforts} value={agent.effort} onPick={(effort) => onSet({ effort })} />
               </div>
             </div>
-            <div className="flex items-center gap-3 px-2.5 pt-2 pb-1" title={own.fast.includes(agent.model) ? undefined : `${own.models[agent.model]} has no fast mode`}>
+            <div className="flex items-center gap-3 px-2.5 pt-2 pb-1" title={own.fast.includes(agent.model) ? undefined : `${modelName} has no fast mode`}>
               <Segmented label="Speed" options={SPEEDS} value={fast ? "fast" : "standard"} onChange={(speed) => onSet({ fast: speed === "fast" })} disabled={!own.fast.includes(agent.model)} className="h-7 w-48 shrink-0" />
               {fast ? <p className="ml-auto min-w-0 truncate text-xs text-ink2">Fast uses more of your plan</p> : null}
             </div>
@@ -139,7 +142,7 @@ function Options<Id extends string>({ label, options, value, onPick, logo }: { l
       {(Object.keys(options) as Id[]).map((id) => (
         <Radio.Root key={id} value={id} className="flex h-8 shrink-0 items-center gap-2.5 rounded-md px-2.5 text-left text-sm outline-none select-none hover:bg-hover focus-visible:bg-hover active:bg-press">
           {logo ? <BrandLogo logo={logo} size={16} /> : null}
-          <span className="min-w-0 flex-1 truncate">{options[id]}</span>
+          <span className="min-w-0 flex-1 truncate" title={options[id]}>{options[id]}</span>
           {id === value ? <Check aria-hidden className="size-3.5 shrink-0 text-tint-ink" strokeWidth={2.5} /> : null}
         </Radio.Root>
       ))}

@@ -51,7 +51,9 @@ if (process.argv[2] === "app-server") {
       const weekly = { limitId: "codex", primary: { usedPercent: 3, windowDurationMins: 10080, resetsAt: 1795623087 }, secondary: null };
       return { rateLimits: { ...weekly, limitId: "codex_other" }, rateLimitsByLimitId: { codex: weekly } };
     },
-    "model/list": () => ({ data: ["gpt-6.2-astra", "gpt-6.3-astra", "gpt-6-sol", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna"].map((model) => ({ model, supportedReasoningEfforts: ["low", "medium", "high"].map((reasoningEffort) => ({ reasoningEffort })), serviceTiers: [{ id: "priority", name: "Fast" }] })), nextCursor: null }),
+    "model/list": ({ cursor }) => cursor
+      ? { data: [{ model: "gpt-experimental", displayName: "Experimental", supportedReasoningEfforts: [] }, { model: "hidden", hidden: true }], nextCursor: null }
+      : { data: ["gpt-6.2-astra", "gpt-6.3-astra", "gpt-6-sol", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna"].map((model) => ({ model, supportedReasoningEfforts: ["low", "medium", "high"].map((reasoningEffort) => ({ reasoningEffort })), serviceTiers: [{ id: "priority", name: "Fast" }] })), nextCursor: "next" },
     "thread/start": () => ({ thread: { id: threadId } }),
     "thread/resume": ({ threadId: resumed }) => {
       threadId = resumed;

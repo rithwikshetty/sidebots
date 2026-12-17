@@ -22,7 +22,7 @@ struct VoiceKeyView: View {
           .fixedSize(horizontal: false, vertical: true)
       }
       VStack(alignment: .leading, spacing: 12) {
-        Text(saved ? "Paste a new key to replace the one saved." : "Paste an OpenAI API key for calls.")
+        Text(saved ? "Replace the key with a key or 1Password reference (op://)." : "Paste an OpenAI key or a 1Password reference (op://).")
         SecureField(Provider.codex.keyStart, text: $key)
           .textFieldStyle(.roundedBorder)
           .accessibilityLabel("OpenAI API key for voice calls")

@@ -140,6 +140,19 @@ function arriving(messages: Prompt[], when: { seen: string[] }): FollowUps {
   };
 }
 
+test("the catalog lists new models across pages, keeps aliases, and runs unpriced models by exact id", async () => {
+  const { driver, configDir, requests, turn } = setup();
+  const models = await driver.models(configDir, undefined, new AbortController().signal);
+  assert.deepEqual(models.map(({ id, name, fast }) => [id, name, fast]), [
+    ["astra", "GPT-6.3 Astra", true], ["sol", "GPT-6.2 Sol", true], ["luna", "GPT-6 Luna", true], ["gpt-experimental", "Experimental", false],
+  ]);
+  assert.ok(!requests().some(({ method }) => method === "thread/start"));
+  const result = await driver.runTurn(turn("hello", { model: "gpt-experimental" }));
+  assert.equal(requests().find(({ method }) => method === "thread/start")!.params.model, "gpt-experimental");
+  assert.equal(requests().find(({ method }) => method === "turn/start")!.params.effort, undefined);
+  assert.deepEqual([result.tokens, result.cost], [1_000_000, 0]);
+});
+
 test("a turn starts a thread with the agent's tools, on the newest model of its kind, and its reply is the agent's answer", async () => {
   const { driver, turn, seen, replies, limits, requests } = setup();
   const result = await driver.runTurn(turn("hello"));
@@ -158,7 +171,7 @@ test("a turn starts a thread with the agent's tools, on the newest model of its 
   // Every tool is there from the start, `send_update` too, since a thread keeps the tools it started with.
   const tools = (started.dynamicTools as { name: string; inputSchema: { properties: object } }[]).map((tool) => tool.name);
   assert.deepEqual(tools, [
-    ...["search_history", "schedule_job", "list_jobs", "cancel_job", "run_job_now", "suggest", "list_agents", "ask_agent", "send_files", "connect"],
+    ...["ask_user", "request_secret", "search_history", "schedule_job", "list_jobs", "cancel_job", "run_job_now", "suggest", "list_agents", "ask_agent", "send_files", "connect"],
     ...["gmail_search", "gmail_read", "gmail_send", "calendar_events", "calendar_event", "calendar_list", "calendar_add_event", "calendar_change_event", "calendar_remove_event", "drive_search", "drive_read", "send_update"],
   ]);
   assert.match(started.developerInstructions, /memory\/MEMORY\.md/);

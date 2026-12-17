@@ -296,3 +296,17 @@ test("call time and labels", () => {
   assert.equal(voiceLabel({ status: "speaking", muted: true }), "Speaking");
   assert.equal(voiceLabel({ status: "idle", muted: false }), "");
 });
+
+test("voice setup allows time to unlock a saved key while the computer answers", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const answer = Promise.withResolvers<unknown>();
+  const fake = setup({ answer: () => answer.promise });
+  const starting = fake.call.start("mochi");
+  await settle();
+  t.mock.timers.tick(32_000);
+  assert.equal(fake.call.getSnapshot().status, "connecting");
+  answer.resolve({ id: "call", sdp: "unlocked" });
+  await starting;
+  assert.deepEqual(fake.accepted, ["unlocked"]);
+  fake.call.end();
+});
