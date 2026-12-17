@@ -13,7 +13,10 @@ export function deleteJobConfirmation(job: Job): Confirmation {
   return { title: `Delete "${job.title}"?`, message: "It stops running, and this can't be undone.", action: "Delete", failed: "Couldn't delete it" };
 }
 
-/** Asked before removing a connection, since every agent loses it until the person signs in to it again. */
-export function removeConnectionConfirmation(connected: Connected): Confirmation {
+/** Asked before removing a connection, or one account from a multi-account connection. */
+export function removeConnectionConfirmation(connected: Connected, account?: string): Confirmation {
+  if (account && connected.accounts.length > 1) {
+    return { title: `Remove ${account}?`, message: `Your agents will no longer use ${account} in ${connected.name}.`, action: "Remove", failed: "Couldn't remove it" };
+  }
   return { title: `Remove ${connected.name}?`, message: "None of your agents can use it until you connect it again.", action: "Remove", failed: "Couldn't remove it" };
 }

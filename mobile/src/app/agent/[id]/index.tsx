@@ -3,13 +3,15 @@ import { Keyboard, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, u
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
 import { AudioLines, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, NotebookText, Pencil, Play, Plus, Square, Trash2 } from "lucide-react-native";
-import { JOB_RUN, USAGE_DAYS, scheduleWords, type About, type AgentWithLatest, type Job, type Message } from "@server/contract";
+import { JOB_RUN, USAGE_DAYS, scheduleWords, type About, type AgentWithLatest, type Job, type Logo, type Message } from "@server/contract";
+import { MAC_ONLY, startingAccess, withAccess } from "@client/connections";
 import { agenda, conditionWords, nextWords } from "@client/jobs";
 import { WORK } from "@client/suggestions";
 import { listTime } from "@client/time";
 import { COST_NOTE, KINDS, dollars, usedBy } from "@client/usage";
 import { AvatarPicker } from "@/components/AvatarPicker";
 import { AvatarView } from "@/components/AvatarView";
+import { BrandLogo } from "@/components/BrandLogo";
 import { Choices } from "@/components/Choices";
 import { ColorPicker } from "@/components/ColorPicker";
 import { FadingText } from "@/components/FadingText";
@@ -22,7 +24,7 @@ import { confirmDelete, confirmDeleteJob, problem } from "@/lib/alerts";
 import { useToday } from "@/lib/layout";
 import { HIDE, MOVE, POP_IN, SHOW } from "@/lib/motion";
 import { openChat } from "@/lib/push";
-import { answerAsk, changeAgent, loadAbout, loadUsage, runJob, saveJob, useAbout, useAgent, useChatColor, useUsage, type AgentChanges } from "@/lib/state";
+import { answerAsk, changeAgent, loadAbout, loadConnections, loadUsage, runJob, saveJob, useAbout, useAgent, useChatColor, useConnections, useUsage, type AgentChanges } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
 const TABS = { jobs: "Jobs", work: "Work", memory: "Memory", settings: "Settings" } as const;
@@ -56,6 +58,7 @@ function AgentAbout({ agent, tab }: { agent: AgentWithLatest; tab: Tab }) {
   useEffect(() => {
     refresh();
     loadUsage().catch(() => {});
+    loadConnections().catch(() => {});
   }, [agent.id, refresh]);
 
   const change = (changes: AgentChanges) => void changeAgent(agent.id, changes).catch((failure) => problem("Couldn't change that", failure));
@@ -160,12 +163,48 @@ function SettingsTab({ agent, change }: { agent: AgentWithLatest; change: (chang
         <Toggle title="Hide" note={agent.muted ? "Keep off the list while muted" : "Remove from the list until the next reply"} value={agent.hidden} onChange={(hidden) => change({ hidden })} />
       </Section>
 
+      <AccessSection agent={agent} change={change} />
+
       <Section>
         <Pressable onPress={() => confirmDelete(agent)} accessibilityRole="button" style={styles.row}>
           <Text style={[styles.rowTitle, { color: theme.danger }]}>Delete agent</Text>
         </Pressable>
       </Section>
     </>
+  );
+}
+
+/** The apps the agent may use: every one the person connects, or, with that off, those turned on in the rows that come in under it. */
+function AccessSection({ agent, change }: { agent: AgentWithLatest; change: (changes: AgentChanges) => void }) {
+  const connections = useConnections();
+  if (!connections) return null;
+  const allowed = agent.allowed_connections;
+  return (
+    <Animated.View entering={SHOW} layout={MOVE}>
+      <Section title="App access">
+        <Toggle
+          title="All connected apps"
+          note={allowed ? "Only the apps you turn on here" : "Every app you connect, now or later"}
+          value={allowed === null}
+          onChange={(all) => change({ allowed_connections: all ? null : startingAccess(connections) })}
+        />
+        {allowed === null ? null : connections.map(({ connection, name, logo, account, available }) => {
+          const unavailable = available === false;
+          return (
+            <Animated.View key={connection} entering={SHOW} exiting={HIDE} layout={MOVE}>
+              <Toggle
+                logo={logo}
+                title={name}
+                note={unavailable ? MAC_ONLY : account === null ? "Not connected" : "Connected"}
+                value={!unavailable && allowed.includes(connection)}
+                disabled={unavailable}
+                onChange={(on) => change({ allowed_connections: withAccess(allowed, connection, on) })}
+              />
+            </Animated.View>
+          );
+        })}
+      </Section>
+    </Animated.View>
   );
 }
 
@@ -263,15 +302,16 @@ function MemoryTab({ agentId, about }: { agentId: string; about: About }) {
   );
 }
 
-function Toggle({ title, note, value, onChange }: { title: string; note: string; value: boolean; onChange: (value: boolean) => void }) {
+function Toggle({ logo, title, note, value, disabled, onChange }: { logo?: Logo; title: string; note: string; value: boolean; disabled?: boolean; onChange: (value: boolean) => void }) {
   const theme = useTheme();
   return (
-    <View style={styles.row}>
+    <View style={[styles.row, logo && styles.compact, disabled && { opacity: 0.6 }]}>
+      {logo ? <BrandLogo logo={logo} size={24} /> : null}
       <View style={styles.rowText}>
         <Text style={[styles.rowTitle, { color: theme.ink }]}>{title}</Text>
-        <Text style={[styles.rowNote, { color: theme.ink2 }]}>{note}</Text>
+        <FadingText style={[styles.rowNote, { color: theme.ink2 }]}>{note}</FadingText>
       </View>
-      <Switch value={value} onValueChange={onChange} trackColor={{ true: theme.tint }} accessibilityLabel={title} />
+      <Switch value={value} disabled={disabled} onValueChange={onChange} trackColor={{ true: theme.tint }} accessibilityLabel={title} />
     </View>
   );
 }
@@ -417,6 +457,7 @@ const styles = StyleSheet.create({
   caption: { fontSize: 15 },
   nameField: { alignSelf: "stretch", minHeight: 50, paddingVertical: 10, borderRadius: 14, borderCurve: "continuous", paddingHorizontal: 16, fontSize: 22, fontWeight: "600", textAlign: "center" },
   row: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 14, minHeight: 50 },
+  compact: { paddingVertical: 8 },
   rowText: { flex: 1, gap: 3 },
   rowTitle: { fontSize: 16, lineHeight: 21 },
   rowNote: { fontSize: 14, lineHeight: 19 },

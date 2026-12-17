@@ -7,7 +7,7 @@ import { openStore, type ConditionCheck } from "../src/store.ts";
 import { createConnections } from "../src/connections.ts";
 
 // What a sign-in to Gmail, one to Google Calendar and one to Google Drive ask Google to allow, as Google names it back.
-const EVERYTHING = ["openid", "userinfo.email", "gmail.readonly", "gmail.send", "calendar.events", "calendar.calendarlist.readonly", "drive.readonly"].map((scope) => (scope === "openid" ? scope : `https://www.googleapis.com/auth/${scope}`)).join(" ");
+const EVERYTHING = ["openid", "userinfo.email", "gmail.modify", "gmail.send", "calendar.events", "calendar.calendarlist.readonly", "drive.readonly", "drive.file"].map((scope) => (scope === "openid" ? scope : `https://www.googleapis.com/auth/${scope}`)).join(" ");
 
 /** A person with Gmail, Google Calendar and Google Drive connected, and a Google that answers each request as `answer` does, with a refusal when that is a `Response`, and keeps what it was sent. Its sign-ins let their holder do what `allows` names. */
 function setup(answer: (request: string) => unknown = () => ({}), allows = EVERYTHING) {
@@ -27,7 +27,7 @@ function setup(answer: (request: string) => unknown = () => ({}), allows = EVERY
   });
   return {
     sent,
-    calendarQuestion: (tool: string, input: object) => connections.calendarQuestion(person.id, tool, input, new AbortController().signal),
+    calendarQuestion: (tool: string, input: object) => connections.calendarQuestion(person.id, tool, input, new AbortController().signal).then((r) => r.question),
     use: (tool: string, input: unknown) => connections.use(person.id, tool, input),
     account: () => connections.account(person.id, "calendar"),
     meetings: (minutes: number, last?: ConditionCheck) => connections.approachingMeetings(person.id, minutes, last, new AbortController().signal),
@@ -73,18 +73,40 @@ test("a mail is sent as the person, with a subject outside ASCII encoded, and an
 test("a token asked for under a sign-in the person has since replaced is not used, and its refusal leaves the new connection be", async () => {
   const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-test-")));
   const person = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
-  store.setConnection(person.id, "gmail", { account: "old@example.com", token: "old" });
+  store.setConnection(person.id, "gmail", { account: "alex@example.com", token: "old" });
   const used: string[] = [];
   const connections = createConnections(store, { google: "sidebots-test.apps.googleusercontent.com" }, async (url, init) => {
     if (String(url) !== "https://oauth2.googleapis.com/token") return (used.push(new Headers(init?.headers).get("Authorization")!), Response.json({ messages: [] }));
     const lasting = new URLSearchParams(String(init?.body)).get("refresh_token");
     if (lasting === "new") return Response.json({ access_token: "access-new", expires_in: 3600, scope: EVERYTHING });
-    // The person connects another account while Google is asked about the one before.
-    store.setConnection(person.id, "gmail", { account: "new@example.com", token: "new" });
+    // The person re-signs in the same account while Google is asked about the old token.
+    store.setConnection(person.id, "gmail", { account: "alex@example.com", token: "new" });
     return Response.json({ error: "invalid_grant" }, { status: 400 });
   });
   assert.equal(await connections.use(person.id, "gmail_search", { query: "is:unread" }), "No mail matches.");
-  assert.deepEqual([used, connections.account(person.id, "gmail")], [["Bearer access-new"], "new@example.com"]);
+  assert.deepEqual([used, connections.account(person.id, "gmail")], [["Bearer access-new"], "alex@example.com"]);
+});
+
+test("an expired personal account never silently falls back to a connected work account", async () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-test-")));
+  const person = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
+  store.setConnection(person.id, "gmail", { account: "personal@example.com", token: "revoked-personal" });
+  store.setConnection(person.id, "gmail", { account: "work@company.com", token: "good-work" });
+  const sentAuth: string[] = [];
+  const connections = createConnections(store, { google: "sidebots-test.apps.googleusercontent.com" }, async (url, init) => {
+    if (String(url) === "https://oauth2.googleapis.com/token") {
+      const refresh = new URLSearchParams(String(init?.body)).get("refresh_token");
+      if (refresh === "revoked-personal") return Response.json({ error: "invalid_grant" }, { status: 400 });
+      return Response.json({ access_token: "work-token", expires_in: 3600, scope: EVERYTHING });
+    }
+    sentAuth.push(new Headers(init?.headers).get("Authorization") ?? "");
+    return Response.json({ id: "sent-1" });
+  });
+  const reply = await connections.use(person.id, "gmail_send", { to: ["mom@example.com"], subject: "Hi", body: "Hello" });
+  assert.match(reply, /Gmail \(personal@example\.com\) is no longer connected/);
+  assert.deepEqual(sentAuth, []);
+  assert.deepEqual(connections.accounts(person.id, "gmail"), ["work@company.com"]);
+  store.close();
 });
 
 test("a mail with no plain text is read as the words of its page", async () => {
@@ -292,7 +314,9 @@ test("a turn is handed Notion's own server with a token, once the person has sig
   );
   // Notion names the workspace the person signed in to, which the connection is listed as.
   const connected = await connections.finish(person.id, "notion", `${signIn.redirect}?state=${page.searchParams.get("state")}&code=one-time`);
-  assert.deepEqual([connected.account, store.connection(person.id, "notion")], ["Home", { account: "Home", token: "lasting-1" }]);
+  const stored = store.connection(person.id, "notion");
+  assert.deepEqual([connected.account, stored?.account, stored?.token], ["Home", "Home", "lasting-1"]);
+  assert.ok(stored?.grant);
   assert.deepEqual(["code", "client_id", "resource"].map((name) => swaps[0].get(name)), ["one-time", "https://sidebots.example/oauth-client.json", "https://mcp.notion.com/mcp"]);
   assert.deepEqual(await connections.servers(person.id), { notion: { url: "https://mcp.notion.com/mcp", token: "access-1" } });
 
@@ -367,7 +391,7 @@ test("a Drive file is read a bounded part at a time: a document as Markdown with
     d1: { id: "d1", name: "Plan", mimeType: DOC },
     s1: { id: "s1", name: "Budget", mimeType: "application/vnd.google-apps.shortcut", shortcutDetails: { targetId: "sh1" } },
     sh1: { id: "sh1", name: "Budget", mimeType: "application/vnd.google-apps.spreadsheet" },
-    p1: { id: "p1", name: "Lease.pdf", mimeType: "application/pdf", webViewLink: "https://drive.google.com/file/d/p1" },
+    p1: { id: "p1", name: "Archive.zip", mimeType: "application/zip", webViewLink: "https://drive.google.com/file/d/p1" },
     t1: { id: "t1", name: "notes.txt", mimeType: "text/plain" },
     big: { id: "big", name: "log.txt", mimeType: "text/plain" },
   };
@@ -388,11 +412,11 @@ test("a Drive file is read a bounded part at a time: a document as Markdown with
   assert.match(rest, /\[image1\]: \(a picture\)$/);
   assert.doesNotMatch(rest, /base64/);
 
-  assert.equal(await use("drive_read", { id: "s1" }), "id sh1\nBudget\nGoogle Sheet\n\na,b\n1,2\n\nThat is the sheet's first tab. The person can open the rest at its link.");
+  assert.equal(await use("drive_read", { id: "s1" }), "id sh1\nBudget\nGoogle Sheet\n\na,b\n1,2\n\nThat is the sheet's first tab. Pass `list_tabs: true` to list all tabs, or `sheet` with a tab name to read another tab.");
   assert.match(sent.at(-1)![0], /\/files\/sh1\/export\?mimeType=text%2Fcsv$/);
 
   const before = sent.length;
-  assert.equal(await use("drive_read", { id: "p1" }), "id p1\nLease.pdf\nPDF\nhttps://drive.google.com/file/d/p1\n\nSidebots can't read this kind of file as words. The person can open it at its link.");
+  assert.equal(await use("drive_read", { id: "p1" }), "id p1\nArchive.zip\napplication/zip\nhttps://drive.google.com/file/d/p1\n\nSidebots can't read this kind of file as words. Use drive_download to save a copy locally, or open it at its link.");
   assert.equal(sent.length, before + 1);
 
   assert.equal(await use("drive_read", { id: "t1" }), "id t1\nnotes.txt\ntext/plain\n\nhello");
@@ -427,7 +451,7 @@ test("a meeting check finds each meeting about to start on the person's ticked c
   assert.deepEqual(second.fresh, []);
   moved = 28;
   assert.deepEqual((await meetings(30, second.check)).fresh, ["id e7 on calendar team"]);
-  assert.equal((await meetings(30, { ...first.check, account: "other@example.com" })).fresh.length, 2);
+  await assert.rejects(() => meetings(30, { ...first.check, account: "other@example.com" }), /no longer connected/);
 });
 
 test("a meeting at the end of the window is found despite Google's exclusive upper bound", async () => {

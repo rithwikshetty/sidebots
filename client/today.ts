@@ -105,10 +105,11 @@ function inWords(names: string[]): string {
 
 export function quickStart(agents: AgentWithLatest[], connections: Connected[] | null): StartStep[] {
   if (connections === null) return [];
-  const apps = connections.length ? connections.map((each) => each.name) : Object.values(CONNECTIONS).map((each) => each.name);
+  const available = connections.filter((each) => each.available !== false);
+  const apps = available.length ? available.map((each) => each.name) : Object.values(CONNECTIONS).map((each) => each.name);
   return [
     { id: "agent", title: "Make an agent", note: "Give it a name and an avatar, then tell it what it's for.", done: agents.length > 0 },
-    { id: "apps", title: "Connect your apps", note: `Let your agents read ${inWords(apps)}.`, done: connections.some((each) => each.account !== null) },
+    { id: "apps", title: "Connect your apps", note: `Let your agents read ${inWords(apps)}.`, done: available.some((each) => each.account !== null) },
     { id: "job", title: "Give an agent a job", note: "Tell it what to do and when, such as every weekday at 8, sum up my inbox.", done: agents.some((agent) => agent.has_jobs) },
   ];
 }

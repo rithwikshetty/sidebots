@@ -35,15 +35,15 @@ export function confirmDeleteJob(job: Job, onDeleted: () => void): void {
   ]);
 }
 
-/** Asks before removing a connection, since every agent loses it until the person signs in to it again. */
-export function confirmRemoveConnection(connected: Connected): void {
-  const { title, message, action, failed } = removeConnectionConfirmation(connected);
+/** Asks before removing a connection, or one account from it. */
+export function confirmRemoveConnection(connected: Connected, account?: string): void {
+  const { title, message, action, failed } = removeConnectionConfirmation(connected, account);
   Alert.alert(title, message, [
     { text: "Cancel", style: "cancel" },
     {
       text: action,
       style: "destructive",
-      onPress: () => void removeConnection(connected).catch((failure) => problem(failed, failure)),
+      onPress: () => void removeConnection(connected, account).catch((failure) => problem(failed, failure)),
     },
   ]);
 }

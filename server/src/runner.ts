@@ -33,7 +33,7 @@ export type Prompt = { id: string; text: string };
 export type FollowUps = { take: () => Prompt[]; onArrival: (listener: () => void) => () => void };
 
 /** The person's answer to an ask. When it isn't yes, `words` tell the agent what to do instead. */
-export type Answer = { allowed: true; value?: string } | { allowed: false; words: string };
+export type Answer = { allowed: true; value?: string; updatedInput?: Record<string, unknown> } | { allowed: false; words: string };
 
 export type Turn = {
   prompt: Prompt;
@@ -78,11 +78,15 @@ export type Turn = {
   listAgents: () => string;
   askAgent: (name: string, text: string, paths?: string[]) => string;
   /** Asks the person to connect one of their apps, with a card that takes them through its sign-in, and waits for them. Answers in words the agent reads. */
-  connect: (connection: Connection) => Promise<string>;
+  connect: (connection: Connection, options?: { addAccount?: boolean; reconnect?: boolean }) => Promise<string>;
   /** Uses a tool of one of the person's connections as them. Answers in words the agent reads. */
   useConnection: (tool: string, input: unknown) => Promise<string>;
   /** The tool servers of the person's connections whose makers run one, each with a token that lasts the turn. A provider reads each server's tools and uses them itself. */
   servers: () => Promise<Servers>;
+  /** Server-backed connections currently both connected and allowed for this agent, mapped to their connected account name (checked synchronously without token renewal). */
+  allowedServers?: () => Record<string, string>;
+  /** Notifies a running turn when this agent's allowed connections or the person's connected apps change. */
+  onServersChanged?: (listener: () => void) => () => void;
   /** Asks the person before the agent does something, and waits for their answer. `withdrawn` aborts when the provider no longer wants one. */
   ask: (question: Question, withdrawn: AbortSignal) => Promise<Answer>;
   askTool: (name: string, input: Record<string, unknown>, withdrawn: AbortSignal, why?: string) => Promise<Answer>;
@@ -175,14 +179,24 @@ export function toolQuestion(from: string | undefined, name: string, input: Reco
 const SHOW =
   "The person reads you in a chat, so show them what is better seen than read. Answer numbers that compare or change with a chart, and things to choose between with a card for each, as a page you send with `send_files`. When a decision blocks your work, use `ask_user` for a choice or custom reply. For a credential, use `request_secret` only. Never ask for secrets in chat. Asked what something looks like, send a picture of it. Your reply then keeps to the short of it. A plain answer stays plain words.";
 
+/** Whether an agent is allowed to access a connection. Null means all connections are allowed. */
+export function allowsConnection(agent: Pick<Agent, "allowed_connections">, connection: Connection): boolean {
+  return agent.allowed_connections === null || agent.allowed_connections.includes(connection);
+}
+
 /** Sidebots-wide instructions appended to every provider's prompt on every turn, so existing and new agents alike follow chat style, proactive habits, and current app connections. */
-export function runtimeInstructions(agent: Pick<Agent, "name">, person: Pick<Person, "name">, connected: Connected[]): string {
-  const on = connected.filter((each) => each.account !== null).map((each) => each.name);
-  const off = connected.filter((each) => each.account === null).map((each) => each.name);
+export function runtimeInstructions(agent: Pick<Agent, "name"> & Partial<Pick<Agent, "allowed_connections">>, person: Pick<Person, "name">, connected: Connected[]): string {
+  const allowed = agent.allowed_connections ?? null;
+  const visible = connected.filter((each) => (allowed === null || allowed.includes(each.connection)) && each.available !== false);
+  const label = (each: Connected) => (each.accounts.length > 1 ? `${each.name} (${each.accounts.map((a) => a.account).join(", ")})` : each.name);
+  const on = visible.filter((each) => each.account !== null).map(label);
+  const offOAuth = visible.filter((each) => each.account === null && each.kind === "oauth").map((each) => each.name);
+  const offLocal = visible.filter((each) => each.account === null && each.kind === "local").map((each) => each.name);
   const apps = [
     on.length ? `Connected apps: ${on.join(", ")}.` : "Connected apps: none yet.",
-    off.length ? `Not connected yet: ${off.join(", ")}.` : "",
-    `Only use a connected app's tools. If ${person.name} asks for an unconnected app in chat, call \`connect\` so they can sign in; in a scheduled job, don't call \`connect\` unless the job explicitly asks to.`,
+    offOAuth.length ? `Not connected yet: ${offOAuth.join(", ")}.` : "",
+    offLocal.length ? `Available on this Mac (turn on in Settings → Connections): ${offLocal.join(", ")}.` : "",
+    `Only use a connected app's tools. If ${person.name} asks for an unconnected OAuth app in chat, call \`connect\` so they can sign in; in a scheduled job, don't call \`connect\` unless the job explicitly asks to.`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -309,10 +323,15 @@ export function toolsFor(turn: Turn): Tool[] {
     define({
       name: "connect",
       description: `Connect one of the person's apps, so that you and their other agents can use it as them: ${Object.entries(CONNECTIONS)
+        .filter(([, meta]) => meta.kind === "oauth")
         .map(([id, { name }]) => `\`${id}\` for ${name}`)
-        .join(", ")}. It puts a card in the chat that takes the person through the app's own sign-in, and waits for them. An app with no tools among yours gives you its own once it is connected. Use it when they ask you to connect an app, when one of an app's tools answers that it isn't connected, or when they ask for something in one of these apps and you have no tools of its.`,
-      input: { app: z.enum(Object.keys(CONNECTIONS) as [Connection, ...Connection[]]).describe("The app to connect") },
-      run: ({ app }) => turn.connect(app),
+        .join(", ")}. It puts a card in the chat that takes the person through the app's own sign-in, and waits for them. An app with no tools among yours gives you its own once it is connected. Use it when they ask you to connect an app, when one of an app's tools answers that it isn't connected, when they ask to add another account (pass \`add_account: true\`), or to refresh permissions on an existing connection (pass \`reconnect: true\`).`,
+      input: {
+        app: z.enum(Object.keys(CONNECTIONS) as [Connection, ...Connection[]]).describe("The app to connect"),
+        add_account: z.boolean().optional().describe("Set true to connect an additional account when the app is already connected."),
+        reconnect: z.boolean().optional().describe("Set true to reconnect an existing account to refresh permissions."),
+      },
+      run: ({ app, add_account, reconnect }) => turn.connect(app, { addAccount: add_account, reconnect }),
     }),
     ...CONNECTION_TOOLS.map(({ name, description, checked, input }) => define({ name, description, checked, input, run: (given) => turn.useConnection(name, given) })),
     ...(sendUpdate
@@ -481,8 +500,9 @@ function jobWords(job: Job): string {
 }
 
 /** What the agent is asked on a run of one of its jobs: one its schedule started, or one run now, beside its schedule. `fresh` is what the check of its condition found that is new: mail's ids, or meetings' events. */
-function jobPrompt(job: Job, person: Person, now: boolean, time: number, fresh?: string[]): string {
-  const condition = fresh && (job.gmail_query ? `New Gmail matches for "${job.gmail_query}". Read these message IDs with gmail_read: ${fresh.join(", ")}.` : `Meetings that start within ${job.meeting_minutes} minutes, which no run has had yet. Read each with calendar_event: ${fresh.join("; ")}.`);
+function jobPrompt(job: Job, person: Person, now: boolean, time: number, fresh?: string[], account?: string): string {
+  const accountNote = account ? `\nAccount: ${account}.` : "";
+  const condition = fresh && (job.gmail_query ? `New Gmail matches for "${job.gmail_query}". Read these message IDs with gmail_read: ${fresh.join(", ")}.${accountNote}` : `Meetings that start within ${job.meeting_minutes} minutes, which no run has had yet. Read each with calendar_event: ${fresh.join("; ")}.${accountNote}`);
   return `This is a run of one of your jobs, "${job.title}" (id ${job.id}, ${scheduleWords(job.schedule)}), started ${now ? "now, beside its schedule" : `by Sidebots' clock for ${clock(job.next_at!)}`}. It is now ${clock(time)}. ${person.name} hasn't sent anything. What you saved for it:
 
 ${job.what}${condition ? `\n\n${condition}` : ""}
@@ -637,6 +657,14 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       if (nextAt === null) return schedule.type === "custom" ? "This schedule has no runs left. Pick a new schedule." : "That time has passed. Pick a time still to come.";
     }
     const saved = before ? store.updateJob(agentId, before.id, { ...fields, schedule }, nextAt) : store.addJob(agentId, { ...fields, schedule }, nextAt);
+    if (saved) {
+      const personId = store.agent(agentId)?.person_id;
+      const condConn: Connection | null = saved.gmail_query ? "gmail" : saved.meeting_minutes !== null ? "calendar" : null;
+      if (personId && condConn && !store.lastCheck(saved.id)) {
+        const account = connections.account(personId, condConn);
+        if (account) store.pinJobAccount(saved.id, account);
+      }
+    }
     return saved ?? "No such job.";
   }
 
@@ -698,8 +726,21 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
   const limitsAsked = new Map<string, number>();
   const sharedGiven = new Map<string, { sessionId: string; memory: string }>();
   const instructionsChanged = new Map<string, string>();
+  const serverListeners = new Set<{ personId: string; agentId: string; allowed: string; notify: () => void }>();
   store.onChange((change) => {
     if ("instructions" in change) instructionsChanged.set(change.agentId, change.instructions);
+    if ("agent" in change && !change.deleted) {
+      const nextAllowed = JSON.stringify(change.agent.allowed_connections);
+      for (const listener of [...serverListeners]) {
+        if (listener.agentId === change.agent.id && listener.allowed !== nextAllowed) {
+          listener.allowed = nextAllowed;
+          listener.notify();
+        }
+      }
+    }
+    if ("connections" in change) {
+      for (const listener of [...serverListeners]) if (listener.personId === change.person_id) listener.notify();
+    }
   });
   /** Closes the asks one of an agent's lanes has waiting, unanswered. */
   const stopWaiting = (agentId: string, lane: Lane, words: string) => {
@@ -745,7 +786,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       const stopped = (ids?: Iterable<string>) => {
         if (removed.has(agentId)) return;
         const read = [...(ids ?? [])].filter((id) => store.message(agent.id, id)?.status === "running");
-        const unread = ((stop.signal.reason as string[] | undefined) ?? []).filter((id) => store.message(agent.id, id)?.status === "queued");
+        const unread = (Array.isArray(stop.signal.reason) ? stop.signal.reason : []).filter((id) => store.message(agent.id, id)?.status === "queued");
         // The chat says so, unless the stop changed nothing in it: it came as the turn's last reply landed, or it called off what another agent asked before the turn had read it.
         if (!ids || read.length || unread.length) store.addMessage(agent.id, "sidebots", STOPPED, "done");
         for (const id of read) store.setStatus(id, asksMe(store.message(agent.id, id)) ? "failed" : "done");
@@ -800,7 +841,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       const others = () => store.agentsFor(person.id).filter((each) => each.id !== agent.id);
       // Runs a turn on what the agent answers with, or on `on` when its session is still on something else.
       // A turn that `shares` starts with the person's shared memory when its session hasn't read it as it now stands.
-      const turn = async (text: string, rest: Pick<Turn, "followUps" | "seen" | "replied" | "sendUpdate"> & { id?: string; kind: TurnKind; shares?: boolean }, on: Selection = agent) => {
+      const turn = async (text: string, rest: Pick<Turn, "followUps" | "seen" | "replied" | "sendUpdate"> & { id?: string; kind: TurnKind; shares?: boolean; pinnedAccounts?: Partial<Record<Connection, string>> }, on: Selection = agent) => {
         const { driver, account, apiKey: key } = signedIn(on.provider);
         if (!account) throw new Error(`${person.name} hasn't set up ${PROVIDERS[on.provider].name} on this computer.`);
         active.provider = on.provider;
@@ -882,26 +923,73 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         ].join("");
         const prompt = { id: rest.id ?? randomUUID(), text: `${prefix}${text}` };
         stop.signal.throwIfAborted();
+        const allowsCurrent = (connection: Connection) => allowsConnection(store.agent(agent.id) ?? agent, connection);
+        const deniedMessage = (connection: Connection) => `This agent doesn't have access to ${CONNECTIONS[connection].name}. ${person.name} can allow it in this agent's settings.`;
+        const withPinnedAccount = <T extends Record<string, unknown>>(connection: Connection, raw: T): T => {
+          const pinned = rest.pinnedAccounts?.[connection];
+          if (!pinned || (typeof raw.account === "string" && raw.account.trim())) return raw;
+          return { ...raw, account: pinned };
+        };
         const result = await driver.runTurn({
           prompt,
-          instructions: runtimeInstructions(agent, person, connections.list(person.id)),
+          instructions: runtimeInstructions(store.agent(agent.id) ?? agent, person, connections.list(person.id)),
           followUps: rest.followUps,
           seen: rest.seen,
           replied: (text, ids) => rest.replied(redact(text), ids),
           sendUpdate: rest.sendUpdate && ((text) => rest.sendUpdate!(redact(text))),
           ask,
           askTool: async (name, input, withdrawn, why) => {
+            const meta = CONNECTION_TOOLS.find((each) => each.name === name);
+            if (meta && !allowsCurrent(meta.connection)) {
+              return { allowed: false, words: deniedMessage(meta.connection) };
+            }
+            const effectiveInput = meta ? withPinnedAccount(meta.connection, input) : input;
             let question: Question;
+            let boundAccount: string | undefined;
+            const cancelled = AbortSignal.any([stop.signal, withdrawn]);
+            const timedOut = AbortSignal.timeout(15_000);
+            const signal = AbortSignal.any([cancelled, timedOut]);
+            const checkToolAllowed = meta ? () => (allowsCurrent(meta.connection) ? null : deniedMessage(meta.connection)) : undefined;
             if (name === "calendar_add_event" || name === "calendar_change_event" || name === "calendar_remove_event") {
-              const signal = AbortSignal.any([stop.signal, withdrawn, AbortSignal.timeout(15_000)]);
               try {
-                question = await connections.calendarQuestion(person.id, name, input, signal);
+                const resolved = await connections.calendarQuestion(person.id, name, effectiveInput, signal, checkToolAllowed);
+                question = resolved.question;
+                boundAccount = resolved.account;
               } catch (error) {
+                if (cancelled.aborted) return { allowed: false, words: "The request was cancelled." };
                 return { allowed: false, words: `Couldn't check the calendar event. ${error instanceof Error ? error.message : String(error)}` };
               }
-              if (signal.aborted) return { allowed: false, words: "The request was cancelled." };
-            } else question = toolQuestion("Sidebots", name, input);
-            return ask(why ? { ...question, why } : question, withdrawn);
+              if (cancelled.aborted) return { allowed: false, words: "The request was cancelled." };
+            } else if (name === "gmail_send" || name === "gmail_draft" || name === "gmail_modify") {
+              try {
+                const resolved = await connections.gmailQuestion(person.id, name, effectiveInput, signal, checkToolAllowed);
+                question = resolved.question;
+                boundAccount = resolved.account;
+              } catch (error) {
+                if (cancelled.aborted) return { allowed: false, words: "The request was cancelled." };
+                return { allowed: false, words: `Couldn't check Gmail. ${error instanceof Error ? error.message : String(error)}` };
+              }
+              if (cancelled.aborted) return { allowed: false, words: "The request was cancelled." };
+            } else if (name === "drive_create") {
+              try {
+                const resolved = connections.driveQuestion(person.id, name, effectiveInput);
+                question = resolved.question;
+                boundAccount = resolved.account;
+              } catch (error) {
+                return { allowed: false, words: `Couldn't check Google Drive. ${error instanceof Error ? error.message : String(error)}` };
+              }
+            } else {
+              question = (await connections.appleQuestion(person.id, name, effectiveInput, signal)) ?? toolQuestion("Sidebots", name, effectiveInput);
+              if (cancelled.aborted) return { allowed: false, words: "The request was cancelled." };
+            }
+            if (meta && !allowsCurrent(meta.connection)) {
+              return { allowed: false, words: deniedMessage(meta.connection) };
+            }
+            const decision = await ask(why ? { ...question, why } : question, withdrawn);
+            if (decision.allowed && boundAccount) {
+              return { ...decision, updatedInput: { ...effectiveInput, account: boundAccount } };
+            }
+            return decision;
           },
           limits: (limits) => store.setLimits(person.id, on.provider, limits),
           // The chat marks where its own session was compacted, which is why the reply that follows took longer. The summary may have left out the shared memory, so the next turn gives it again.
@@ -973,15 +1061,36 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             void kick(other.id);
             return `Sent to ${other.name}. Its answer will come to you as a message, in a turn of its own. Don't wait for it here: end your reply now, and say in a line that you've asked ${other.name}.`;
           },
-          connect: async (connection) => {
-            const { name, allows } = CONNECTIONS[connection];
+          connect: async (connection, options) => {
+            const { name, allows, kind } = CONNECTIONS[connection];
+            if (!allowsCurrent(connection)) return deniedMessage(connection);
+            if (kind === "local") {
+              const already = connections.account(person.id, connection);
+              return already ? `${name} is already turned on.` : `${name} runs locally on this Mac. Ask ${person.name} to turn it on under Settings → Connections.`;
+            }
             const already = connections.account(person.id, connection);
-            if (already) return `${name} is already connected, as ${already}.`;
-            const answer = await ask({ kind: "connection", connection, title: `Connect ${name}`, what: allows, facts: [], detail: "" }, stop.signal);
-            return answer.allowed ? `${name} is connected, as ${connections.account(person.id, connection)}. You and ${person.name}'s other agents can use it from now on. If you have no tools of its yet, they reach you on your next turn: tell ${person.name} it is connected, and to ask again.` : answer.words;
+            if (already && !options?.addAccount && !options?.reconnect) return `${name} is already connected, as ${already}.`;
+            const title = options?.reconnect ? `Reconnect ${name}` : already && connections.isMultiAccount(connection) ? `Add ${name} account` : `Connect ${name}`;
+            const answer = await ask({ kind: "connection", connection, title, what: allows, facts: [], detail: "" }, stop.signal);
+            return answer.allowed ? `${name} is connected, as ${connections.accounts(person.id, connection).join(", ")}. You and ${person.name}'s other agents can use it from now on. If you have no tools of its yet, they reach you on your next turn: tell ${person.name} it is connected, and to ask again.` : answer.words;
           },
-          useConnection: (tool, input) => connections.use(person.id, tool, input),
-          servers: () => connections.servers(person.id),
+          useConnection: async (tool, input) => {
+            const meta = CONNECTION_TOOLS.find((each) => each.name === tool);
+            if (meta && !allowsCurrent(meta.connection)) return deniedMessage(meta.connection);
+            const effective = meta && input && typeof input === "object" ? withPinnedAccount(meta.connection, input as Record<string, unknown>) : input;
+            return connections.use(person.id, tool, effective, {
+              agentHome: store.agentHome(agent.id),
+              signal: stop.signal,
+              checkAllowed: meta ? () => (allowsCurrent(meta.connection) ? null : deniedMessage(meta.connection)) : undefined,
+            });
+          },
+          servers: () => connections.servers(person.id, () => (store.agent(agent.id) ?? agent).allowed_connections),
+          allowedServers: () => connections.allowedServers(person.id, (store.agent(agent.id) ?? agent).allowed_connections),
+          onServersChanged: (notify) => {
+            const entry = { personId: person.id, agentId: agent.id, allowed: JSON.stringify((store.agent(agent.id) ?? agent).allowed_connections), notify };
+            serverListeners.add(entry);
+            return () => serverListeners.delete(entry);
+          },
           sendFiles: (paths) => {
             // Each file is read only when it fits in the room left, so a call that can't fit stops at the file that takes it too far, with that file unread.
             const added: Upload[] = [];
@@ -1042,15 +1151,33 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         if (work) store.setStatus(work.id, "running");
         // A scheduled run of a job with a condition starts only when its check finds something new.
         let checked: Awaited<ReturnType<Connections["matchingMail"]>> | undefined;
+        const condConn: Connection | undefined = !job || jobNow ? undefined : job.gmail_query ? "gmail" : job.meeting_minutes ? "calendar" : undefined;
+        if (job && condConn && !store.lastCheck(job.id)) {
+          const initialAccount = connections.account(person.id, condConn);
+          if (initialAccount) store.pinJobAccount(job.id, initialAccount);
+        }
+        const checkCondAllowed = condConn
+          ? () => (allowsConnection(store.agent(agent.id) ?? agent, condConn) ? null : `This agent doesn't have access to ${CONNECTIONS[condConn].name}.`)
+          : undefined;
         const checking = !job || jobNow ? undefined
-          : job.gmail_query ? connections.matchingMail(person.id, job.gmail_query, store.lastCheck(job.id), stop.signal)
-          : job.meeting_minutes ? connections.approachingMeetings(person.id, job.meeting_minutes, store.lastCheck(job.id), stop.signal)
+          : job.gmail_query ? connections.matchingMail(person.id, job.gmail_query, store.lastCheck(job.id), stop.signal, checkCondAllowed)
+          : job.meeting_minutes ? connections.approachingMeetings(person.id, job.meeting_minutes, store.lastCheck(job.id), stop.signal, checkCondAllowed)
           : undefined;
         if (job && checking) {
           const result = await checking.catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
           if (stop.signal.aborted || !isDeepStrictEqual(store.job(agent.id, job.id), job)) continue;
+          const deniedNow = checkCondAllowed?.();
+          if (deniedNow) {
+            store.skipJob(job.id, nextScheduledRun(job, now()), `Couldn't check ${job.gmail_query ? "Gmail" : "Google Calendar"}. ${deniedNow}`);
+            continue;
+          }
           if (result instanceof Error || !result.fresh.length) {
-            store.skipJob(job.id, nextScheduledRun(job, now()), result instanceof Error ? `Couldn't check ${job.gmail_query ? "Gmail" : "Google Calendar"}. ${result.message}` : null);
+            store.skipJob(
+              job.id,
+              nextScheduledRun(job, now()),
+              result instanceof Error ? `Couldn't check ${job.gmail_query ? "Gmail" : "Google Calendar"}. ${result.message}` : null,
+              result instanceof Error ? undefined : result.check,
+            );
             continue;
           }
           checked = result;
@@ -1060,7 +1187,12 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         let failed: string | null = null;
         try {
           const replies: string[] = [];
-          await turn(work ? workPrompt(work, person) : jobPrompt(job!, person, jobNow !== undefined, now(), checked?.fresh), { kind: "job", shares: true, sendUpdate: work || jobNow ? sendUpdate : undefined, seen: () => undefined, replied: (reply) => replies.push(reply) });
+          const pinnedAccount = checked?.check.account ?? (job ? store.lastCheck(job.id)?.account : undefined);
+          const pinnedAccounts: Partial<Record<Connection, string>> | undefined =
+            pinnedAccount && job?.gmail_query ? { gmail: pinnedAccount }
+            : pinnedAccount && job?.meeting_minutes ? { calendar: pinnedAccount }
+            : undefined;
+          await turn(work ? workPrompt(work, person) : jobPrompt(job!, person, jobNow !== undefined, now(), checked?.fresh, pinnedAccount), { kind: "job", shares: true, sendUpdate: work || jobNow ? sendUpdate : undefined, seen: () => undefined, replied: (reply) => replies.push(reply), pinnedAccounts });
           const reply = replies.at(-1) ?? "";
           // A run stopped as its reply landed sends nothing, and work the person stopped is over already.
           if (!stop.signal.aborted) {

@@ -26,8 +26,8 @@ export async function confirmDeleteJob(job: Job): Promise<void> {
   if (await confirm({ title, message, action, destructive: true })) await removeJob(job.agent_id, job.id).catch((failure) => problem(failed, failure));
 }
 
-/** Asks before removing a connection, since every agent loses it until the person signs in to it again. */
-export async function confirmRemoveConnection(connected: Connected): Promise<void> {
-  const { title, message, action, failed } = removeConnectionConfirmation(connected);
-  if (await confirm({ title, message, action, destructive: true })) await removeConnection(connected).catch((failure) => problem(failed, failure));
+/** Asks before removing a connection, or one account from it. */
+export async function confirmRemoveConnection(connected: Connected, account?: string): Promise<void> {
+  const { title, message, action, failed } = removeConnectionConfirmation(connected, account);
+  if (await confirm({ title, message, action, destructive: true })) await removeConnection(connected, account).catch((failure) => problem(failed, failure));
 }

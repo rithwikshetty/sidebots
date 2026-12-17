@@ -156,7 +156,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
    * starts on there, and keeps its effort when the provider has it.
    */
   app.patch("/agents/:id", async (c) => {
-    const { name, avatarId, provider, model, effort, fast, muted, hidden, color } = await c.req.json<{
+    const { name, avatarId, provider, model, effort, fast, muted, hidden, color, allowed_connections } = await c.req.json<{
       name?: string;
       avatarId?: string;
       provider?: string;
@@ -166,6 +166,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
       muted?: boolean;
       hidden?: boolean;
       color?: string | null;
+      allowed_connections?: Connection[] | null;
     }>();
     let agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent) return c.json({ error: "No such agent." }, 404);
@@ -205,6 +206,16 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     if (color !== undefined) {
       if (color !== null && (typeof color !== "string" || !COLOR.test(color))) return c.json({ error: "A colour is #RRGGBB, or null for the avatar's." }, 400);
       changes.color = color === null ? null : color.toUpperCase();
+    }
+    if (allowed_connections !== undefined) {
+      if (allowed_connections !== null) {
+        if (!Array.isArray(allowed_connections) || allowed_connections.some((each) => typeof each !== "string" || !Object.hasOwn(CONNECTIONS, each))) {
+          return c.json({ error: "Allowed connections must be a list of known connections, or null for all." }, 400);
+        }
+        changes.allowed_connections = [...new Set(allowed_connections)];
+      } else {
+        changes.allowed_connections = null;
+      }
     }
     store.updateAgent(agent, changes);
     return c.json(store.agentWithLatest(agent.id));
@@ -439,12 +450,29 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     }
   });
 
-  /** Forgets a connection, so none of the person's agents can use it. */
+  /** Enables or disables a local macOS connection (Apple Reminders, Notes or Contacts). */
+  app.put("/connections/:id/local", async (c) => {
+    const connection = connectionNamed(c.req.param("id"));
+    if (!connection) return c.json({ error: "No such connection." }, 404);
+    const body = (await c.req.json<{ enabled?: unknown }>().catch(() => null)) ?? {};
+    if (typeof body.enabled !== "boolean") return c.json({ error: "Say whether to turn this connection on or off." }, 400);
+    try {
+      const updated = await connections.setLocal(c.var.person.id, connection, body.enabled);
+      if (body.enabled) queue.connected(c.var.person.id, connection);
+      return c.json(updated);
+    } catch (failure) {
+      return c.json({ error: said(failure) }, 400);
+    }
+  });
+
+  /** Forgets a connection (or one specific account when `?account=` is given). */
   app.delete("/connections/:id", (c) => {
     const connection = connectionNamed(c.req.param("id"));
     if (!connection) return c.json({ error: "No such connection." }, 404);
-    connections.remove(c.var.person.id, connection);
-    return c.json({});
+    const rawAccount = c.req.query("account");
+    if (rawAccount !== undefined && !rawAccount.trim()) return c.json({ error: "Account cannot be empty." }, 400);
+    const account = rawAccount?.trim() || undefined;
+    return c.json(connections.remove(c.var.person.id, connection, account));
   });
 
   /** The messages that contain `text`, in any of the person's chats. */

@@ -21,6 +21,7 @@ const agent = (id: string, more: Partial<AgentWithLatest> = {}): AgentWithLatest
   muted: false,
   hidden: false,
   color: null,
+  allowed_connections: null,
   session_id: null,
   read_at: 0,
   chat_changes: 0,
@@ -57,7 +58,7 @@ const row = (body: string, more: Partial<Message> = {}): Message => ({
 /** Messages of Mochi's chat in the order they came, named `m` and their place in it. A page of the chat is fifty of them. */
 const said = (from: number, to: number) => Array.from({ length: to - from }, (_, index) => row(`m${from + index}`, { order: from + index, created_at: from + index }));
 
-const gmail: Connected = { connection: "gmail", name: "Gmail", allows: "Read and send your mail", logo: { path: "", color: null }, account: null };
+const gmail: Connected = { connection: "gmail", name: "Gmail", allows: "Read and send your mail", logo: { path: "", color: null }, kind: "oauth", account: null, accounts: [] };
 
 type Call = { method: string; path: string; body: unknown };
 
@@ -121,7 +122,7 @@ function app(t: TestContext, saved: object = {}, disk?: Record<string, string>) 
   };
   const streams: (() => Promise<Response> | Response)[] = [];
   const opened: AbortSignal[] = [];
-  const kept: Record<string, string> = disk ?? { "cache-9": JSON.stringify(saved) };
+  const kept: Record<string, string> = disk ?? { "cache-10": JSON.stringify(saved) };
   const heard = { front: (_dropped = false) => {}, refused: 0, signIn: null as string | null | Promise<string | null>, cancelled: 0, changed: (_listener: () => void) => () => {} };
   const store = createStore<string>({
     async request<T>(path: string, init: { method?: string; body?: unknown } = {}) {
@@ -157,7 +158,7 @@ function app(t: TestContext, saved: object = {}, disk?: Record<string, string>) 
   /** What the store has saved, once the wait before a save has passed. */
   const savedNow = () => {
     t.mock.timers.tick(300);
-    return JSON.parse(kept["cache-9"]);
+    return JSON.parse(kept["cache-10"]);
   };
   const asked = () => calls.map((call) => `${call.method} ${call.path}`);
   return { store, calls, asked, answers, streams, opened, heard, savedNow, restart: () => app(t, {}, kept), tick: (ms: number) => t.mock.timers.tick(ms) };
@@ -861,6 +862,20 @@ test("a change to an agent shows at once over what the server says, and changes 
   store.stopSync();
 });
 
+test("the apps an agent may use show at once, and letting it use every app sends null", async (t) => {
+  const { store, calls, answers, savedNow } = app(t, { agents: [agent("mochi")] });
+  answers["PATCH /agents/mochi"] = ({ body }) => agent("mochi", body as object);
+  const limiting = store.changeAgent("mochi", { allowed_connections: ["gmail"] });
+  assert.deepEqual(store.useAgent("mochi")?.allowed_connections, ["gmail"]);
+  await limiting;
+  await store.changeAgent("mochi", { allowed_connections: [] });
+  assert.deepEqual(store.useAgent("mochi")?.allowed_connections, []);
+  await store.changeAgent("mochi", { allowed_connections: null });
+  assert.equal(store.useAgent("mochi")?.allowed_connections, null);
+  assert.deepEqual(calls.map((call) => call.body), [{ allowed_connections: ["gmail"] }, { allowed_connections: [] }, { allowed_connections: null }]);
+  assert.deepEqual(savedNow().pending, {});
+});
+
 test("a change the server refuses fails, and the agent goes back to what the server has", async (t) => {
   const { store, answers, savedNow } = app(t, { agents: [agent("mochi", { name: "Mochi" })] });
   answers["PATCH /agents/mochi"] = () => {
@@ -1070,6 +1085,39 @@ test("a dismissed session makes no connection and a successful one survives an o
   await refresh;
   assert.deepEqual(calls.at(-1), { method: "PUT", path: "/connections/gmail", body: { url: signedIn } });
   assert.deepEqual(store.useConnections(), [{ ...gmail, account: "me@example.com" }]);
+});
+
+test("removing one account keeps the others connected, and removing the last disconnects the app", async (t) => {
+  const both: Connected = { ...gmail, account: "me@example.com", accounts: [{ account: "me@example.com" }, { account: "work+mail@example.com" }] };
+  const left: Connected = { ...gmail, account: "me@example.com", accounts: [{ account: "me@example.com" }] };
+  const notion: Connected = { ...gmail, connection: "notion", name: "Notion" };
+  const { store, answers, asked } = app(t, { connections: [both, notion] });
+  answers["DELETE /connections/gmail?account=work%2Bmail%40example.com"] = () => left;
+  await store.removeConnection(both, "work+mail@example.com");
+  assert.deepEqual(store.useConnections(), [left, notion]);
+  answers["DELETE /connections/gmail?account=me%40example.com"] = () => gmail;
+  await store.removeConnection(left, "me@example.com");
+  assert.deepEqual(store.useConnections(), [gmail, notion]);
+  answers["DELETE /connections/gmail"] = () => gmail;
+  await store.removeConnection(both);
+  assert.deepEqual(asked(), ["DELETE /connections/gmail?account=work%2Bmail%40example.com", "DELETE /connections/gmail?account=me%40example.com", "DELETE /connections/gmail"]);
+});
+
+test("one of the Mac's own apps turns on and off, and stays as it was when the computer refuses", async (t) => {
+  const reminders: Connected = { ...gmail, connection: "reminders", name: "Apple Reminders", kind: "local", available: true };
+  const on: Connected = { ...reminders, account: "On this Mac", accounts: [{ account: "On this Mac" }] };
+  const { store, calls, answers } = app(t, { connections: [gmail, reminders] });
+  answers["PUT /connections/reminders/local"] = ({ body }) => ((body as { enabled: boolean }).enabled ? on : reminders);
+  await store.setLocalConnection("reminders", true);
+  assert.deepEqual(store.useConnections(), [gmail, on]);
+  await store.setLocalConnection("reminders", false);
+  assert.deepEqual(store.useConnections(), [gmail, reminders]);
+  assert.deepEqual(calls.map((call) => call.body), [{ enabled: true }, { enabled: false }]);
+  answers["PUT /connections/reminders/local"] = () => {
+    throw new ApiError("Apple Reminders is only available on a Mac.", 400);
+  };
+  await assert.rejects(store.setLocalConnection("reminders", true), /only available on a Mac/);
+  assert.deepEqual(store.useConnections(), [gmail, reminders]);
 });
 
 test("cancel, timeout, a late return or an unrelated page can't connect an account", async (t) => {

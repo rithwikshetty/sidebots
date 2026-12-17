@@ -46,7 +46,16 @@ async function makers(url: string | URL | Request): Promise<Response> {
   const google = { email: "tester@example.com" };
   const idToken = `e30.${Buffer.from(JSON.stringify(google)).toString("base64url")}.signature`;
   if (address === "https://oauth2.googleapis.com/token") {
-    const scope = ["openid", "email", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar.calendarlist.readonly"].join(" ");
+    const scope = [
+      "openid",
+      "email",
+      "https://www.googleapis.com/auth/gmail.modify",
+      "https://www.googleapis.com/auth/gmail.send",
+      "https://www.googleapis.com/auth/calendar.events",
+      "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+      "https://www.googleapis.com/auth/drive.readonly",
+      "https://www.googleapis.com/auth/drive.file",
+    ].join(" ");
     return Response.json({ access_token: "test-google-access", expires_in: 3600, refresh_token: "test-google-refresh", scope, id_token: idToken });
   }
   if (address === "https://mcp.notion.com/token") return Response.json({ access_token: "test-notion-access", expires_in: 3600, refresh_token: "test-notion-refresh", scope: "default", workspace_name: "Tester's Notion" });
@@ -77,7 +86,7 @@ export async function run({ home, port, world, pause: firstPause }: WorldOptions
   let pause = firstPause;
   const actions = new Map<string, Action>();
   const clock = createClock();
-  const connections = createConnections(store, CLIENTS, makers);
+  const connections = createConnections(store, CLIENTS, makers, clock.now, { runJxa: async () => "0", isMac: () => true });
   const queue = createQueue(store, createScript(store, { pause: () => pause, actions, clock }), connections, clock.now);
   for (const agentId of store.requeueInterrupted()) void queue.kick(agentId);
   queue.startClock();

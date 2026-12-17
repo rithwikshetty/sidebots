@@ -19,13 +19,13 @@ export type Device = { id: string; person_id: string; name: string; kind: Device
 /** Where Apple delivers a phone's notifications, and the key, in base64, that only that phone can read them with. */
 export type PushTarget = PushToken & { notificationKey: string };
 /** What Sidebots keeps of a connection a person made: the account they signed in to the app with, and the token the app gave for acting as them from then on. */
-export type Kept = { account: string; token: string; client?: string };
+export type Kept = { account: string; token: string; client?: string; grant?: string };
 /** A file as it arrives with a message. */
 export type Upload = { name: string; bytes: Uint8Array };
 /** What a message can carry besides its text: files, the message it answers, the job that sent it, when it is an ask, where the ask stands and what it asks, the other agent when it is between two, and the change it tells of when it is a notice of one. */
 export type Extras = { sendId?: string; requestId?: string; files?: Upload[]; replyTo?: string; jobId?: string; interim?: boolean; ask?: Ask; question?: Question; peerId?: string; switched?: Switched };
 /** What the person can change about an agent. */
-export type AgentChanges = Partial<Pick<Agent, "name" | "avatar_id" | "provider" | "model" | "effort" | "fast" | "muted" | "hidden" | "color">>;
+export type AgentChanges = Partial<Pick<Agent, "name" | "avatar_id" | "provider" | "model" | "effort" | "fast" | "muted" | "hidden" | "color" | "allowed_connections">>;
 /**
  * What the store tells its listeners about: a message that was added, changed
  * status or had its ask closed, with the agents whose chats it is in, or an
@@ -84,7 +84,7 @@ const REFRESH_CODEX_TOOLS = "insert into messages (id, agent_id, sender, body, s
  * changes a second time.
  */
 
-const TABLE_CHANGES: (string | { table: string; change: string })[] = [
+const TABLE_CHANGES: (string | { table: string; column?: string; change: string })[] = [
   "alter table devices add column app text",
   "alter table agents add column color text",
   "insert into accounts (person_id, provider, config_dir) select id, 'claude', claude_config_dir from people",
@@ -137,6 +137,8 @@ alter table jobs rename column gmail_error to check_error;`,
   // Existing unmodified morning brief jobs now check connected apps rather than assuming tool presence.
   `update jobs set what = replace(replace(what, 'from whichever of those you have tools for.', 'from whichever of those are connected.'), 'When you have tools for none of them,', 'When none of them are connected,') where what like 'Brief % on their day. Read today''s calendar, the mail that has come since your last brief and needs an answer from them, and what is due in Notion, from whichever of those you have tools for.%'`,
   REFRESH_CODEX_TOOLS,
+  { table: "agents", column: "allowed_connections", change: "alter table agents add column allowed_connections text" },
+  REFRESH_CODEX_TOOLS,
 ];
 
 const SCHEMA = `
@@ -163,6 +165,7 @@ create table if not exists agents (
   muted       integer not null default 0,
   hidden      integer not null default 0,
   color       text,
+  allowed_connections text,
   session_id  text,
   read_at     integer not null default 0,
   chat_changes integer not null default 0,
@@ -337,13 +340,14 @@ const toMessage = ({ send_id: _sendId, request_id: _requestId, ...row }: Row): M
   switched: row.switched === null ? null : (JSON.parse(row.switched) as Switched),
 });
 /** An agent as SQLite holds it, with yes and no as 1 and 0 and what it last answered with as JSON text. */
-type AgentRow = Omit<Agent, "fast" | "muted" | "hidden" | "ran_on"> & { fast: number; muted: number; hidden: number; ran_on: string | null };
+type AgentRow = Omit<Agent, "fast" | "muted" | "hidden" | "ran_on" | "allowed_connections"> & { fast: number; muted: number; hidden: number; ran_on: string | null; allowed_connections: string | null };
 const toAgent = (row: AgentRow): Agent => ({
   ...row,
   fast: row.fast === 1,
   muted: row.muted === 1,
   hidden: row.hidden === 1,
   ran_on: row.ran_on === null ? null : (JSON.parse(row.ran_on) as Selection),
+  allowed_connections: row.allowed_connections === null ? null : (JSON.parse(row.allowed_connections) as Connection[]),
 });
 export const jobRunId = (job: Job) => `${job.id}/${job.run_count}`;
 
@@ -353,7 +357,7 @@ export function nextScheduledRun(job: Job, now: number, checkedAt = job.next_at)
   return Math.max(now, due + job.schedule.minutes * 60_000);
 }
 /** What a job's last check for its condition found: the account it looked as, when, and the ids of the mail that matched or of the meetings about to start. */
-export type ConditionCheck = { account: string; at: number; ids: string[] };
+export type ConditionCheck = { account: string; at?: number; ids: string[] };
 type JobRow = Omit<Job, "schedule" | "enabled"> & { schedule: string; enabled: number; last_check: string | null; check_error: string | null };
 const toJob = ({ last_check, check_error, ...row }: JobRow): Job => ({
   ...row,
@@ -424,9 +428,11 @@ export function openStore(home: string) {
   const had = new Set((db.prepare("select name from sqlite_master where type = 'table'").all() as { name: string }[]).map((table) => table.name));
   db.exec(SCHEMA);
   const version = had.has("people") ? (db.prepare("pragma user_version").get() as { user_version: number }).user_version : TABLE_CHANGES.length;
+  const hasColumn = (table: string, column: string) =>
+    (db.prepare(`pragma table_info(${table})`).all() as { name: string }[]).some((info) => info.name === column);
   for (const change of TABLE_CHANGES.slice(version)) {
     if (typeof change === "string") db.exec(change);
-    else if (had.has(change.table)) db.exec(change.change);
+    else if (had.has(change.table) && (!change.column || !hasColumn(change.table, change.column))) db.exec(change.change);
   }
   db.exec(INDEXES);
   db.exec(TRIGGERS);
@@ -449,8 +455,9 @@ export function openStore(home: string) {
     return Object.fromEntries(Object.entries(saved).map(([personId, keys]) => [personId, typeof keys === "string" ? { claude: keys } : keys]));
   };
   const connectionsPath = join(home, "connections.json");
-  /** Each person's connections, by the person's id and then by connection, for the people who have made one. */
-  const connections = (): Record<string, Partial<Record<Connection, Kept>>> => (existsSync(connectionsPath) ? JSON.parse(readFileSync(connectionsPath, "utf8")) : {});
+  /** Each person's connections, by the person's id and then by connection, supporting both legacy single-entry and multi-account arrays. */
+  const rawConnections = (): Record<string, Partial<Record<Connection, Kept | Kept[]>>> => (existsSync(connectionsPath) ? JSON.parse(readFileSync(connectionsPath, "utf8")) : {});
+  const listKept = (entry: Kept | Kept[] | undefined): Kept[] => (!entry ? [] : Array.isArray(entry) ? entry : [entry]);
   /** Saves a file only this account can read. The file is swapped in whole, since the server reads it for a turn that may start while it is being saved. */
   const swapIn = (path: string, contents: unknown) => {
     const written = `${path}.new`;
@@ -682,21 +689,39 @@ export function openStore(home: string) {
       }
     },
 
-    /** Keeps a connection the person made, for all their agents from their next turn, or forgets it. */
-    setConnection(personId: string, connection: Connection, kept: Kept | null): void {
-      const all = connections();
+    /** Keeps a connection account the person made (upserting by account, or replacing all when `replace` is true), or forgets one account or all of them. */
+    setConnection(personId: string, connection: Connection, kept: Kept | null, account?: string, replace = false): void {
+      const all = rawConnections();
       const theirs = { ...all[personId] };
-      const previous = theirs[connection]?.account;
-      if (kept === null) delete theirs[connection];
-      else theirs[connection] = kept;
+      const existing = listKept(theirs[connection]);
+      const before = existing.map((each) => `${each.account}\0${each.grant ?? ""}`).join("\n");
+      let next: Kept[];
+      if (kept === null) {
+        next = account ? existing.filter((each) => each.account.toLowerCase() !== account.toLowerCase()) : [];
+      } else if (replace) {
+        next = [kept];
+      } else {
+        const idx = existing.findIndex((each) => each.account.toLowerCase() === kept.account.toLowerCase());
+        next = idx >= 0 ? existing.map((each, i) => (i === idx ? kept : each)) : [...existing, kept];
+      }
+      if (next.length === 0) delete theirs[connection];
+      else theirs[connection] = next.length === 1 ? next[0] : next;
       all[personId] = theirs;
       swapIn(connectionsPath, all);
-      if (kept?.account !== previous) changed({ person_id: personId, connections: true });
+      const after = next.map((each) => `${each.account}\0${each.grant ?? ""}`).join("\n");
+      if (after !== before) changed({ person_id: personId, connections: true });
     },
 
-    /** What Sidebots keeps of a connection the person made. Nothing for one they haven't. */
-    connection(personId: string, connection: Connection): Kept | undefined {
-      return connections()[personId]?.[connection];
+    /** All accounts Sidebots keeps for a connection the person made. */
+    connectionAccounts(personId: string, connection: Connection): Kept[] {
+      return listKept(rawConnections()[personId]?.[connection]);
+    },
+
+    /** What Sidebots keeps of a connection the person made, optionally selecting one account by email/name. */
+    connection(personId: string, connection: Connection, account?: string): Kept | undefined {
+      const accounts = listKept(rawConnections()[personId]?.[connection]);
+      if (!account) return accounts[0];
+      return accounts.find((each) => each.account.toLowerCase() === account.trim().toLowerCase());
     },
 
     /** Adds an agent that runs on a provider, on the model and effort a new agent starts on there. One made for something starts with that `purpose` in its instructions. */
@@ -715,6 +740,7 @@ export function openStore(home: string) {
         muted: false,
         hidden: false,
         color: null,
+        allowed_connections: null,
         session_id: null,
         read_at: 0,
         chat_changes: 0,
@@ -765,7 +791,12 @@ export function openStore(home: string) {
       const columns = Object.keys(changes) as (keyof AgentChanges)[];
       if (columns.length === 0) return;
       const next = { ...agent, ...changes };
-      const values = columns.map((column) => (typeof changes[column] === "boolean" ? Number(changes[column]) : changes[column]!));
+      const values: (string | number | null)[] = columns.map((column) => {
+        const value = changes[column];
+        if (typeof value === "boolean") return Number(value);
+        if (column === "allowed_connections") return value === null || value === undefined ? null : JSON.stringify(value);
+        return (value ?? null) as string | number | null;
+      });
       db.prepare(`update agents set ${columns.map((column) => `${column} = ?`).join(", ")} where id = ?`).run(...values, agent.id);
       const file = (provider: Provider) => join(agentHome(agent.id), PROVIDERS[provider].instructions);
       if (next.provider !== agent.provider && existsSync(file(agent.provider))) renameSync(file(agent.provider), file(next.provider));
@@ -897,8 +928,14 @@ export function openStore(home: string) {
       return row?.last_check ? (JSON.parse(String(row.last_check)) as ConditionCheck) : undefined;
     },
 
-    skipJob(jobId: string, nextAt: number | null, error: string | null): void {
-      const row = db.prepare("update jobs set next_at = ?, check_error = ? where id = ? returning *").get(nextAt, error, jobId);
+    pinJobAccount(jobId: string, account: string): void {
+      db.prepare("update jobs set last_check = coalesce(last_check, ?) where id = ?").run(JSON.stringify({ account, ids: [] }), jobId);
+    },
+
+    skipJob(jobId: string, nextAt: number | null, error: string | null, check?: ConditionCheck): void {
+      const row = db
+        .prepare("update jobs set next_at = ?1, check_error = ?2, last_check = coalesce(last_check, ?3) where id = ?4 returning *")
+        .get(nextAt, error, check ? JSON.stringify(check) : null, jobId);
       jobChanged(row as JobRow | undefined);
     },
 

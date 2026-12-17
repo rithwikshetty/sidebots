@@ -205,16 +205,69 @@ const remote = (servers: Servers) => Object.fromEntries(Object.entries(servers).
  */
 const runTurn: RunTurn = async (turn) => {
   const { prompt, followUps, seen, replied, ask, limits, compacted, cwd, sessionId, configDir, apiKey, model, effort, fast, keepSession, stop } = turn;
-  const [claudeCode, env, servers] = [await program("claude"), await environment(), await turn.servers()];
+  const filterFresh = (fetched: Servers, before: Record<string, string> | null, after: Record<string, string> | null): Servers => {
+    if (!after) return fetched;
+    return Object.fromEntries(
+      Object.entries(fetched).filter(([name]) => name in after && (before === null || (name in before && before[name] === after[name]))),
+    );
+  };
+  const beforeStartAccounts = turn.allowedServers ? turn.allowedServers() : null;
+  const [claudeCode, env, fetchedInitial] = [await program("claude"), await environment(), await turn.servers()];
+  const afterStartAccounts = turn.allowedServers ? turn.allowedServers() : null;
+  const initialServers = filterFresh(fetchedInitial, beforeStartAccounts, afterStartAccounts);
+  let attachedServers = initialServers;
+  let attachedAccounts = afterStartAccounts;
+  let serverSync = Promise.resolve();
   // A turn that was stopped while a connection's token was asked for never starts.
   if (stop.signal.aborted) throw new Error("The turn was stopped before it started");
+  const syncServers = () => {
+    serverSync = serverSync.then(async () => {
+      if (stop.signal.aborted) return;
+      const before = turn.allowedServers ? turn.allowedServers() : null;
+      const fetched = await turn.servers();
+      const after = turn.allowedServers ? turn.allowedServers() : null;
+      const freshNext = filterFresh(fetched, before, after);
+      const dropped = after
+        ? Object.keys(attachedServers).filter((name) => !(name in after) || (attachedAccounts !== null && after[name] !== attachedAccounts[name]))
+        : [];
+      const effectiveNext: Servers = after
+        ? Object.fromEntries(
+            Object.entries(attachedServers)
+              .filter(([name]) => name in after && (attachedAccounts === null || after[name] === attachedAccounts[name]))
+              .concat(Object.entries(freshNext)),
+          )
+        : freshNext;
+      const effectiveDropped = after ? dropped : Object.keys(attachedServers).filter((name) => !(name in effectiveNext));
+      const changed =
+        effectiveDropped.length > 0 ||
+        Object.keys(effectiveNext).length !== Object.keys(attachedServers).length ||
+        (Object.keys(effectiveNext) as Connection[]).some((name) => effectiveNext[name]?.token !== attachedServers[name]?.token || effectiveNext[name]?.url !== attachedServers[name]?.url);
+      if (!changed) return;
+      attachedServers = effectiveNext;
+      attachedAccounts = after;
+      try {
+        const result = await run.setMcpServers({ sidebots, ...remote(effectiveNext) });
+        const removed = new Set(result?.removed ?? []);
+        // Outside cloud sessions, setMcpServers does not disconnect HTTP servers passed at startup; abort if removal is unconfirmed.
+        if (effectiveDropped.length > 0 && effectiveDropped.some((name) => !removed.has(name))) {
+          stop.abort([]);
+          end.abort();
+        }
+      } catch {
+        if (effectiveDropped.length > 0) {
+          stop.abort([]);
+          end.abort();
+        }
+      }
+    });
+    return serverSync;
+  };
   // A connection the agent's `connect` makes, to an app whose maker serves its tools, gives the agent those tools in the same turn. `setMcpServers` takes the place of every server the query had from here, Sidebots' own among them, so that one goes with the rest.
   const tools = toolsFor({
     ...turn,
-    connect: async (app) => {
-      const said = await turn.connect(app);
-      const now = await turn.servers();
-      if (app in now && !(app in servers)) await run.setMcpServers({ sidebots, ...remote(now) }).catch(() => undefined);
+    connect: async (app, options) => {
+      const said = await turn.connect(app, options);
+      await syncServers();
       return said;
     },
   });
@@ -269,7 +322,7 @@ const runTurn: RunTurn = async (turn) => {
       abortController: end,
       pathToClaudeCodeExecutable: claudeCode,
       // Claude Code uses a key in its environment ahead of a login in the config folder.
-      env: { ...inFolder("claude", configDir, env), ...(apiKey && { ANTHROPIC_API_KEY: apiKey }) },
+      env: { ...inFolder("claude", configDir, env), ENABLE_CLAUDEAI_MCP_SERVERS: "false", ...(apiKey && { ANTHROPIC_API_KEY: apiKey }) },
       settingSources: ["user", "project"],
       // Claude Code's full prompt. Left out, the SDK gives a short one that says nothing of memory.
       systemPrompt: { type: "preset", preset: "claude_code", append: turn.instructions ? `${turn.instructions}\n\n${DESCRIBE_COMMANDS}` : DESCRIBE_COMMANDS },
@@ -277,9 +330,10 @@ const runTurn: RunTurn = async (turn) => {
       // every session. It is on for a Sidebots agent even when its owner has
       // turned it off for their own Claude Code.
       // Fast mode is the agent's own too, whatever its owner's Claude Code has it at, and so is the window its session is compacted to fit.
-      settings: { autoMemoryEnabled: true, autoMemoryDirectory: join(cwd, "memory"), env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" }, fastMode: fast, autoCompactWindow: COMPACT_WINDOW },
+      settings: { autoMemoryEnabled: true, autoMemoryDirectory: join(cwd, "memory"), disableClaudeAiConnectors: true, env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0", ENABLE_CLAUDEAI_MCP_SERVERS: "false" }, fastMode: fast, autoCompactWindow: COMPACT_WINDOW },
       skills: "all",
-      mcpServers: { sidebots, ...remote(servers) },
+      strictMcpConfig: true,
+      mcpServers: { sidebots, ...remote(initialServers) },
       allowedTools: tools.filter((each) => !each.checked).map((each) => `mcp__sidebots__${each.name}`),
       permissionMode: "auto",
       disallowedTools: ["AskUserQuestion"],
@@ -288,7 +342,7 @@ const runTurn: RunTurn = async (turn) => {
         const answer = toolName.startsWith("mcp__sidebots__")
           ? await turn.askTool(toolName.slice("mcp__sidebots__".length), input, signal, decisionReason && stripVTControlCharacters(decisionReason))
           : await ask(question(toolName, input, mcpServer?.name, decisionReason), signal);
-        return answer.allowed ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: answer.words };
+        return answer.allowed ? { behavior: "allow", updatedInput: answer.updatedInput ?? input } : { behavior: "deny", message: answer.words };
       },
     },
   });
@@ -306,6 +360,8 @@ const runTurn: RunTurn = async (turn) => {
       .finally(close);
   };
   stop.signal.addEventListener("abort", onStop);
+  const stopServers = turn.onServersChanged?.(() => void syncServers());
+  void syncServers();
   let contextTokens = 0;
   let cost = 0;
   let tokens = 0;
@@ -350,6 +406,7 @@ const runTurn: RunTurn = async (turn) => {
     if (endLate) clearTimeout(endLate);
     stop.signal.removeEventListener("abort", onStop);
     open = false;
+    stopServers?.();
     stopListening?.();
     input.end();
   }

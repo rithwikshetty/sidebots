@@ -1,17 +1,20 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { Collapsible } from "@base-ui/react/collapsible";
 import { AudioLines, ChevronRight, CircleAlert, CircleCheck, Clock3, NotebookText, X } from "lucide-react";
 import { selectionWords, SHARED_MEMORY_CHARS, USAGE_DAYS, plainText, type About, type AgentWithLatest, type Job, type Message, type Catalogs } from "@server/contract.ts";
 import { ApiError } from "@client/api.ts";
+import { MAC_ONLY, startingAccess, withAccess } from "@client/connections.ts";
 import { WORK } from "@client/suggestions.ts";
 import { listTime } from "@client/time.ts";
 import { COST_NOTE, KINDS, dollars, usedBy } from "@client/usage.ts";
 import { changeOrSay, confirmDelete, problem } from "../lib/alerts.ts";
-import { answerAsk, loadAbout, loadUsage, saveSharedMemory, useAbout, useAgent, useChatColor, useCatalogs, useUsage, type AgentChanges } from "../lib/store.ts";
+import { answerAsk, loadAbout, loadConnections, loadUsage, saveSharedMemory, useAbout, useAgent, useChatColor, useCatalogs, useConnections, useUsage, type AgentChanges } from "../lib/store.ts";
 import { closePanel, openChat, openPanel, type AgentTab } from "../lib/view.ts";
 import { mac, useToday } from "../lib/window.ts";
 import { TopBar } from "../shell/TopBar.tsx";
 import { AvatarPicker } from "../ui/AvatarPicker.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
+import { BrandLogo } from "../ui/BrandLogo.tsx";
 import { Button, IconButton } from "../ui/Button.tsx";
 import { Switch } from "../ui/Switch.tsx";
 import { ColorPicker } from "./ColorPicker.tsx";
@@ -259,12 +262,56 @@ function SettingsTab({ agent, change, edit, turn }: { agent: AgentWithLatest; ch
         <Toggle title="Hide" note="Off the list until it next has something to say" value={agent.hidden} onChange={(hidden) => change({ hidden })} />
       </Section>
 
+      <AccessSection agent={agent} change={change} />
+
       <Section>
         <RowButton onClick={() => void confirmDelete(agent)} className="text-sm font-medium text-danger hover:text-danger" data-testid="delete-agent">
           Delete agent
         </RowButton>
       </Section>
     </>
+  );
+}
+
+/** The apps the agent may use: every one the person connects, or, with that off, those turned on in the list that opens under it. */
+function AccessSection({ agent, change }: { agent: AgentWithLatest; change: (changes: AgentChanges) => void }) {
+  const connections = useConnections();
+  useEffect(() => {
+    loadConnections().catch(() => {});
+  }, []);
+  if (!connections) return null;
+  const allowed = agent.allowed_connections;
+  return (
+    <Section testId="agent-access">
+      <SectionTitle>App access</SectionTitle>
+      <Toggle
+        title="All connected apps"
+        note={allowed ? "Only the apps you turn on here" : "Every app you connect, now or later"}
+        value={allowed === null}
+        onChange={(all) => change({ allowed_connections: all ? null : startingAccess(connections) })}
+      />
+      <Collapsible.Root open={allowed !== null}>
+        {/* The sides leave room for a switch's focus ring, which the panel would cut off. */}
+        <Collapsible.Panel className="-mx-1 h-(--collapsible-panel-height) overflow-hidden px-1 transition-[height,opacity] duration-200 ease-out data-ending-style:h-0 data-ending-style:opacity-0 data-starting-style:h-0 data-starting-style:opacity-0">
+          {connections.map(({ connection, name, logo, account, available }) => {
+            const unavailable = available === false;
+            return (
+              <label key={connection} className={`flex min-h-11 items-center gap-3 ${unavailable ? "opacity-60" : ""}`} data-testid={`access-${connection}`}>
+                <BrandLogo logo={logo} size={20} />
+                <span className="min-w-0 flex-1 truncate text-base font-medium">{name}</span>
+                <span className="text-xs text-ink2">{unavailable ? MAC_ONLY : account === null ? "Not connected" : "Connected"}</span>
+                <Switch
+                  label={name}
+                  checked={!unavailable && (allowed?.includes(connection) ?? true)}
+                  disabled={unavailable}
+                  onChange={(on) => change({ allowed_connections: withAccess(allowed ?? startingAccess(connections), connection, on) })}
+                />
+              </label>
+            );
+          })}
+        </Collapsible.Panel>
+      </Collapsible.Root>
+    </Section>
   );
 }
 
