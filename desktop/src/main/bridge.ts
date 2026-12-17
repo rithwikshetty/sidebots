@@ -5,8 +5,9 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, Notification, app, dialog, ipcMain, powerMonitor, shell } from "electron";
-import { CHANNELS, type Connection, type MenuAction, type Notice, type OpenChat, type Phone, type PhonePairing, type Startup } from "../bridge.ts";
+import { CHANNELS, type Connection, type DictationStatus, type MenuAction, type Notice, type OpenChat, type Phone, type PhonePairing, type Startup } from "../bridge.ts";
 import type { Watch } from "./connection.ts";
+import { dictation } from "./dictation.ts";
 import type { Host, Status } from "./host.ts";
 import { isDocument, isWeb } from "./links.ts";
 import { attachmentAddress, attachmentName } from "./protocol.ts";
@@ -24,7 +25,7 @@ const LOOK_MS = 1_000;
 type Device = { id: string; name: string; kind: "phone" | "desktop"; paired_at: number };
 
 /** Tells the window something on a channel. */
-export function tell(window: BrowserWindow, channel: string, value?: boolean | Connection | OpenChat | MenuAction): void {
+export function tell(window: BrowserWindow, channel: string, value?: boolean | Connection | OpenChat | MenuAction | DictationStatus): void {
   if (!window.isDestroyed()) window.webContents.send(channel, value);
 }
 
@@ -58,7 +59,10 @@ export function answerWindow({ window, host, watch, key, fetch, userData, welcom
   });
   window.on("enter-full-screen", () => tell(window, CHANNELS.changeFullScreen, true));
   window.on("leave-full-screen", () => tell(window, CHANNELS.changeFullScreen, false));
-  window.on("close", () => tell(window, CHANNELS.closeWindow));
+  window.on("close", () => {
+    dictation.cancel();
+    tell(window, CHANNELS.closeWindow);
+  });
 
   // The person is at the computer while its screen is unlocked and they have used it lately. A chat they left open in front isn't one they are looking at, so the window hears when they leave and when they come back.
   let present = true;
@@ -88,10 +92,21 @@ export function answerWindow({ window, host, watch, key, fetch, userData, welcom
   });
   answer(CHANNELS.removePhone, async (id) => void (await host.command(["remove-device", String(id)])));
 
+  answer(CHANNELS.dictate, () => dictation.start((status) => tell(window, CHANNELS.dictationStatus, status)));
+  hear(CHANNELS.stopDictation, dictation.stop);
+  hear(CHANNELS.cancelDictation, dictation.cancel);
+  window.on("hide", dictation.cancel);
+  window.on("minimize", dictation.cancel);
+  window.webContents.on("render-process-gone", dictation.cancel);
+  window.webContents.on("destroyed", dictation.cancel);
+
   hear(CHANNELS.cancelSignIn, () => session.cancel());
   window.on("closed", () => session.cancel());
   window.webContents.on("did-start-navigation", (event) => {
-    if (event.isMainFrame && !event.isSameDocument) session.cancel();
+    if (event.isMainFrame && !event.isSameDocument) {
+      session.cancel();
+      dictation.cancel();
+    }
   });
   answer(CHANNELS.signIn, async (url, redirect) => {
     if (typeof url !== "string" || typeof redirect !== "string") throw new Error("Invalid sign-in page.");

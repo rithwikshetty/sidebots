@@ -1,7 +1,7 @@
 // Settings, in a dialog over the window: Usage, with the plan's limits and
 // what the agents used; Connections, the apps the agents can use as the
 // person; Phones, the phones paired with the computer and the code that
-// pairs another; and About. The phone's versions are usage.tsx and
+// pairs another; Diagnostics and About. The phone's versions are usage.tsx and
 // connections.tsx in mobile/src/app/settings, whose words these sections use,
 // and the Mac's panel and mac/Sources/PairView.swift for Phones.
 
@@ -20,7 +20,7 @@ type Device = { id: string; name: string; kind: "phone" | "desktop"; paired_at: 
 const devices = async (server: TestServer) => JSON.parse(await server.cli("devices", "--json")) as Device[];
 
 /** Opens Settings from the gear at the foot of the sidebar, at a section when one is named. */
-async function openSettings(page: Page, section?: "usage" | "connections" | "phones" | "about"): Promise<void> {
+async function openSettings(page: Page, section?: "usage" | "connections" | "phones" | "diagnostics" | "about"): Promise<void> {
   await page.getByTestId("settings-button").click();
   await expect(page.getByTestId("settings")).toBeVisible();
   if (section) await page.getByTestId(`settings-${section}`).click();
@@ -84,7 +84,7 @@ test.describe("opening Settings", () => {
 
   test("each section opens with a click, and the arrow keys move between them, round from the last to the first", async ({ page }) => {
     await openSettings(page);
-    for (const section of ["connections", "phones", "about", "usage"] as const) {
+    for (const section of ["connections", "phones", "diagnostics", "about", "usage"] as const) {
       await page.getByTestId(`settings-${section}`).click();
       await expect(page.getByTestId(`settings-${section}`)).toHaveAttribute("aria-current", "true");
       await expect(page.getByTestId(`settings-body-${section}`)).toBeVisible();
@@ -94,6 +94,8 @@ test.describe("opening Settings", () => {
     await expect(page.getByTestId("settings-connections")).toHaveAttribute("aria-current", "true");
     await expect(page.getByTestId("settings-connections")).toBeFocused();
     await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByTestId("settings-diagnostics")).toBeFocused();
     await page.keyboard.press("ArrowDown");
     await expect(page.getByTestId("settings-about")).toBeFocused();
     await page.keyboard.press("ArrowDown");

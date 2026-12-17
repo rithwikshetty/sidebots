@@ -85,3 +85,14 @@ test("the request deadline still applies after the headers arrive", async (t) =>
   assert.equal(asked[0].init.signal.aborted, true);
   await assert.rejects(delivery, { status: 0, message: WORDS.unreachable });
 });
+
+test("a call can wait for the computer to unlock the voice key", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const response = Promise.withResolvers<Response>();
+  const { caller: made, asked } = caller(() => response.promise);
+  const delivery = call(made, "https://computer/agents/mochi/voice", { method: "POST" });
+  t.mock.timers.tick(32_000);
+  assert.equal(asked[0].init.signal.aborted, false);
+  response.resolve(answer({ id: "call" }));
+  assert.deepEqual(await delivery, { id: "call" });
+});

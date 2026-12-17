@@ -3,13 +3,15 @@
 import { createReadStream, readFileSync, statSync } from "node:fs";
 import { extname } from "node:path";
 import { Readable } from "node:stream";
+import { z } from "zod";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
-import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, INSTRUCTIONS_CHARS, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, SHARED_MEMORY_CHARS, avatarStateOf, effortMoved } from "./contract.ts";
-import type { Connection, Effort, JobFields, Model, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
+import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, INSTRUCTIONS_CHARS, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, SHARED_MEMORY_CHARS, avatarStateOf, catalogFor, effortMoved } from "./contract.ts";
+import type { Connection, Effort, JobFields, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
 import type { Connections } from "./connections.ts";
 import type { AgentChanges, Device, Person, Store } from "./store.ts";
+import { checkUpdate } from "./programs.ts";
 import { createVoice } from "./voice.ts";
 import type { Queue } from "./runner.ts";
 
@@ -110,6 +112,28 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
    */
   app.get("/status", (c) => c.body(null, 204));
 
+  app.get("/diagnostics", (c) => c.json(queue.diagnostics(c.var.person.id)));
+
+  app.post("/diagnostics/stop/:token", (c) => {
+    if (!queue.stopActive(c.var.person.id, c.req.param("token"))) return c.json({ error: "That run is no longer active." }, 409);
+    return c.json(queue.diagnostics(c.var.person.id));
+  });
+
+  app.post("/diagnostics/compact", (c) => {
+    const info = queue.diagnostics(c.var.person.id);
+    if (!info.canCompact || !info.reclaimable) return c.json({ error: "There’s no space to reclaim safely right now." }, 409);
+    try {
+      store.compact();
+    } catch {
+      return c.json({ error: "Couldn’t compact the database. Try again when the Mac is idle." }, 500);
+    }
+    return c.json(queue.diagnostics(c.var.person.id));
+  });
+
+  app.get("/models", async (c) => c.json(await queue.catalogs(c.var.person.id)));
+
+  app.get("/provider-updates", async (c) => c.json(await Promise.all(store.accounts(c.var.person.id).map(({ provider }) => checkUpdate(provider)))));
+
   app.get("/agents", (c) => c.json(store.agentsFor(c.var.person.id)));
 
   /** Adds an agent, on one of the providers the person has set up: the one named, or the first they set up. */
@@ -118,7 +142,8 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     if (!name?.trim() || !avatarId?.trim()) return c.json({ error: "An agent needs a name and an avatar." }, 400);
     const account = store.accounts(c.var.person.id).find((each) => provider === undefined || each.provider === provider);
     if (!account) return c.json({ error: `${Object.hasOwn(PROVIDERS, provider!) ? PROVIDERS[provider as Provider].name : "That"} isn't set up on your computer.` }, 400);
-    return c.json(store.createAgent(c.var.person, name.trim(), avatarId.trim(), account.provider), 201);
+    const { model } = catalogFor(account.provider, await queue.catalogs(c.var.person.id, account.provider));
+    return c.json(store.createAgent(c.var.person, name.trim(), avatarId.trim(), account.provider, undefined, model), 201);
   });
 
   /**
@@ -142,9 +167,10 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
       hidden?: boolean;
       color?: string | null;
     }>();
-    // The agent as it is once the body is in, so a change that came in meanwhile is checked against.
-    const agent = ownAgent(c.var.person, c.req.param("id"));
+    let agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent) return c.json({ error: "No such agent." }, 404);
+    if (provider !== undefined && (typeof provider !== "string" || !Object.hasOwn(PROVIDERS, provider) || !store.account(c.var.person.id, provider as Provider))) return c.json({ error: "That isn't set up on your computer." }, 400);
+    const target = (provider ?? agent.provider) as Provider;
     const changes: AgentChanges = {};
     if (name !== undefined) {
       if (!name.trim()) return c.json({ error: "An agent needs a name." }, 400);
@@ -154,19 +180,23 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
       if (!store.avatarSheet(avatarId)) return c.json({ error: "No such avatar." }, 400);
       changes.avatar_id = avatarId;
     }
-    if (provider !== undefined && provider !== agent.provider) {
-      if (!Object.hasOwn(PROVIDERS, provider) || !store.account(c.var.person.id, provider as Provider)) return c.json({ error: "That isn't set up on your computer." }, 400);
-      changes.provider = provider as Provider;
-      changes.model = PROVIDERS[changes.provider].model;
-      changes.effort = effortMoved(changes.provider, agent.effort);
-    }
-    const offered = PROVIDERS[changes.provider ?? agent.provider];
-    if (model !== undefined) {
-      if (!Object.hasOwn(offered.models, model)) return c.json({ error: "No such model." }, 400);
-      changes.model = model as Model;
+    if (provider !== undefined || model !== undefined) {
+      const offered = catalogFor(target, await queue.catalogs(c.var.person.id, target));
+      agent = ownAgent(c.var.person, agent.id);
+      if (!agent) return c.json({ error: "No such agent." }, 404);
+      if (target !== agent.provider) {
+        if (provider === undefined) return c.json({ error: "The provider changed. Pick a model again." }, 400);
+        changes.provider = target;
+        changes.model = offered.model;
+        changes.effort = effortMoved(target, agent.effort);
+      }
+      if (model !== undefined) {
+        if (typeof model !== "string" || !Object.hasOwn(offered.models, model)) return c.json({ error: "No such model." }, 400);
+        changes.model = model;
+      }
     }
     if (effort !== undefined) {
-      if (!Object.hasOwn(offered.efforts, effort)) return c.json({ error: "No such effort." }, 400);
+      if (typeof effort !== "string" || !Object.hasOwn(PROVIDERS[target].efforts, effort)) return c.json({ error: "No such effort." }, 400);
       changes.effort = effort as Effort;
     }
     if (typeof fast === "boolean") changes.fast = fast;
@@ -350,13 +380,17 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     return c.json({});
   });
 
-  /** The person's answer to an ask: whether the agent may do what it asked about. Answers with the ask as it now stands. An ask for a connection takes only a no here, since making the connection is its yes. A yes to a suggestion starts its work, and a no to one they started stops it. */
-  app.post("/agents/:id/asks/:message", async (c) => {
+  const reply = z.union([
+    z.strictObject({ allow: z.boolean() }),
+    z.strictObject({ choice: z.string().trim().min(1).max(2000) }),
+    z.strictObject({ secret: z.string().max(16384).refine((value) => !!value.trim()) }),
+  ]);
+  app.post("/agents/:id/asks/:message", bodyLimit({ maxSize: 128 * 1024 }), async (c) => {
     const agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent) return c.json({ error: "No such agent." }, 404);
-    const { allow } = await c.req.json<{ allow?: boolean }>();
-    if (typeof allow !== "boolean") return c.json({ error: "An answer is yes or no." }, 400);
-    if (!queue.answer(agent.id, c.req.param("message"), allow)) return c.json({ error: "The agent is no longer waiting for an answer to that." }, 409);
+    const answer = reply.safeParse(await c.req.json().catch(() => null));
+    if (!answer.success) return c.json({ error: "Enter one valid answer." }, 400);
+    if (!queue.answer(agent.id, c.req.param("message"), "allow" in answer.data ? answer.data.allow : answer.data)) return c.json({ error: "The agent is no longer waiting for an answer to that." }, 409);
     return c.json(store.message(agent.id, c.req.param("message")));
   });
 

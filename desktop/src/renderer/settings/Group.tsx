@@ -63,3 +63,14 @@ export function Bar({ part, label }: { part: number; label: string }) {
     </div>
   );
 }
+
+export function Fact({ label, children }: { label: string; children: string }) {
+  return (
+    <div className="flex h-10 items-center justify-between gap-4 px-0.5">
+      <dt className="text-ink2">{label}</dt>
+      <dd data-selectable className="truncate font-medium">
+        {children}
+      </dd>
+    </div>
+  );
+}

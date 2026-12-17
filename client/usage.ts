@@ -1,4 +1,4 @@
-import type { TurnKind, Usage, Used } from "../server/src/contract.ts";
+import { PROVIDERS, type ProgramUpdate, type TurnKind, type Usage, type Used } from "../server/src/contract.ts";
 
 /** What the app calls each kind of turn, in the order it lists them. */
 export const KINDS: Record<TurnKind, string> = { reply: "Replies", job: "Jobs", memory: "Fresh starts" };
@@ -41,6 +41,23 @@ export function dayTime(day: string): number {
 }
 
 /** What a cost is, for a person on a plan and for one on an API key. */
-export const COST_NOTE = "Estimates at API prices, by the provider's own count. An API key is billed for them. On a plan they are no bill, and measure where its limits go. Use past a plan's limits is charged only where usage credits are turned on.";
+export const COST_NOTE = "Estimates at API prices exclude Codex models with unknown prices. An API key is billed for actual use. On a plan, estimates show where your limits go. Use past those limits is charged only where usage credits are turned on.";
 /** What counts as a token. */
 export const TOKENS_NOTE = "Everything the models read and wrote for your agents, by the provider's own count. What they read again from their cache counts too, and costs a fraction of the rest.";
+
+export async function providerUpdates(request: <T>(path: string) => Promise<T>): Promise<string[]> {
+  try {
+    const updates = await request<ProgramUpdate[]>("/provider-updates");
+    if (!updates.length) return ["No programs to check."];
+    return updates.map(({ provider, installed, latest, supported, available }) => {
+      const name = PROVIDERS[provider].name;
+      if (!installed) return `${name} wasn't found on your computer.`;
+      const version = `${name} ${installed}`;
+      if (!supported) return `${version} needs an update on your computer.`;
+      if (!latest) return `${version} · Couldn't check for updates.`;
+      return available ? `${version} · Update to ${latest} on your computer` : `${version} · Up to date`;
+    });
+  } catch {
+    return ["Couldn't check for updates. Try again."];
+  }
+}

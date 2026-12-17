@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
 import type { Agent } from "./contract.ts";
 import type { Store, Device, Person } from "./store.ts";
+import { resolveKey } from "./programs.ts";
 import type { Queue } from "./runner.ts";
 
 const SESSIONS = "https://api.openai.com/v1/live/sessions";
@@ -62,7 +63,7 @@ export function createVoice(store: Store, queue: Queue, open = connect) {
   const calls = new Map<string, { device: string; agent: string; id?: string; close: () => void }>();
 
   async function start(person: Person, device: Device, agent: Agent, offer: Offer, signal: AbortSignal) {
-    const key = store.apiKey(person.id, "voice") ?? store.apiKey(person.id, "codex");
+    let key = store.apiKey(person.id, "voice") ?? store.apiKey(person.id, "codex");
     if (!key) return { error: "Set up an OpenAI API key for voice on your Mac. A ChatGPT subscription alone doesn’t include calls." };
     if (calls.has(person.id)) return { error: "End your other call before starting a new one." };
     const call = { agent: agent.id, device: device.id, id: "", close };
@@ -195,6 +196,18 @@ export function createVoice(store: Store, queue: Queue, open = connect) {
     }
     signal.addEventListener("abort", close);
     try {
+      if (key.startsWith("op://")) {
+        try {
+          key = await resolveKey(key, signal);
+        } catch {
+          close();
+          return { error: "Couldn’t read the voice key. Check the reference and unlock 1Password on your Mac." };
+        }
+        if (calls.get(person.id) !== call || !paired()) {
+          close();
+          return { error: "Call cancelled." };
+        }
+      }
       const result = await open(key, person.id, session(store, person, agent), offer);
       if (!result.socket) {
         close();

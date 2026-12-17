@@ -26,7 +26,7 @@ export type PanelView =
   | { kind: "agent"; agentId: string; tab?: AgentTab; jobId?: string }
   | { kind: "note"; agentId: string; note: { kind: "instructions" } | { kind: "memory"; name: string } };
 
-export type SettingsSection = "usage" | "connections" | "phones" | "about";
+export type SettingsSection = "usage" | "connections" | "phones" | "diagnostics" | "about";
 
 /** The open chat, and the message to scroll to and flash when it was opened at one. */
 export type OpenChat = { agentId: string; messageId?: string };

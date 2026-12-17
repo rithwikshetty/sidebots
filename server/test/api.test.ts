@@ -1,5 +1,7 @@
 import { test, type TestContext } from "node:test";
+import type { spawn } from "node:child_process";
 import { createDecipheriv, createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,8 +9,9 @@ import { join } from "node:path";
 import { StatementSync } from "node:sqlite";
 import { z } from "zod";
 import { openStore } from "../src/store.ts";
+import { keepMacAwake } from "../src/awake.ts";
 import { createConnections } from "../src/connections.ts";
-import { addFirstAgent, createQueue, toolsFor, type Turn, type TurnResult } from "../src/runner.ts";
+import { addFirstAgent, createQueue, toolsFor, type Driver, type Turn, type TurnResult } from "../src/runner.ts";
 import { claude } from "../src/claude.ts";
 import { codex } from "../src/codex.ts";
 import { createApi } from "../src/api.ts";
@@ -29,7 +32,7 @@ const pushed = () => new Promise((resolve) => setTimeout(resolve, 5));
  * takes a moment to start. Asked where a plan's limits stand, either answers
  * as `plan.limits` does. What Sidebots asks Google, `web.request` answers.
  */
-function setup(answer: (turn: Turn) => Promise<Answer>, now: () => number = Date.now, starts?: (turn: Turn) => Promise<void>) {
+function setup(answer: (turn: Turn) => Promise<Answer>, now: () => number = Date.now, starts?: (turn: Turn) => Promise<void>, keepAwake?: ReturnType<typeof keepMacAwake>) {
   const runTurn = async (turn: Turn): Promise<TurnResult> => {
     if (starts) await starts(turn);
     turn.seen([turn.prompt.id]);
@@ -41,11 +44,12 @@ function setup(answer: (turn: Turn) => Promise<Answer>, now: () => number = Date
   const store = openStore(home);
   store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
   store.addPerson({ name: "Robin", provider: "claude", configDir: "/config/robin" });
-  const plan = { limits: async (): Promise<Limit[] | null> => [] };
+  const plan = { models: (async () => []) as Driver["models"], limits: async (): Promise<Limit[] | null> => [] };
   const limits = () => plan.limits();
+  const models: Driver["models"] = (...args) => plan.models(...args);
   const web = { request: async (_url: string, _init?: RequestInit): Promise<Response> => Response.json({}) };
   const connections = createConnections(store, { google: "sidebots-test.apps.googleusercontent.com" }, (url, init) => web.request(String(url), init), now);
-  const queue = createQueue(store, { claude: { ...claude, runTurn, limits }, codex: { ...codex, runTurn, forget: () => undefined, limits } }, connections, now);
+  const queue = createQueue(store, { claude: { ...claude, runTurn, models, limits }, codex: { ...codex, runTurn, models, forget: () => undefined, limits } }, connections, now, keepAwake);
   const app = createApi(store, queue, connections, "Test computer", true);
   const notificationKeys = new Map<string, string>();
   /** Pairs another phone as the person, and returns what it sends with each request. */
@@ -1052,6 +1056,42 @@ test("the Live Activity a phone shows for a working agent ends with the agent's 
   assert.equal(ended.length, 5);
 });
 
+test("live models belong to one login and drive creation, selection and fast turns, with the last good list kept on failure", async () => {
+  let now = Date.now();
+  const turns: Turn[] = [];
+  const { app, call, plan, queue, say, store } = setup(async (turn) => {
+    turns.push(turn);
+    return reply("ok");
+  }, () => now);
+  let asked = 0;
+  plan.models = async (folder) => {
+    asked++;
+    return folder === "/config/alex" ? [{ id: "new", name: "New model", fast: true }, { id: "plain", name: "Plain", fast: false, preferred: true }] : [];
+  };
+  for (const path of ["/models", "/provider-updates"]) assert.equal((await app.request(path)).status, 401);
+  const mine = () => call(ME, "GET", "/models").then(({ json }) => json);
+  const [one, two] = await Promise.all([mine(), mine()]);
+  assert.deepEqual(one, { claude: { models: { new: "New model", plain: "Plain" }, model: "plain", fast: ["new"] } });
+  assert.deepEqual(two, one);
+  assert.equal(asked, 1);
+  const create = (who: string) => call(who, "POST", "/agents", { name: "Maya", avatarId: "cog" }).then(({ json }) => json);
+  const agent = await create(ME);
+  const other = await create(HER);
+  assert.deepEqual([agent.model, other.model], ["plain", "opus"]);
+  assert.equal((await call(HER, "PATCH", `/agents/${other.id}`, { model: "new" })).status, 400);
+  for (const model of ["opus", "__proto__", ["plain"]]) assert.equal((await call(ME, "PATCH", `/agents/${agent.id}`, { model })).status, 400);
+  assert.equal((await call(ME, "PATCH", `/agents/${agent.id}`, { model: "new", fast: true })).status, 200);
+  await say(ME, agent.id, "hello");
+  await queue.kick(agent.id);
+  assert.deepEqual(turns.map(({ model, fast }) => [model, fast]), [["new", true]]);
+  now += 301_000;
+  plan.models = async () => { throw new Error("offline"); };
+  assert.deepEqual(await mine(), one);
+  store.setApiKey(agent.person_id, "claude", "another-key");
+  assert.equal((await mine()).claude.model, "opus");
+  assert.equal(store.agent(agent.id)?.model, "new");
+});
+
 test("an agent's name, avatar, model and effort can be changed, and its turns run on its model at its effort", async () => {
   const models: string[][] = [];
   const { store, queue, call, say } = setup(async (turn) => {
@@ -1967,6 +2007,8 @@ test("an agent asks before it does what its provider won't decide, waits for the
   assert.deepEqual([row.working, row.unread], [true, 1]);
   assert.equal((await call(HER, "POST", `/agents/${agent.id}/asks/${first.id}`, { allow: true })).status, 404);
   assert.equal((await call(ME, "POST", `/agents/${agent.id}/asks/${first.id}`, {})).status, 400);
+  assert.equal((await call(ME, "POST", `/agents/${agent.id}/asks/${first.id}`, { choice: "Yes" })).status, 409);
+  assert.equal((await call(ME, "POST", `/agents/${agent.id}/asks/${first.id}`, { secret: "Yes" })).status, 409);
   const allowed = await call(ME, "POST", `/agents/${agent.id}/asks/${first.id}`, { allow: true });
   assert.deepEqual([allowed.status, allowed.json.ask], [200, "allowed"]);
   // An ask takes one answer.
@@ -2107,6 +2149,74 @@ test("the switch notice a server leaves when it stops mid hand-over is done with
 /** A turn that works until it is stopped, as a provider's does: it then ends with no reply, in the session it had. */
 const untilStopped = (turn: Turn, sessionId = "session-1") =>
   new Promise<Answer>((resolve) => turn.stop.signal.addEventListener("abort", () => resolve({ sessionId, contextTokens: 0, cost: 0, tokens: 0 })));
+
+function fakeCaffeinate() {
+  const runs: (EventEmitter & { command: string; args: string[]; stops: number })[] = [];
+  const launch = ((command: string, args: string[]) => {
+    const child = Object.assign(new EventEmitter(), { command, args, stops: 0, unref() {}, kill() { this.stops++; } });
+    runs.push(child);
+    return child;
+  }) as unknown as typeof spawn;
+  return { launch, runs, stops: () => runs.map((run) => run.stops) };
+}
+
+test("chat, jobs and started suggestions keep the Mac awake until the last turn finishes, stops or fails", async () => {
+  const { launch, runs, stops } = fakeCaffeinate();
+  const { store, queue, call, say } = setup(async (turn) => {
+    if (turn.prompt.text === "plan") {
+      turn.scheduleJob({ title: "Watch", what: "Check the price.", every_minutes: 5 });
+      turn.suggest({ title: "Compare", why: "", what: "Compare prices." });
+      return reply("Watching.");
+    }
+    if (turn.prompt.text.includes("started a piece of work you suggested")) throw new Error("Failed");
+    return untilStopped(turn);
+  }, Date.now, undefined, keepMacAwake("darwin", launch));
+  const agent = (await call(ME, "POST", "/agents", { name: "Maya", avatarId: "moss" })).json;
+  await queue.kick(agent.id);
+  assert.deepEqual(stops(), []);
+  await say(ME, agent.id, "plan");
+  await queue.kick(agent.id);
+  assert.deepEqual(stops(), [1]);
+  assert.deepEqual([runs[0].command, runs[0].args], ["/usr/bin/caffeinate", ["-i", "-w", String(process.pid)]]);
+
+  const [job] = store.jobs(agent.id);
+  queue.runJobNow(agent.id, job.id);
+  assert.deepEqual(stops(), [1, 0]);
+  await say(ME, agent.id, "any news?");
+  runs[0].emit("exit");
+  queue.stopRun(agent.id, job.id);
+  assert.deepEqual(stops(), [1, 0]);
+  queue.stop(agent.id);
+  assert.deepEqual(stops(), [1, 1]);
+  await queue.kick(agent.id);
+
+  const [offer] = store.waitingSuggestions(agent.id);
+  queue.answer(agent.id, offer.id, true);
+  assert.deepEqual(stops(), [1, 1, 0]);
+  await queue.kick(agent.id);
+  assert.deepEqual(stops(), [1, 1, 1]);
+});
+
+test("only Macs start caffeinate and a launch failure leaves the next turn free to retry", (t) => {
+  const { launch, runs, stops } = fakeCaffeinate();
+  const log = t.mock.method(console, "error", () => {});
+  const first = new AbortController();
+  keepMacAwake("linux", launch)(first.signal);
+  assert.deepEqual(stops(), []);
+  const start = t.mock.fn(launch);
+  start.mock.mockImplementationOnce(() => { throw new Error("Unavailable"); });
+  const hold = keepMacAwake("darwin", start);
+  hold(new AbortController().signal)?.[Symbol.dispose]();
+  using one = hold(first.signal);
+  runs[0].emit("error", new Error("Unavailable"));
+  assert.equal(log.mock.callCount(), 2);
+  const second = new AbortController();
+  using two = hold(second.signal);
+  second.abort();
+  assert.deepEqual(stops(), [0, 0]);
+  first.abort();
+  assert.deepEqual(stops(), [0, 1]);
+});
 
 test("stopping an agent ends the turn it is running, says so in the chat, and the next message carries on in the same session", async () => {
   const turns: Turn[] = [];
@@ -3342,9 +3452,11 @@ test("scheduled Gmail checks only start a turn for new matches, manual runs bypa
   const agent = store.createAgent(person, "Ruby", "cog", "claude");
   store.setConnection(person.id, "gmail", { account: "alex@example.com", token: "refresh" });
   let matches = ["first"];
+  const visibleRuns: number[] = [];
   let refuse = false;
   web.request = async (url) => {
     if (url.endsWith("/token")) return Response.json({ access_token: "access", expires_in: 3600, scope: "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send" });
+    visibleRuns.push(queue.diagnostics(person.id).active.length);
     queries.push(new URL(url).searchParams.get("q")!);
     return refuse ? Response.json({ error: { message: "Unavailable" } }, { status: 503 }) : Response.json({ messages: matches.map((id) => ({ id })) });
   };
@@ -3361,6 +3473,7 @@ test("scheduled Gmail checks only start a turn for new matches, manual runs bypa
   assert.match(store.messages(agent.id).at(-1)!.body, /on new Gmail matches for "subject:invoice"/);
   await tick();
   assert.deepEqual(queries, ["subject:invoice"]);
+  assert.deepEqual(visibleRuns, [0]);
   assert.match(runs[0], /gmail_read: first/);
   await tick();
   matches = [];
@@ -3886,4 +3999,153 @@ test("pre-turn compaction leaves edited instructions for the reply turn instead 
 
   assert.equal(prompts[1], "/compact");
   assert.match(prompts[2], /^Alex updated your instructions in `CLAUDE\.md`[\s\S]*Keep answers to one line\.[\s\S]*after idle$/);
+});
+
+test("the first paired device to answer a choice resumes the same turn with its pick or custom text", async () => {
+  const answers: string[] = [];
+  const { store, queue, call, say, pair } = setup(async (turn) => {
+    const tool = toolsFor(turn).find((each) => each.name === "ask_user")!;
+    answers.push(await tool.run({ question: "Which calendar?", options: ["Home", "Work"] }));
+    return reply("Thanks");
+  });
+  const agent = (await call(ME, "POST", "/agents", { name: "Plan", avatarId: "mochi" })).json;
+  const other = pair(ME);
+  for (const choice of ["Home", "Family", null]) {
+    await say(ME, agent.id, "Find a day");
+    const card = store.messages(agent.id).at(-1)!;
+    assert.deepEqual(card.question?.options, ["Home", "Work"]);
+    const path = `/agents/${agent.id}/asks/${card.id}`;
+    assert.equal((await call(ME, "POST", path, { allow: true })).status, 409);
+    assert.equal((await call(ME, "POST", path, { secret: "private" })).status, 409);
+    assert.equal((await call(ME, "POST", path, { choice: " " })).status, 400);
+    assert.equal((await call(ME, "POST", path, { allow: true, choice: "Work" })).status, 400);
+    const result = await call(other, "POST", path, choice ? { choice } : { allow: false });
+    assert.equal(result.json.question.selected, choice ?? undefined);
+    assert.equal((await call(ME, "POST", path, { choice: "Work" })).status, 409);
+    await queue.kick(agent.id);
+  }
+  assert.deepEqual(answers.slice(0, 2), ["The person answered: Home", "The person answered: Family"]);
+  assert.match(answers[2], /said no/);
+});
+
+test("private replies reach only a restricted file, which cannot be attached and ends with the turn", async () => {
+  const value = "private-value-123456";
+  const seen: string[] = [];
+  const { home, store, queue, call, say } = setup(async (turn) => {
+    const tool = toolsFor(turn).find((each) => each.name === "request_secret")!;
+    const result = await tool.run({ reason: "Code to open your statement" });
+    const path = result.split(": ").at(-1)!;
+    seen.push(path);
+    assert.equal(result.includes(value), false);
+    assert.equal(readFileSync(path, "utf8"), value);
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+    assert.match(turn.sendFiles([path]), /no file/);
+    if (turn.prompt.text === "stop") return untilStopped(turn);
+    if (turn.prompt.text === "fail") throw new Error(value);
+    return reply(`Done ${value}`);
+  });
+  const agent = (await call(ME, "POST", "/agents", { name: "Read", avatarId: "mochi" })).json;
+  for (const action of ["finish", "fail", "stop"]) {
+    await say(ME, agent.id, action);
+    const card = store.messages(agent.id).at(-1)!;
+    assert.equal(card.question?.kind, "secret");
+    const path = `/agents/${agent.id}/asks/${card.id}`;
+    assert.equal((await call(HER, "POST", path, { secret: value })).status, 404);
+    assert.equal((await call(ME, "POST", path, { allow: true })).status, 409);
+    assert.equal((await call(ME, "POST", path, { choice: value })).status, 409);
+    assert.equal((await call(ME, "POST", path, { secret: " " })).status, 400);
+    const sent = await call(ME, "POST", path, { secret: value });
+    assert.equal(sent.json.ask, "allowed");
+    assert.equal(JSON.stringify(sent.json).includes(value), false);
+    if (action === "stop") queue.stop(agent.id);
+    await queue.kick(agent.id);
+    assert.equal(existsSync(seen.at(-1)!), false);
+    assert.equal(JSON.stringify(store.messages(agent.id)).includes(value), false);
+  }
+  assert.equal(seen.length, 3);
+  assert.match(store.messages(agent.id)[2].body, /Done \[private\]/);
+  for (const name of readdirSync(home).filter((name) => name.startsWith("sidebots.sqlite"))) assert.equal(readFileSync(join(home, name)).includes(value), false);
+  const leftover = store.secretFile(value);
+  queue.recover();
+  assert.equal(existsSync(leftover.path), false);
+});
+
+test("diagnostics isolates failures and stops just the run the person saw, even when the job runs again", async () => {
+  const { call, store, queue, say } = setup(async (turn) => {
+    if (turn.prompt.text === "fail") throw new Error("The program is offline");
+    if (turn.keepSession) await turn.ask(command("check"), turn.stop.signal);
+    else return untilStopped(turn);
+    return reply("Finished");
+  });
+  const agent = (await call(ME, "POST", "/agents", { name: "Tidy", avatarId: "mochi" })).json;
+  await say(ME, agent.id, "fail");
+  await queue.kick(agent.id);
+  await say(ME, agent.id, "hold");
+  const job = (await call(ME, "POST", `/agents/${agent.id}/jobs`, { title: "Job", what: "Look", schedule: { type: "every", minutes: 30 } })).json;
+  const inspect = async (who = ME) => (await call(who, "GET", "/diagnostics")).json;
+  const stop = (token: string, who = ME) => call(who, "POST", `/diagnostics/stop/${token}`);
+  assert.equal(queue.runJobNow(agent.id, job.id), null);
+  const first = await inspect();
+  assert.ok(first.memory > 0 && first.database > 0 && first.available > 0);
+  assert.equal(first.canCompact, false);
+  assert.match(first.failures[0].reason, /program is offline/);
+  const [chat, run] = first.active;
+  assert.deepEqual([chat.kind, chat.waiting, run.kind, run.waiting], ["Chat", true, "Job", false]);
+  const theirs = await inspect(HER);
+  assert.deepEqual([theirs.active, theirs.failures], [[], []]);
+  assert.equal((await stop(run.id, HER)).status, 409);
+  assert.equal((await stop(run.id)).status, 200);
+  assert.equal(store.job(agent.id, job.id)?.last_run_status, "failed");
+  assert.equal(queue.runJobNow(agent.id, job.id), null);
+  assert.equal((await stop(run.id)).status, 409);
+  const next = await inspect();
+  assert.equal(next.active[0].id, chat.id);
+  assert.equal((await stop(next.active[1].id)).status, 200);
+  assert.equal((await stop(chat.id)).status, 200);
+  await queue.kick(agent.id);
+  assert.deepEqual((await inspect()).active, []);
+  assert.equal((await call(ME, "POST", "/diagnostics/compact")).status, 409);
+});
+
+test("compaction on an idle personal server frees unused pages without changing saved chat order or attachments", async () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-compact-")));
+  const person = store.addPerson({ name: ME, provider: "claude", configDir: "/config" });
+  const connections = createConnections(store, {});
+  const queue = createQueue(store, { claude, codex }, connections);
+  const app = createApi(store, queue, connections, "test", false);
+  const paired = store.pair(store.addPairing(person.id).code, "Phone", "phone")!;
+  const agent = store.createAgent(person, "Keep", "mochi", "claude");
+  const other = store.createAgent(person, "Other", "mochi", "claude");
+  store.addMessage(agent.id, "agent", "One", "done");
+  store.addMessage(other.id, "agent", "x".repeat(512 * 1024), "done");
+  store.addMessage(agent.id, "agent", "Two", "done", { files: [{ name: "note.txt", bytes: Buffer.from("hello") }] });
+  store.deleteAgent(other);
+  const before = store.messages(agent.id);
+  assert.ok(store.storage().reclaimable > 0);
+  const response = await app.request("/diagnostics/compact", { method: "POST", headers: { Authorization: `Bearer ${paired.key}` } });
+  assert.equal(response.status, 200);
+  assert.equal(store.storage().reclaimable, 0);
+  assert.deepEqual(store.messages(agent.id), before);
+  assert.equal(readFileSync(join(store.agentHome(agent.id), before[1].attachments[0]), "utf8"), "hello");
+  store.close();
+});
+
+test("the first agent uses the account's available default for its brief and chat after setup", async () => {
+  const models: string[] = [];
+  let now = Date.now();
+  const { store, queue, plan, say } = setup(async (turn) => {
+    models.push(turn.model);
+    return reply("done");
+  }, () => now);
+  const person = store.addPerson({ name: "Ada", provider: "codex", configDir: "/config/ada" });
+  const ruby = addFirstAgent(store, person, "08:00", now);
+  store.setApiKey(person.id, "codex", "setup-key");
+  plan.models = async (_, key) => key === "setup-key" ? [{ id: "available", name: "Available", fast: false }] : [];
+  now = store.jobs(ruby.id)[0].next_at!;
+  await queue.kick(ruby.id);
+  await say(person.name, ruby.id, "hello");
+  await queue.kick(ruby.id);
+  assert.deepEqual(models, ["available", "available"]);
+  assert.equal(store.agent(ruby.id)?.model, "available");
+  assert.equal(store.agent(ruby.id)?.ran_on?.model, "available");
 });

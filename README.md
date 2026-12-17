@@ -147,6 +147,12 @@ A file an agent sent opens in the computer's own app for it when it is a documen
 
 ## Today and shared work
 
+When an agent needs a decision, tap an option in chat, type another answer or skip. For a credential, use the masked **Private request** field. Sidebots gives the agent a path to a temporary file instead of putting the value in chat. Commands running as your computer account can read the file until the turn ends. Only share values you trust the agent to use.
+
+On a Mac, the server prevents idle sleep during active turns, including jobs and accepted suggestions. Closing the lid can still put it to sleep. In the Mac chat composer, click the microphone to dictate on device. Stop inserts editable text at the cursor. Escape cancels. Apple may download a speech model on first use.
+
+Open **Settings → Diagnostics** to refresh the list of running tasks, stop a run, inspect recent failures or check disk space. On an idle single-person server with enough free space, Compact reclaims unused database pages and keeps your chats.
+
 Open **Today** from the agent list or press ⌘T on the Mac. Select a decision to open the message that needs your answer. Select an upcoming job to change it. If Sidebots stops while working on a suggestion you accepted, the chat offers to continue from the last progress update. Check what finished before accepting.
 
 Open an agent’s **Memory → Shared memory** to write facts that all your agents should use. Each agent also has its own instructions and notes. To hand work between agents, try “Ask Cog to total these receipts and send back a CSV.” Only the agents in the exchange get copies of the attached files.
@@ -170,6 +176,10 @@ Open Jobs on an agent or ask in chat. For example, "Check Gmail every ten minute
 If Sidebots stops during a job, look in Today under Didn’t finish. Check what the agent already did before you use Run now. A recurring job keeps its next scheduled run.
 
 ## Who pays for the model
+
+The model picker uses the models available to your account, with cached and built-in lists when the provider is unreachable. **Settings → Usage** lets you check for updates to the installed Claude Code and Codex programs. It does not install them. Cost estimates exclude Codex models without known prices.
+
+For a saved provider or voice API key, you can enter a 1Password reference such as `op://vault/item/field`. Sidebots stores the reference and uses `op read` on the server. Install and unlock the 1Password CLI on that computer first.
 
 Each person pays for their own agents, in one of two ways:
 
@@ -208,7 +218,7 @@ The phone app and the desktop app list whatever connections the server has, so n
 
 A provider is a program that runs agents: Claude Code or Codex. Each agent runs on one, and each person signs in to each provider their agents use with a config folder of their own. Sidebots carries no provider's program. The server looks for each on the PATH of your shell, then in the folders their installers use, and runs the one it finds when that is no older than its driver works with. Adding a provider takes three things:
 
-- An entry in `PROVIDERS` in `server/src/contract.ts`, with the name the apps show, the logo of whoever makes its models, its models and levels of effort, its models with a fast mode, and the file its agents read their instructions from. The phone app and the desktop app show an agent's models from there.
+- An entry in `PROVIDERS` in `server/src/contract.ts`, with the name the apps show, the logo of whoever makes its models, its models and levels of effort, its models with a fast mode, and the file its agents read their instructions from. Both apps use this list as a fallback when the account has no cached or live catalog.
 - An entry in `PROGRAMS` in `server/src/programs.ts`, with the command a terminal runs it by, the oldest version its driver works with, its maker's installer, its config folder, and its commands to sign in and to say whether it is signed in.
 - A driver, the module that runs a turn on the program: `server/src/claude.ts` is Claude Code's and `server/src/codex.ts` is Codex's. It hands the program the agent's tools from `toolsFor` in `server/src/runner.ts` and the tool servers of the person's connections, has a tool that acts as the person outside the machine judged by the program's safety check or allowed by the person first, says what the session has cost, says where the limits of the person's plan stand as a turn runs and when it is asked, ends a turn the person stops with its session kept, puts the program's failures in words for the person, and removes the program's sessions when an agent is deleted. `server/src/main.ts` passes each driver to the queue.
 

@@ -1,3 +1,5 @@
+import { KEY_TIMEOUT_MS } from "../server/src/contract.ts";
+
 export const VOICE_CHANNEL_ID = 4;
 const HANDSHAKE_MS = 15_000;
 const ICE_GATHERING_MS = 2_000;
@@ -180,7 +182,11 @@ export class VoiceCall {
     this.set({ status: "connecting", agentId, muted: false, startedAt: null, turns: [], error: null, redial: null });
     const stale = () => run !== this.run;
     const { media, request } = this.options;
-    this.handshakeTimer = setTimeout(() => this.finish(run, "The call took too long to connect. Try again."), HANDSHAKE_MS);
+    const deadline = (ms = HANDSHAKE_MS) => {
+      this.clearHandshake();
+      this.handshakeTimer = setTimeout(() => this.finish(run, "The call took too long to connect. Try again."), ms);
+    };
+    deadline();
     try {
       if (!(await media.openMicrophone(controller.signal)) || stale()) return;
       media.setMuted(this.state.muted);
@@ -192,8 +198,10 @@ export class VoiceCall {
       });
       if (stale()) return;
       this.leg = leg;
+      deadline(HANDSHAKE_MS + KEY_TIMEOUT_MS);
       const answer = await request<{ id: string; sdp: string }>(`/agents/${encodeURIComponent(agentId)}/voice`, { method: "POST", body: { sdp: leg.offer, dcid: VOICE_CHANNEL_ID } });
       if (stale()) return this.hangUp(agentId, answer.id);
+      deadline();
       this.callId = answer.id;
       await leg.accept(answer.sdp);
     } catch (failure) {

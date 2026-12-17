@@ -11,12 +11,15 @@ import { VitePlugin } from "@electron-forge/plugin-vite";
 import type { ForgeConfig } from "@electron-forge/shared-types";
 
 const signIn = resolve("node_modules/.cache/SignIn.node");
+const dictation = resolve("node_modules/.cache/Dictation");
 
 const config: ForgeConfig = {
   hooks: {
     generateAssets: async (_, platform) => {
       if (platform !== "darwin") return;
       mkdirSync(dirname(signIn), { recursive: true });
+      execFileSync("xcrun", ["swiftc", "-parse-as-library", "-target", "arm64-apple-macosx26.0",
+        "native/Dictation.swift", "-o", dictation], { stdio: "inherit" });
       execFileSync("xcrun", ["clang", "-fobjc-arc", "-mmacosx-version-min=26.0", "-bundle", "-undefined", "dynamic_lookup",
         "-I", resolve(dirname(process.execPath), "../include/node"), "-framework", "AppKit", "-framework", "AuthenticationServices",
         "native/SignIn.m", "-o", signIn], { stdio: "inherit" });
@@ -31,9 +34,8 @@ const config: ForgeConfig = {
     icon: "../mac/AppIcon.icns",
     appCategoryType: "public.app-category.productivity",
     asar: true,
-    // The words the Mac shows when it asks for the microphone, which a voice call with an agent uses.
-    extendInfo: { LSMinimumSystemVersion: "26.0", NSMicrophoneUsageDescription: "Sidebots uses the microphone while you're on a voice call with an agent." },
-    extraResource: process.platform === "darwin" ? [signIn] : [],
+    extendInfo: { LSMinimumSystemVersion: "26.0", NSMicrophoneUsageDescription: "Sidebots uses the microphone for on-device dictation and voice calls with agents." },
+    extraResource: process.platform === "darwin" ? [signIn, dictation] : [],
   },
   plugins: [
     new VitePlugin({

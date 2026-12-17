@@ -20,7 +20,7 @@ export function ExchangeRow({ agentId, asked, state, flashing }: { agentId: stri
   const from = useAgent(asked.agent_id);
   const to = useAgent(asked.peer_id ?? "");
   if (!from || !to) return null;
-  const loud = state === "Needs your OK";
+  const loud = state === "Needs your OK" || state === "Needs your answer";
   return (
     <div className={cn("mt-2.5 flex rounded-md", flashing && "animate-flash")} data-message-id={asked.id}>
       <button

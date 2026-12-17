@@ -8,8 +8,9 @@
  * its own. The app sends its own in the same header, and the server refuses
  * to pair an app on another version.
  */
-export const CONTRACT_VERSION = 10;
+export const CONTRACT_VERSION = 11;
 export const CONTRACT_HEADER = "Sidebots-Contract";
+export const KEY_TIMEOUT_MS = 30_000;
 
 export type Sender = "person" | "agent" | "sidebots";
 export type Status = "queued" | "running" | "done" | "failed";
@@ -25,6 +26,7 @@ export type Status = "queued" | "running" | "done" | "failed";
  * place.
  */
 export type Ask = "waiting" | "allowed" | "refused" | "unanswered";
+export type AskReply = boolean | { choice: string } | { secret: string };
 /**
  * What an agent asks to do, in the parts a person reads to decide. `kind` is
  * what sort of thing it is, and `title` says that in words, as "Run a
@@ -42,7 +44,9 @@ export type Ask = "waiting" | "allowed" | "refused" | "unanswered";
  * with a `connection` starts once the person has signed in to that app.
  */
 export type Question = {
-  kind: "command" | "page" | "file" | "tool" | "connection" | "work";
+  kind: "command" | "page" | "file" | "tool" | "connection" | "work" | "choice" | "secret";
+  options?: string[];
+  selected?: string;
   title: string;
   what: string;
   facts: [label: string, value: string][];
@@ -152,11 +156,29 @@ export const PROVIDERS = {
   },
 } as const;
 export type Provider = keyof typeof PROVIDERS;
-/** A model of any provider. Each id runs the newest model of its kind, and its name is that model's, with its version. */
-export type Model = { [P in Provider]: keyof (typeof PROVIDERS)[P]["models"] }[Provider];
+export type Model = string;
+export type Catalog = { models: Record<Model, string>; model: Model; fast: readonly Model[] };
+export type Catalogs = Partial<Record<Provider, Catalog>>;
+export type Diagnostics = {
+  at: number;
+  uptime: number;
+  memory: number;
+  database: number;
+  reclaimable: number;
+  available: number;
+  canCompact: boolean;
+  active: { id: string; agent: string; provider: Provider; kind: "Chat" | "Job" | "Suggestion"; started: number; waiting: boolean; stopping: boolean }[];
+  failures: { id: string; agent: string; at: number; reason: string }[];
+};
+export type ProgramUpdate = { provider: Provider; installed: string | null; latest: string | null; supported: boolean; available: boolean };
+
+export function catalogFor(provider: Provider, catalogs?: Catalogs): Catalog {
+  return catalogs?.[provider] ?? PROVIDERS[provider];
+}
+
 export type Effort = { [P in Provider]: keyof (typeof PROVIDERS)[P]["efforts"] }[Provider];
 /** What a provider offers, read for an agent whichever provider it runs on: its name, its logo, the names the app shows for its models and efforts, and its models with a fast mode. */
-export type Offered = { name: string; logo: Logo; models: Partial<Record<Model, string>>; efforts: Partial<Record<Effort, string>>; fast: readonly Model[] };
+export type Offered = Catalog & { name: string; logo: Logo; efforts: Partial<Record<Effort, string>> };
 
 /**
  * A brand's mark: one shape in a box 24 by 24, as Simple Icons draws a
@@ -290,13 +312,13 @@ export function effortMoved(provider: Provider, effort: Effort): Effort {
 }
 
 /** Whether a selection answers in its provider's fast mode, which only a model that has one does. */
-export function runsFast({ provider, model, fast }: Selection): boolean {
-  return fast && (PROVIDERS[provider] as Offered).fast.includes(model);
+export function runsFast({ provider, model, fast }: Selection, catalogs?: Catalogs): boolean {
+  return fast && catalogFor(provider, catalogs).fast.includes(model);
 }
 
 /** Whether two selections answer alike: on the same provider and model, at the same effort and speed. */
-export function sameSelection(one: Selection, other: Selection): boolean {
-  return one.provider === other.provider && one.model === other.model && one.effort === other.effort && runsFast(one) === runsFast(other);
+export function sameSelection(one: Selection, other: Selection, catalogs?: Catalogs): boolean {
+  return one.provider === other.provider && one.model === other.model && one.effort === other.effort && runsFast(one, catalogs) === runsFast(other, catalogs);
 }
 
 /**
@@ -306,14 +328,15 @@ export function sameSelection(one: Selection, other: Selection): boolean {
  * changed is "Standard" or "Fast". On another provider than `other` it is
  * all of it, which goes with that provider's logo.
  */
-export function selectionWords(selection: Selection, other?: Selection): string[] {
-  const { models, efforts }: Offered = PROVIDERS[selection.provider];
+export function selectionWords(selection: Selection, other?: Selection, catalogs?: Catalogs): string[] {
+  const { efforts, models }: Offered = PROVIDERS[selection.provider];
+  const current = catalogFor(selection.provider, catalogs).models;
   const all = other === undefined || other.provider !== selection.provider;
-  const fast = runsFast(selection);
+  const fast = runsFast(selection, catalogs);
   return [
-    ...(all || other.model !== selection.model ? [models[selection.model] ?? selection.model] : []),
+    ...(all || other.model !== selection.model ? [current[selection.model] ?? models[selection.model] ?? selection.model] : []),
     ...(all || other.effort !== selection.effort ? [efforts[selection.effort] ?? selection.effort] : []),
-    ...(all ? (fast ? ["Fast"] : []) : runsFast(other) !== fast ? [fast ? "Fast" : "Standard"] : []),
+    ...(all ? (fast ? ["Fast"] : []) : runsFast(other, catalogs) !== fast ? [fast ? "Fast" : "Standard"] : []),
   ];
 }
 

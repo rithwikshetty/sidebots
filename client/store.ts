@@ -4,7 +4,7 @@
 // the few things a phone and a desktop do differently.
 
 import { KEEPALIVE_MS, PAGE, WORK_LISTED, SIGN_IN_MS, signInState, signInReply, isSuggestion } from "../server/src/contract.ts";
-import type { About, Agent, AgentWithLatest, Avatar, Connected, Connection, Effort, Found, Job, JobFields, Message, Model, Plan, Provider, SignIn, StreamEvent, Usage } from "../server/src/contract.ts";
+import type { About, Agent, AgentWithLatest, AskReply, Avatar, Catalogs, Connected, Connection, Effort, Found, Job, JobFields, Message, Model, Plan, Provider, SignIn, StreamEvent, Usage } from "../server/src/contract.ts";
 import { ApiError, behind, type Behind } from "./api.ts";
 import { preview } from "./messages.ts";
 
@@ -34,6 +34,7 @@ type State = {
   about: Record<string, About>;
   /** Where the person's plan or API credit goes, as the computer last said. Null until the app has asked. */
   usage: Usage | null;
+  catalogs: Catalogs;
   /** The apps the person's agents can use as them, as the computer last listed them. Null until the app has asked. */
   connections: Connected[] | null;
   /**
@@ -85,7 +86,7 @@ const SAVE_DELAY_MS = 300;
 // The computer says something on the stream within every keepalive, and a slow connection may bring it late. A stream quiet for longer than this has dropped.
 const QUIET_MS = KEEPALIVE_MS + 10_000;
 const NO_MESSAGES: Message[] = [];
-const EMPTY = { agents: [], messages: {}, holes: {}, caughtUp: {}, avatars: [], about: {}, usage: null, connections: null, pending: {} };
+const EMPTY = { agents: [], messages: {}, holes: {}, caughtUp: {}, avatars: [], about: {}, usage: null, catalogs: {}, connections: null, pending: {} };
 
 /** The chats, with only the newest page of each that isn't `open`. The messages before it page back from the computer. */
 function newestOf(messages: State["messages"], open: (agentId: string) => boolean): State["messages"] {
@@ -222,6 +223,10 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   function useAbout(agentId: string): About | undefined {
     return useSyncExternalStore(watch(agentId, pages), () => state.about[agentId]);
+  }
+
+  function useCatalogs(): Catalogs {
+    return useSyncExternalStore(subscribe, () => state.catalogs);
   }
 
   function useUsage(): Usage | null {
@@ -571,6 +576,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     set({ agents: agents.map(withPending), avatars });
     // The apps the agents can use come too, for the logo an ask for one wears. A computer that has none leaves the list as it was.
     void loadConnections().catch(() => undefined);
+    void loadCatalogs().catch(() => undefined);
     for (const id of pages.keys()) {
       if (kept.has(id) && state.about[id]) void loadAbout(id).catch(() => undefined);
     }
@@ -637,6 +643,10 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     try {
       for (;;) {
         try {
+          if (changingModel(agentId)) {
+            await confirmModel(agentId);
+            if (!drafts.has(agentId)) return false;
+          }
           const form = new FormData();
           form.append("sendId", sendId);
           form.append("body", body);
@@ -671,9 +681,10 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     }
   }
 
-  /** Answers an agent's ask: whether it may do what it asked about. It fails when the agent has stopped waiting. */
-  async function answerAsk(ask: Message, allow: boolean): Promise<void> {
-    const answered = await request<Message>(`/agents/${ask.agent_id}/asks/${ask.id}`, { method: "POST", body: { allow } });
+  async function answerAsk(ask: Message, answer: AskReply): Promise<void> {
+    if (answer === true && isSuggestion(ask) && changingModel(ask.agent_id)) await confirmModel(ask.agent_id);
+    const body = typeof answer === "boolean" ? { allow: answer } : answer;
+    const answered = await request<Message>(`/agents/${ask.agent_id}/asks/${ask.id}`, { method: "POST", body });
     // How far along an ask is: waiting, then, for a suggestion the person started, its work waiting for its run and on it, and then at its end.
     const stage = (each: Message) => (each.ask === "waiting" ? 0 : each.status === "queued" ? 1 : each.status === "running" ? 2 : 3);
     // The answer is the ask as it stood when the computer answered. A copy the event stream has since moved further along, as when the work a suggestion started is already done, is newer and stays.
@@ -691,6 +702,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   /** Sends again a message the agent never answered, as it was sent, with its files and the message it answers. */
   async function resend(message: Message): Promise<void> {
+    if (changingModel(message.agent_id)) await confirmModel(message.agent_id);
     await request(`/agents/${message.agent_id}/messages/${message.id}/resend`, { method: "POST" });
   }
 
@@ -727,6 +739,16 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   const sending = new Map<string, Promise<void>>();
 
+  function changingModel(agentId: string): boolean {
+    const changes = state.pending[agentId];
+    return !!changes && (changes.provider !== undefined || changes.model !== undefined || changes.effort !== undefined || changes.fast !== undefined);
+  }
+
+  async function confirmModel(agentId: string): Promise<void> {
+    await sendChanges(agentId);
+    if (changingModel(agentId)) throw new ApiError("Couldn't confirm the model change. Try again.", 0);
+  }
+
   /**
    * Sends an agent's pending changes, one request at a time, so quick changes
    * reach the server in the order they were made. What changes while one is on
@@ -746,8 +768,8 @@ export function createStore<Picked>(platform: Platform<Picked>) {
         } catch (failure) {
           // Out of reach: the change waits for the connection to return.
           if (failure instanceof ApiError && failure.status === 0) return;
-          keepPending(agentId, undefined);
           const agents = await request<AgentWithLatest[]>("/agents").catch(() => null);
+          if (agents || !changingModel(agentId)) keepPending(agentId, undefined);
           if (agents) set({ agents: agents.map(withPending) });
           throw failure;
         }
@@ -826,6 +848,13 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     }
   }
 
+  let catalogsVersion = 0;
+  async function loadCatalogs(): Promise<void> {
+    const version = ++catalogsVersion;
+    const catalogs = await request<Catalogs>("/models");
+    if (version === catalogsVersion) set({ catalogs });
+  }
+
   // For each fetch of usage on its way, the plans the stream brought meanwhile, which are newer than what the fetch answers with.
   const plansHeard = new Set<Map<Provider, Plan>>();
 
@@ -841,6 +870,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   /** Fetches where the person's plan or API credit goes: what their agents used lately, and what is left of their plan as its provider last said. What the provider says next comes on the event stream. */
   async function loadUsage(): Promise<void> {
+    void loadCatalogs().catch(() => undefined);
     const heard = new Map<Provider, Plan>();
     plansHeard.add(heard);
     try {
@@ -961,6 +991,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   /** Runs one of an agent's jobs now, beside its schedule. */
   async function runJob(agentId: string, jobId: string): Promise<void> {
+    if (changingModel(agentId)) await confirmModel(agentId);
     await request(`/agents/${agentId}/jobs/${jobId}/run`, { method: "POST" });
     if (!live) void loadAbout(agentId).catch(() => {});
   }
@@ -1088,6 +1119,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   /** Lets go of everything the app kept, as when the device leaves its computer. */
   function clear(): void {
     signingIn?.cancel?.();
+    catalogsVersion++;
     connectionsVersion++;
     abouts.clear();
     memoryVersion++;
@@ -1108,6 +1140,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     useChatColor,
     useAbout,
     useUsage,
+    useCatalogs,
     useConnections,
     useSignIn,
     useOnline,

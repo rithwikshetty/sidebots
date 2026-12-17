@@ -478,8 +478,8 @@ export function createScript(store: Store, { pause, actions, clock }: { pause: (
 
   // The real drivers word the failures. Nothing is installed, so nothing is forgotten, and Codex's limits are never asked for, since its login is an API key.
   return {
-    claude: { ...claude, runTurn, forget: () => undefined, limits },
-    codex: { ...codex, runTurn, forget: () => undefined, limits: async () => null },
+    claude: { ...claude, runTurn, models: async () => [], forget: () => undefined, limits },
+    codex: { ...codex, runTurn, models: async () => [], forget: () => undefined, limits: async () => null },
   };
 }
 

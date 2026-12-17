@@ -7,7 +7,7 @@ import { Choices } from "@/components/Choices";
 import { FadingText } from "@/components/FadingText";
 import { SheetEdits, TYPING_SCROLL } from "@/components/SheetBar";
 import { openChat } from "@/lib/push";
-import { createAgent, loadUsage, useAvatars, useUsage } from "@/lib/state";
+import { createAgent, loadUsage, useCatalogs, useAvatars, useUsage } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
 /** A stable number from a name, so a name always suggests the same avatar. */
@@ -45,7 +45,8 @@ export default function NewAgent() {
   // Until the person picks, the name suggests an avatar.
   const avatar = picked ? avatars.find((item) => item.id === picked) : avatars[hash(trimmed) % Math.max(avatars.length, 1)];
   const avatarId = avatar?.id;
-  const defaults = provider && PROVIDERS[provider];
+  const catalogs = useCatalogs();
+  const defaults = provider && { ...PROVIDERS[provider], ...catalogs[provider] };
   const disabled = busy || !trimmed || !avatarId || !provider;
 
   async function onCreate() {
@@ -90,7 +91,7 @@ export default function NewAgent() {
         {error ? (
           <FadingText style={[styles.hint, { color: theme.danger }]}>{error}</FadingText>
         ) : defaults ? (
-          <FadingText style={[styles.hint, { color: theme.ink2 }]}>{selectionWords({ provider, ...defaults, fast: false }).join(" · ")}</FadingText>
+          <FadingText style={[styles.hint, { color: theme.ink2 }]}>{selectionWords({ provider, ...defaults, fast: false }, undefined, catalogs).join(" · ")}</FadingText>
         ) : null}
         <Pressable
           onPress={onCreate}

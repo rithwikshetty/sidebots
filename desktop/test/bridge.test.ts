@@ -37,6 +37,7 @@ vi.mock("electron", () => ({
   session: {},
 }));
 
+const { dictation } = await import("../src/main/dictation.ts");
 const { session } = await import("../src/main/signIn.ts");
 const { answerWindow } = await import("../src/main/bridge.ts");
 const { CHANNELS } = await import("../src/bridge.ts");
@@ -170,4 +171,23 @@ test("closing the window tells the page, which a Mac only hides", () => {
   expect(told).toEqual([]);
   windowEvents.get("close")!();
   expect(told).toEqual([[CHANNELS.closeWindow, undefined]]);
+});
+
+test("only the main frame can dictate, and closing the window cancels it", async () => {
+  const start = vi.spyOn(dictation, "start").mockImplementation(async (status) => {
+    status("listening");
+    return "Draft";
+  });
+  const cancel = vi.spyOn(dictation, "cancel");
+  try {
+    expect(() => electron.handlers.get(CHANNELS.dictate)!({ senderFrame: {} })).toThrow("Only the Sidebots window");
+    expect(start).not.toHaveBeenCalled();
+    await expect(ask(CHANNELS.dictate)).resolves.toBe("Draft");
+    expect(told).toEqual([[CHANNELS.dictationStatus, "listening"]]);
+    windowEvents.get("close")!();
+    expect(cancel).toHaveBeenCalledOnce();
+  } finally {
+    start.mockRestore();
+    cancel.mockRestore();
+  }
 });

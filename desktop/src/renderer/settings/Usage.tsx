@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import { PROVIDERS, USAGE_DAYS, type Day, type Limit, type Usage as Used } from "@server/contract.ts";
 import { ApiError } from "@client/api.ts";
 import { dayLabel, listTime, nextTime } from "@client/time.ts";
-import { COST_NOTE, KINDS, MEASURES, TOKENS_NOTE, amount, dayTime, sum, usedBy, type Measure } from "@client/usage.ts";
+import { COST_NOTE, KINDS, MEASURES, TOKENS_NOTE, amount, dayTime, providerUpdates, sum, usedBy, type Measure } from "@client/usage.ts";
 import { cn } from "../lib/cn.ts";
-import { UPDATE, loadUsage, useAgents, useUsage } from "../lib/store.ts";
+import { UPDATE, loadUsage, request, useAgents, useUsage } from "../lib/store.ts";
+import { Button } from "../ui/Button.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Segmented } from "../ui/Segmented.tsx";
 import { Bar, Failure, Group, Groups, Loading, SectionTitle } from "./Group.tsx";
@@ -22,6 +23,11 @@ import { Bar, Failure, Group, Groups, Loading, SectionTitle } from "./Group.tsx"
  */
 export function Usage() {
   const usage = useUsage();
+  const [updates, setUpdates] = useState<string[] | null>([]);
+  const check = async () => {
+    setUpdates(null);
+    setUpdates(await providerUpdates(request));
+  };
   // What arrives after the section opened empty fades in; what the app had shows at once.
   const [had] = useState(usage !== null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -41,6 +47,9 @@ export function Usage() {
             <Plan key={account.provider} account={account} />
           ))}
           <LastDays usage={usage} />
+          <Group title="Provider programs" action={<Button size="sm" disabled={!updates} onClick={check}>{updates ? "Check for updates" : "Checking…"}</Button>}>
+            {updates?.map((line) => <p key={line} className="text-sm text-ink2">{line}</p>)}
+          </Group>
         </Groups>
       ) : failure ? (
         <Failure>{failure}</Failure>

@@ -3,14 +3,15 @@ import { useRouter } from "expo-router";
 import { ChevronDown } from "lucide-react-native";
 import { PROVIDERS, selectionWords, type AgentWithLatest } from "@server/contract";
 import { BrandLogo } from "@/components/BrandLogo";
+import { useCatalogs } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
 export function ModelButton({ agent, display = "full" }: { agent: AgentWithLatest; display?: "icon" | "short" | "full" }) {
   const theme = useTheme();
   const router = useRouter();
   const compact = display === "icon";
-  const [model, effort, fast] = selectionWords(agent);
-  const name = display === "short" ? agent.model[0].toUpperCase() + agent.model.slice(1) : model;
+  const [model, effort, fast] = selectionWords(agent, undefined, useCatalogs());
+  const name = display === "short" ? model.replace(/^(Claude |GPT-[\d.]+ )/, "").replace(/ [\d.]+$/, "") : model;
   return (
     <Pressable
       onPress={() => router.push(`/model/${agent.id}`)}

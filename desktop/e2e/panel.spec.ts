@@ -941,7 +941,7 @@ test.describe("pictures for review @shots", () => {
       }
       if (await page.getByTestId("panel").isVisible()) await page.getByTestId("close-panel").click();
       await page.getByTestId("settings-button").click();
-      for (const section of ["usage", "connections", "phones", "about"]) {
+      for (const section of ["usage", "connections", "phones", "diagnostics", "about"]) {
         await page.getByTestId(`settings-${section}`).click();
         if (section === "phones") await page.getByTestId("pair-phone").click();
         if (section === "phones") await expect(page.getByTestId("pairing-code")).toBeVisible();

@@ -1,5 +1,6 @@
 import { PROVIDERS, selectionWords, type Message, type Selection, type Switched } from "@server/contract.ts";
 import { cn } from "../lib/cn.ts";
+import { useCatalogs } from "../lib/store.ts";
 import { BrandLogo } from "../ui/BrandLogo.tsx";
 import { FlowDots } from "./WorkingLine.tsx";
 
@@ -27,10 +28,11 @@ export function SwitchNotice({ message, switched: { from, to }, className }: { m
 
 /** One side of the change: the parts of `selection` that differ from `other`, after its provider's logo when the two are on different providers. */
 function Side({ selection, other, className }: { selection: Selection; other: Selection; className?: string }) {
+  const catalogs = useCatalogs();
   return (
     <span className={cn("flex min-w-0 items-center gap-1.5", className)}>
       {selection.provider === other.provider ? null : <BrandLogo logo={PROVIDERS[selection.provider].logo} size={14} />}
-      <span className="truncate">{selectionWords(selection, other).join(" · ")}</span>
+      <span className="truncate">{selectionWords(selection, other, catalogs).join(" · ")}</span>
     </span>
   );
 }

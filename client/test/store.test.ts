@@ -117,6 +117,7 @@ function app(t: TestContext, saved: object = {}, disk?: Record<string, string>) 
   const answers: Record<string, (call: Call) => unknown> = {
     "GET /avatars": () => [],
     "GET /connections": () => [],
+    "GET /models": () => ({}),
   };
   const streams: (() => Promise<Response> | Response)[] = [];
   const opened: AbortSignal[] = [];
@@ -178,9 +179,28 @@ test("a store starts from the copy the app saved, and saves what it learns under
     avatars: [],
     about: {},
     usage: { used: [], days: [], accounts: [] },
+    catalogs: {},
     connections: null,
     pending: {},
   });
+});
+
+test("catalogs refresh separately from usage and a late answer cannot follow an unpair", async (t) => {
+  const { store, answers, savedNow } = app(t);
+  const catalogs = { claude: { models: { nova: "Nova" }, model: "nova", fast: ["nova"] } };
+  answers["GET /usage"] = () => ({ used: [], days: [], accounts: [] });
+  answers["GET /models"] = () => catalogs;
+  await store.loadUsage();
+  await settle();
+  assert.deepEqual(savedNow().catalogs, catalogs);
+  const late = Promise.withResolvers<object>();
+  answers["GET /models"] = () => late.promise;
+  await store.loadUsage();
+  assert.deepEqual(store.useCatalogs(), catalogs);
+  store.clear();
+  late.resolve(catalogs);
+  await settle();
+  assert.deepEqual(store.useCatalogs(), {});
 });
 
 test("the event stream brings an agent to the top with its message, which lands only in a chat the app has opened", async (t) => {
@@ -1179,7 +1199,7 @@ test("the app coming back to the front leaves a stream the computer spoke on lat
   store.startSync();
   await settle();
   assert.equal(opened.length, 1);
-  const agents = ["GET /agents", "GET /avatars", "GET /connections"];
+  const agents = ["GET /agents", "GET /avatars", "GET /connections", "GET /models"];
   const caughtUp = [...agents, "GET /agents/mochi/messages"];
   assert.deepEqual(asked(), caughtUp);
 
@@ -1563,7 +1583,7 @@ test("clearing the store lets go of everything it kept", async (t) => {
   const { store, savedNow } = app(t, { agents: [agent("mochi")], messages: { mochi: [row("hello")] }, pending: { mochi: { muted: true } } });
   store.clear();
   assert.deepEqual([store.useAgents(), store.useMessages("mochi"), store.useOnline()], [[], [], true]);
-  assert.deepEqual(savedNow(), { agents: [], messages: {}, caughtUp: {}, avatars: [], about: {}, usage: null, connections: null, pending: {} });
+  assert.deepEqual(savedNow(), { agents: [], messages: {}, caughtUp: {}, avatars: [], about: {}, usage: null, catalogs: {}, connections: null, pending: {} });
 });
 
 test("an agent's page lists a suggestion the person starts as its work, and follows where the work stands", async (t) => {
@@ -1896,4 +1916,60 @@ test("saving instructions updates only that agent, syncs 409 conflicts, and pres
   await Promise.all([refresh, saving]);
   assert.equal(store.useAbout("mochi")?.instructions, "Latest from Mac.");
   store.stopSync();
+});
+
+test("private answers go straight to the waiting card and stay out of cached chats and drafts", async (t) => {
+  const card = row("private", { ask: "waiting", question: { kind: "secret", title: "Private request", what: "Enter a code", facts: [], detail: "" } });
+  const { store, answers, savedNow } = app(t, { agents: [agent("mochi")], messages: { mochi: [card] } });
+  answers["POST /agents/mochi/asks/private"] = ({ body }) => {
+    assert.deepEqual(body, { secret: "one-time-value" });
+    return { ...card, ask: "allowed" };
+  };
+  await store.answerAsk(card, { secret: "one-time-value" });
+  assert.equal(store.useMessages("mochi")[0].ask, "allowed");
+  assert.equal(JSON.stringify(savedNow()).includes("one-time-value"), false);
+});
+
+test("Send waits for the model change and restores the draft if it cannot be confirmed", async (t) => {
+  const { store, answers, calls } = app(t, { agents: [agent("mochi")] });
+  const patch = Promise.withResolvers<AgentWithLatest>();
+  answers["PATCH /agents/mochi"] = () => patch.promise;
+  answers["POST /agents/mochi/messages"] = () => row("hello", { sender: "person" });
+  store.updateDraft("mochi", { text: "hello" });
+  const change = store.changeAgent("mochi", { provider: "codex", model: "sol" });
+  const send = store.send("mochi");
+  await settle();
+  assert.deepEqual(calls.map(({ method }) => method), ["PATCH"]);
+  patch.resolve(agent("mochi", { provider: "codex", model: "sol" }));
+  await change;
+  assert.equal(await send, true);
+  answers["PATCH /agents/mochi"] = () => { throw new ApiError("Offline", 0); };
+  await store.changeAgent("mochi", { model: "luna" });
+  store.updateDraft("mochi", { text: "later" });
+  await assert.rejects(store.send("mochi"), /confirm the model/);
+  assert.equal(store.useDraft("mochi", "text"), "later");
+  assert.equal(calls.filter(({ method }) => method === "POST").length, 1);
+});
+
+test("Send again and a new draft wait through a rejected model change until the picker rolls back", async (t) => {
+  const { store, answers, calls } = app(t, { agents: [agent("mochi")] });
+  const patch = Promise.withResolvers<AgentWithLatest>();
+  const refresh = Promise.withResolvers<AgentWithLatest[]>();
+  answers["PATCH /agents/mochi"] = () => patch.promise;
+  answers["GET /agents"] = () => refresh.promise;
+  const change = store.changeAgent("mochi", { model: "other" });
+  const retry = store.resend(row("failed", { sender: "person", status: "failed" }));
+  await settle();
+  assert.deepEqual(calls.map(({ method }) => method), ["PATCH"]);
+  patch.reject(new ApiError("No such model.", 400));
+  await settle();
+  store.updateDraft("mochi", { text: "wait" });
+  const send = store.send("mochi");
+  assert.equal(store.useAgent("mochi")?.model, "other");
+  const rejected = Promise.all([change, retry, send].map((action) => assert.rejects(action, /No such model/)));
+  refresh.resolve([agent("mochi")]);
+  await rejected;
+  assert.deepEqual(calls.map(({ method }) => method), ["PATCH", "GET"]);
+  assert.equal(store.useAgent("mochi")?.model, "opus");
+  assert.equal(store.useDraft("mochi", "text"), "wait");
 });

@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, View, type ListViewToken } from "react-native";
+import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View, type ListViewToken } from "react-native";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KeyboardChatScrollView, KeyboardController, KeyboardEvents, KeyboardStickyView } from "react-native-keyboard-controller";
 import Animated, { FadeOut, useSharedValue } from "react-native-reanimated";
 import { ChevronRight, Reply, X } from "lucide-react-native";
-import { asksPerson, avatarStateOf, betweenAgents, exchanges, isSuggestion, type AgentWithLatest, type Ask, type Job, type Message, type Question } from "@server/contract";
+import { asksPerson, avatarStateOf, betweenAgents, exchanges, isSuggestion, type AgentWithLatest, type Ask, type AskReply, type Job, type Message, type Question } from "@server/contract";
 import { standingOf } from "@client/exchanges";
 import { fileName, fitsInMessage, isImage, isPage, MAX_FILES, SIZE_LIMIT_NOTICE } from "@client/files";
 import { missingJobId } from "@client/jobs";
-import { preview } from "@client/messages";
-import { WORK, stacksIn, workBeside, type Stacked } from "@client/suggestions";
+import { askOutcome, preview } from "@client/messages";
+import { stacksIn, workBeside, type Stacked } from "@client/suggestions";
 import { dayLabel, listTime, sameDay } from "@client/time";
 import { AskCard } from "@/components/AskCard";
 import { CALL_BAR_SPACE, CallBar } from "@/components/CallBar";
@@ -571,20 +571,30 @@ function Receipt({ message, theme }: { message: Message; theme: Theme }) {
  * on, or leaves the thing undone, as soon as one is tapped. An ask for a
  * connection has Connect, which takes the person through the app's sign-in,
  * and the agent goes on once they have signed in. A suggestion has Start and
- * Not now, and once started says where its work stands.
+ * Not now, and once started says where its work stands. A choice or
+ * a private request has a field to answer in, and Skip.
  */
 function AskAnswer({ message, ask, theme }: { message: Message; ask: Ask; theme: Theme }) {
   const [sending, setSending] = useState(false);
-  const connection = message.question?.connection;
+  const { question } = message;
+  const connection = question?.connection;
+  const written = question?.kind === "choice" || question?.kind === "secret";
   const suggestion = isSuggestion(message);
-  if (ask !== "waiting") return <FadingText style={[styles.asked, { color: theme.ink2 }]}>{suggestion && ask === "allowed" ? WORK[message.status] : (connection ? CONNECTED : ASKED)[ask]}</FadingText>;
-  const answer = (allow: boolean) => {
+  if (ask !== "waiting") {
+    return <FadingText style={[styles.asked, { color: theme.ink2 }]}>{askOutcome(message, ask)}</FadingText>;
+  }
+  const answer = (value: AskReply) => {
+    if (sending) return;
     haptics.select();
     setSending(true);
-    (connection && allow ? connect(connection) : answerAsk(message, allow))
-      .catch((failure) => problem(connection && allow ? "Couldn't connect" : "Couldn't answer", failure))
+    const signIn = connection && value === true;
+    (signIn ? connect(connection) : answerAsk(message, value))
+      .catch((failure) => problem(signIn ? "Couldn't connect" : "Couldn't answer", failure))
       .finally(() => setSending(false));
   };
+  if (written) {
+    return <AnswerField key={message.id} question={question} sending={sending} answer={answer} />;
+  }
   const allow = (
     <Pressable onPress={() => answer(true)} disabled={sending} accessibilityRole="button" style={({ pressed }) => [styles.answer, !suggestion && styles.permission, { backgroundColor: theme.tint, opacity: pressed || sending ? 0.6 : 1 }]}>
       <Text style={[styles.answerText, { color: theme.onTint }]}>{connection ? "Connect" : suggestion ? "Start" : "Allow"}</Text>
@@ -600,6 +610,58 @@ function AskAnswer({ message, ask, theme }: { message: Message; ask: Ask; theme:
       {suggestion ? allow : refuse}
       {suggestion ? refuse : allow}
     </Animated.View>
+  );
+}
+
+function AnswerField({ question, sending, answer }: { question: Question; sending: boolean; answer: (value: AskReply) => void }) {
+  const theme = useTheme();
+  const [text, setText] = useState("");
+  const secret = question.kind === "secret";
+  const placeholder = secret ? "Private value" : "Type another answer";
+  const disabled = sending || !text.trim();
+  const skip = () => {
+    setText("");
+    answer(false);
+  };
+  const submit = () => {
+    if (disabled) return;
+    answer(secret ? { secret: text } : { choice: text.trim() });
+    if (secret) setText("");
+  };
+  return (
+    <View style={styles.answerField}>
+      {secret ? (
+        <Text style={[styles.privateNotice, { color: theme.ink2 }]}>This stays out of chat. The agent can read it in a temporary file on your computer until this turn ends.</Text>
+      ) : question.options?.map((choice) => (
+        <Pressable key={choice} onPress={() => answer({ choice })} disabled={sending} accessibilityRole="button" style={({ pressed }) => [styles.answer, { backgroundColor: theme.field, opacity: pressed || sending ? 0.6 : 1 }]}>
+          <Text style={[styles.answerText, { color: theme.ink, textAlign: "left" }]}>{choice}</Text>
+        </Pressable>
+      ))}
+      <TextInput
+        secureTextEntry={secret}
+        autoComplete="off"
+        autoCapitalize={secret ? "none" : "sentences"}
+        autoCorrect={!secret}
+        spellCheck={!secret}
+        accessibilityLabel={placeholder}
+        placeholder={placeholder}
+        placeholderTextColor={theme.ink2}
+        value={text}
+        onChangeText={setText}
+        editable={!sending}
+        returnKeyType="send"
+        onSubmitEditing={submit}
+        style={[styles.answerInput, { color: theme.ink, borderColor: theme.line }]}
+      />
+      <View style={styles.answers}>
+        <Pressable onPress={submit} disabled={disabled} accessibilityRole="button" style={({ pressed }) => [styles.answer, styles.permission, { backgroundColor: theme.tint, opacity: pressed || disabled ? 0.6 : 1 }]}>
+          <Text style={[styles.answerText, { color: theme.onTint }]}>Send</Text>
+        </Pressable>
+        <Pressable onPress={skip} disabled={sending} accessibilityRole="button" style={({ pressed }) => [styles.answer, styles.permission, { opacity: pressed || sending ? 0.6 : 1 }]}>
+          <Text style={[styles.answerText, { color: theme.ink2 }]}>Skip</Text>
+        </Pressable>
+      </View>
+    </View>
   );
 }
 
@@ -648,10 +710,6 @@ const PENDING_OPACITY = 0.7;
 // A new message rises into the chat. The person's own settles from its faded copy, which already sits there.
 const RISE = arrive(0, 12);
 const SETTLE = arrive(PENDING_OPACITY, 0);
-// How an ask ended.
-const ASKED: Record<Exclude<Ask, "waiting">, string> = { allowed: "Allowed", refused: "Not allowed", unanswered: "Not answered" };
-// How an ask for a connection ended.
-const CONNECTED: typeof ASKED = { allowed: "Connected", refused: "Not connected", unanswered: "Not connected" };
 // The messages that have come in with motion, so a row scrolled away and back shows as it is.
 const arrived = new Set<string>();
 // The phone's clock and the server's may disagree by a little.
@@ -703,6 +761,9 @@ const styles = StyleSheet.create({
   greeting: { textAlign: "center", fontSize: 22, fontWeight: "700" },
   hint: { textAlign: "center", fontSize: 15, lineHeight: 21, maxWidth: 300, marginBottom: 8 },
   receipt: { fontSize: 12, lineHeight: 16, marginTop: 2, marginRight: 4 },
+  answerField: { gap: 8, marginTop: 8 },
+  privateNotice: { fontSize: 14, lineHeight: 19 },
+  answerInput: { fontSize: 16, minHeight: 44, paddingHorizontal: 14, borderWidth: 1, borderRadius: 12, borderCurve: "continuous" },
   answers: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 8 },
   answer: { minHeight: 44, maxWidth: "100%", justifyContent: "center", paddingHorizontal: 14, paddingVertical: 7, borderRadius: 12, borderCurve: "continuous" },
   permission: { flexGrow: 1, minWidth: 108 },

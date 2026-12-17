@@ -64,6 +64,9 @@ async function ask<T>(path: string, body?: unknown): Promise<T> {
   return said;
 }
 
+let finishDictation: ((text: string | null) => void) | undefined;
+const dictationStatus = new Set<Parameters<Desktop["onDictationStatus"]>[0]>();
+
 const desktop: Desktop = {
   platform: query.get("platform") ?? "darwin",
   version,
@@ -84,6 +87,13 @@ const desktop: Desktop = {
   phones: () => ask<Phone[]>("phones"),
   pairPhone: () => ask<PhonePairing>("pair-phone", {}),
   removePhone: async (id) => void (await ask("remove-phone", { id })),
+  dictate: () => new Promise((resolve) => {
+    finishDictation = resolve;
+    dictationStatus.forEach((listener) => listener("listening"));
+  }),
+  onDictationStatus: (listener) => listen(dictationStatus, listener),
+  stopDictation: () => finishDictation?.("This is a dictated message."),
+  cancelDictation: () => finishDictation?.(null),
   // The scripted server takes any code, so the sign-in comes back at once as if the person signed in.
   signIn: async (url, redirect) => {
     record("signIn", url, redirect);

@@ -1,22 +1,20 @@
 import { useState } from "react";
-import { Cable, Check, ChevronRight, FilePenLine, Globe, Plug, Terminal } from "lucide-react";
-import { fenced, isSuggestion, type Ask, type Message, type Question } from "@server/contract.ts";
-import { WORK, type Stacked } from "@client/suggestions.ts";
+import { Cable, Check, ChevronRight, FilePenLine, Globe, ListChecks, LockKeyhole, Plug, Terminal } from "lucide-react";
+import { fenced, isSuggestion, type Ask, type AskReply, type Message, type Question } from "@server/contract.ts";
+import { askOutcome } from "@client/messages.ts";
+import type { Stacked } from "@client/suggestions.ts";
 import { problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
 import { answerAsk, connect, useAgent, useConnections } from "../lib/store.ts";
 import { Avatar } from "../ui/Avatar.tsx";
 import { BrandLogo } from "../ui/BrandLogo.tsx";
 import { Button } from "../ui/Button.tsx";
+import { Input } from "../ui/Input.tsx";
 import { Markdown } from "./Markdown.tsx";
 
-const ICONS = { command: Terminal, page: Globe, file: FilePenLine, tool: Plug, connection: Cable, work: null };
+const ICONS = { command: Terminal, page: Globe, file: FilePenLine, tool: Plug, connection: Cable, choice: ListChecks, secret: LockKeyhole, work: null };
 // What an ask of each kind keeps behind its button, as the words after "Show" and "Hide". An ask for a connection keeps nothing there.
-const DETAIL = { command: "the command", page: "the address", file: "the file", tool: "everything it was given", connection: "", work: "what it will do" };
-// How an ask ended, as the chat says it.
-const ASKED: Record<Exclude<Ask, "waiting">, string> = { allowed: "Allowed", refused: "Not allowed", unanswered: "Not answered" };
-// How an ask for a connection ended.
-const CONNECTED: typeof ASKED = { allowed: "Connected", refused: "Not connected", unanswered: "Not connected" };
+const DETAIL = { command: "the command", page: "the address", file: "the file", tool: "everything it was given", connection: "", choice: "details", secret: "details", work: "what it will do" };
 
 /**
  * What an agent asks to do: the sort of thing it is, this
@@ -99,27 +97,35 @@ export function AskCard({ question, from, place }: { question: Question; from?: 
  * app's sign-in, and the agent goes on once they have signed in. A
  * suggestion has Not now and Start, or Connect when its work needs an app the
  * person hasn't signed in to, and once started its foot says where its work
- * stands.
+ * stands. A choice or
+ * a private request has a field to answer in, and Skip.
  */
 export function AskAnswer({ message, ask }: { message: Message; ask: Ask }) {
   const [sending, setSending] = useState(false);
-  const connection = message.question?.connection;
+  const { question } = message;
+  const connection = question?.connection;
+  const written = question?.kind === "choice" || question?.kind === "secret";
   const suggestion = isSuggestion(message);
   if (ask !== "waiting") {
-    const outcome = suggestion && ask === "allowed" ? WORK[message.status] : (connection ? CONNECTED : ASKED)[ask];
+    const outcome = askOutcome(message, ask);
     return (
-      <p key={outcome} className={cn("mt-2 flex animate-fade-in items-center gap-1.5 text-sm font-medium", suggestion && message.status !== "failed" ? "text-tint-ink" : "text-ink2")} data-testid="ask-outcome">
+      <p key={outcome} className={cn("mt-2 flex animate-fade-in items-center gap-1.5 text-sm font-medium wrap-anywhere", suggestion && message.status !== "failed" ? "text-tint-ink" : "text-ink2")} data-testid="ask-outcome">
         {suggestion && ask === "allowed" && message.status === "done" ? <Check aria-hidden className="size-4" /> : null}
         {outcome}
       </p>
     );
   }
-  const answer = (allow: boolean) => {
+  const answer = (value: AskReply) => {
+    if (sending) return;
     setSending(true);
-    (connection && allow ? connect(connection) : answerAsk(message, allow))
-      .catch((failure) => problem(connection && allow ? "Couldn't connect" : "Couldn't answer", failure))
+    const signIn = connection && value === true;
+    (signIn ? connect(connection) : answerAsk(message, value))
+      .catch((failure) => problem(signIn ? "Couldn't connect" : "Couldn't answer", failure))
       .finally(() => setSending(false));
   };
+  if (written) {
+    return <AnswerField key={message.id} question={question} sending={sending} answer={answer} />;
+  }
   if (suggestion) {
     return (
       <div className="mt-2 flex items-center gap-1.5" data-testid="ask-answers">
@@ -140,6 +146,51 @@ export function AskAnswer({ message, ask }: { message: Message; ask: Ask }) {
       <Button size="lg" variant="primary" onClick={() => answer(true)} disabled={sending} className="min-w-28 rounded-full bg-chat">
         {connection ? "Connect" : "Allow"}
       </Button>
+    </div>
+  );
+}
+
+function AnswerField({ question, sending, answer }: { question: Question; sending: boolean; answer: (value: AskReply) => void }) {
+  const [text, setText] = useState("");
+  const secret = question.kind === "secret";
+  const placeholder = secret ? "Private value" : "Type another answer";
+  const disabled = sending || !text.trim();
+  const skip = () => {
+    setText("");
+    answer(false);
+  };
+  const submit = () => {
+    if (disabled) return;
+    answer(secret ? { secret: text } : { choice: text.trim() });
+    if (secret) setText("");
+  };
+  return (
+    <div className="mt-2 flex max-w-md flex-col gap-2" data-testid="ask-answers">
+      {secret ? (
+        <p className="text-sm text-ink2">This stays out of chat. The agent can read it in a temporary file on this computer until this turn ends.</p>
+      ) : question.options?.map((choice) => (
+        <Button key={choice} disabled={sending} onClick={() => answer({ choice })} className="h-auto min-h-9 justify-start rounded-lg py-2 text-left wrap-anywhere whitespace-normal">
+          {choice}
+        </Button>
+      ))}
+      <Input
+        type={secret ? "password" : "text"}
+        autoComplete="off"
+        spellCheck={!secret}
+        aria-label={placeholder}
+        placeholder={placeholder}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) submit();
+        }}
+        disabled={sending}
+        className="h-9"
+      />
+      <div className="flex gap-2">
+        <Button variant="primary" className="bg-chat" disabled={disabled} onClick={submit}>Send</Button>
+        <Button variant="ghost" className="text-ink2" disabled={sending} onClick={skip}>Skip</Button>
+      </div>
     </div>
   );
 }

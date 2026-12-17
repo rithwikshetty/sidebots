@@ -3,12 +3,13 @@
 // turn at a time, and what the agent runs by itself, a job or work the person
 // started, has one at a time beside it.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { CONNECTIONS, JOB_RUN, MESSAGE_BYTES, PROVIDERS, fenced, isSuggestion, nextRun, runsFast, sameSelection, scheduleProblem, scheduleWords, selectionOf, selectionWords } from "./contract.ts";
-import type { Agent, Ask, Connected, Connection, CustomSchedule, Effort, Found, Job, JobFields, Limit, Message, Model, Provider, Question, Schedule, Selection, Switched, TurnKind } from "./contract.ts";
+import { CONNECTIONS, JOB_RUN, MESSAGE_BYTES, PROVIDERS, fenced, isSuggestion, nextRun, sameSelection, scheduleProblem, scheduleWords, selectionOf, selectionWords } from "./contract.ts";
+import type { Agent, Ask, AskReply, Catalog, Catalogs, Connected, Connection, CustomSchedule, Diagnostics, Effort, Found, Job, JobFields, Limit, Message, Model, Provider, Question, Schedule, Selection, Switched, TurnKind } from "./contract.ts";
 import { CONNECTION_TOOLS, type Connections, type Servers } from "./connections.ts";
+import { resolveKey } from "./programs.ts";
 import { jobRunId, nextScheduledRun, type Person, type Store, type Upload } from "./store.ts";
 
 /**
@@ -32,7 +33,7 @@ export type Prompt = { id: string; text: string };
 export type FollowUps = { take: () => Prompt[]; onArrival: (listener: () => void) => () => void };
 
 /** The person's answer to an ask. When it isn't yes, `words` tell the agent what to do instead. */
-export type Answer = { allowed: true } | { allowed: false; words: string };
+export type Answer = { allowed: true; value?: string } | { allowed: false; words: string };
 
 export type Turn = {
   prompt: Prompt;
@@ -121,6 +122,7 @@ export type Driver = {
   runTurn: RunTurn;
   failure: (words: string) => string;
   forget: (cwd: string, configDir: string) => void | Promise<void>;
+  models: (configDir: string, apiKey: string | undefined, giveUp: AbortSignal) => Promise<{ id: string; name: string; fast: boolean; preferred?: boolean }[]>;
   limits: (configDir: string, giveUp: AbortSignal) => Promise<Limit[] | null>;
   /**
    * For a provider that reads a session anew at the full price once it has
@@ -146,7 +148,7 @@ export type Tool<Input extends z.ZodRawShape = z.ZodRawShape> = {
   description: string;
   checked?: "reads" | "acts";
   input: Input;
-  run(input: z.infer<z.ZodObject<Input>>): string | Promise<string>;
+  run(input: z.infer<z.ZodObject<Input>>, withdrawn?: AbortSignal): string | Promise<string>;
 };
 const define = <Input extends z.ZodRawShape>(tool: Tool<Input>): Tool => tool as Tool;
 
@@ -171,7 +173,7 @@ export function toolQuestion(from: string | undefined, name: string, input: Reco
 }
 
 const SHOW =
-  "The person reads you in a chat, so show them what is better seen than read. Answer numbers that compare or change with a chart, and things to choose between with a card for each, as a page you send with `send_files`. Asked what something looks like, send a picture of it. Your reply then keeps to the short of it. A plain answer stays plain words.";
+  "The person reads you in a chat, so show them what is better seen than read. Answer numbers that compare or change with a chart, and things to choose between with a card for each, as a page you send with `send_files`. When a decision blocks your work, use `ask_user` for a choice or custom reply. For a credential, use `request_secret` only. Never ask for secrets in chat. Asked what something looks like, send a picture of it. Your reply then keeps to the short of it. A plain answer stays plain words.";
 
 /** Sidebots-wide instructions appended to every provider's prompt on every turn, so existing and new agents alike follow chat style, proactive habits, and current app connections. */
 export function runtimeInstructions(agent: Pick<Agent, "name">, person: Pick<Person, "name">, connected: Connected[]): string {
@@ -198,6 +200,25 @@ export function runtimeInstructions(agent: Pick<Agent, "name">, person: Pick<Per
 export function toolsFor(turn: Turn): Tool[] {
   const { sendUpdate } = turn;
   return [
+    define({
+      name: "ask_user",
+      description: "Pause for a decision. Offer short, distinct choices. The person can also type a custom answer. This never grants permission for an action or collects secrets.",
+      input: { question: z.string().trim().min(1).max(500), options: z.array(z.string().trim().min(1).max(160)).min(2).max(6) },
+      run: async ({ question, options }, withdrawn = turn.stop.signal) => {
+        if (new Set(options).size !== options.length) return "Give distinct choices.";
+        const answer = await turn.ask({ kind: "choice", title: "Choose an option", what: question, options, facts: [], detail: "" }, withdrawn);
+        return answer.allowed ? `The person answered: ${answer.value}` : answer.words;
+      },
+    }),
+    define({
+      name: "request_secret",
+      description: "Request a credential only the person can provide for this task. Explain what is needed, for which service and why. The result is a temporary file path. Use it directly as command input. Never print, copy, save or send its contents in chat or tool arguments.",
+      input: { reason: z.string().trim().min(1).max(500) },
+      run: async ({ reason }, withdrawn = turn.stop.signal) => {
+        const answer = await turn.ask({ kind: "secret", title: "Private request", what: reason, facts: [], detail: "" }, withdrawn);
+        return answer.allowed ? `Private file until this turn ends. Use as input without displaying its contents: ${answer.value}` : answer.words;
+      },
+    }),
     define({
       name: "search_history",
       description:
@@ -311,8 +332,8 @@ export function toolsFor(turn: Turn): Tool[] {
 /** What a fresh start shows in the chat. */
 const FRESH_START = "Fresh start";
 /** What a change of what the agent answers with shows in the chat, in an app that doesn't draw it. */
-export function switchedWords({ from, to }: Switched): string {
-  return `Switched from ${selectionWords(from, to).join(" ")} to ${selectionWords(to, from).join(" ")}`;
+export function switchedWords({ from, to }: Switched, catalogs?: Catalogs): string {
+  return `Switched from ${selectionWords(from, to, catalogs).join(" ")} to ${selectionWords(to, from, catalogs).join(" ")}`;
 }
 /** What a stopped turn shows in the chat. */
 const STOPPED = "Stopped";
@@ -560,10 +581,10 @@ const laneKey = (lane: Lane, agentId: string) => `${lane} ${agentId}`;
  * the same way, so each agent's turn ends before the other's begins and
  * neither holds a turn open while it waits.
  */
-export function createQueue(store: Store, drivers: Drivers, connections: Connections, now: () => number = Date.now) {
+export function createQueue(store: Store, drivers: Drivers, connections: Connections, now: () => number = Date.now, keepAwake?: (signal: AbortSignal) => Disposable | undefined) {
   // The lanes that are running, and what stops the turn each is on, both by `laneKey`.
   const busy = new Map<string, Promise<void>>();
-  const stops = new Map<string, { stop: AbortController; id?: string; runId?: string }>();
+  const stops = new Map<string, { stop: AbortController; id: string; runId?: string; token: string; started: number; agentId: string; lane: Lane; provider: Provider }>();
   // The lanes kicked while they ran, by `laneKey`. Each looks once more as it ends, for what came as its loop was ending.
   const kicked = new Set<string>();
   // The jobs to run now, beside their schedules, by agent, in the order they were asked for.
@@ -633,7 +654,46 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
   // For an agent running a turn the person can talk to, what to call when they send another message.
   const arrivals = new Map<string, () => void>();
   // The asks that wait for the person, by the message that asks: whose agent's it is and which of its lanes raised it, the connection it asks for when it asks for one, what to call with the person's answer, and what closes it unanswered, with what the agent is told.
-  const asks = new Map<string, { agentId: string; lane: Lane; connection?: Connection; answer: (allow: boolean) => void; close: (words: string) => void }>();
+  const asks = new Map<string, { agentId: string; lane: Lane; connection?: Connection; answer: (reply: AskReply) => boolean; close: (words: string) => void }>();
+  const listed = new Map<string, { login: string; at: number; result: Promise<Catalog>; current?: Catalog }>();
+  function catalog(personId: string, provider: Provider, configDir: string): Promise<Catalog> {
+    const apiKey = store.apiKey(personId, provider);
+    const login = createHash("sha256").update(JSON.stringify([configDir, apiKey])).digest("hex");
+    const key = `${personId} ${provider}`;
+    const last = listed.get(key);
+    const previous = last?.login === login ? last : undefined;
+    if (previous && now() - previous.at < 5 * 60_000) return previous.result;
+    const { models, fast, model } = PROVIDERS[provider];
+    const giveUp = AbortSignal.timeout(5_000);
+    const late = new Promise<never>((_, reject) => giveUp.addEventListener("abort", () => reject(giveUp.reason)));
+    const probe = apiKey?.startsWith("op://")
+      ? resolveKey(apiKey, giveUp).then((resolved) => drivers[provider].models(configDir, resolved, giveUp))
+      : drivers[provider].models(configDir, apiKey, giveUp);
+    const result = Promise.race([probe, late])
+      .then((rows): Catalog => {
+        const valid = rows.filter(({ id, name }) => id.trim() && name.trim() && !Object.hasOwn(Object.prototype, id));
+        if (!valid.length) throw new Error("No models offered.");
+        const choices = Object.fromEntries(valid.map(({ id, name }) => [id, name]));
+        return {
+          models: choices,
+          model: Object.hasOwn(choices, model) ? model : (valid.find((row) => row.preferred) ?? valid[0]).id,
+          fast: valid.filter((row) => row.fast).map((row) => row.id),
+        };
+      })
+      .catch(() => previous?.result ?? { models, fast, model });
+    listed.set(key, { login, at: now(), result, current: previous?.current });
+    void result.then((current) => {
+      const entry = listed.get(key);
+      if (entry?.result === result) entry.current = current;
+    });
+    return result;
+  }
+
+  async function catalogs(personId: string, only?: Provider): Promise<Catalogs> {
+    const accounts = store.accounts(personId).filter(({ provider }) => !only || provider === only);
+    return Object.fromEntries(await Promise.all(accounts.map(async ({ provider, config_dir }) => [provider, await catalog(personId, provider, config_dir)])));
+  }
+
   // When each person's provider was last asked where the limits of their plan stand.
   const limitsAsked = new Map<string, number>();
   const sharedGiven = new Map<string, { sessionId: string; memory: string }>();
@@ -694,6 +754,11 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       // How the person's agents run on a provider: its driver, the person's config folder for it, and their API key when they gave one.
       const signedIn = (provider: Provider) => ({ driver: drivers[provider], account: store.account(person.id, provider), apiKey: store.apiKey(person.id, provider) });
       const { driver, apiKey } = signedIn(agent.provider);
+      const secrets = new Map<string, string>();
+      const redact = (text: string) => {
+        for (const [value, label] of secrets) text = text.replaceAll(value, label);
+        return text;
+      };
       // What the agent's session is on: what its last turn ran on.
       const ranOn = agent.ran_on ?? selectionOf(agent);
       const message = lane === "chat" ? store.nextQueued(agentId) : undefined;
@@ -707,10 +772,13 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       // What the agent runs by itself, as its messages name it.
       const jobId = (work ?? job)?.id;
       const runId = job ? jobRunId(job) : work?.id;
-      stops.set(laneKey(lane, agentId), { stop, id: message?.id ?? jobId, runId });
+      const id = message?.id ?? jobId;
+      if (!id) return;
+      const started = now();
+      const active = { stop, id, runId, token: randomUUID(), started, agentId, lane, provider: agent.provider };
+      stops.set(laneKey(lane, agentId), active);
       // The files the agent has asked to send, which its next message takes.
       const files: Upload[] = [];
-      const started = now();
       let lastUpdate: number | null = null;
       const sendUpdate = (update: string) => {
         const at = now();
@@ -733,27 +801,68 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       // Runs a turn on what the agent answers with, or on `on` when its session is still on something else.
       // A turn that `shares` starts with the person's shared memory when its session hasn't read it as it now stands.
       const turn = async (text: string, rest: Pick<Turn, "followUps" | "seen" | "replied" | "sendUpdate"> & { id?: string; kind: TurnKind; shares?: boolean }, on: Selection = agent) => {
-        const { driver, account, apiKey } = signedIn(on.provider);
+        const { driver, account, apiKey: key } = signedIn(on.provider);
         if (!account) throw new Error(`${person.name} hasn't set up ${PROVIDERS[on.provider].name} on this computer.`);
-        const ask = (question: Question, withdrawn: AbortSignal) =>
+        active.provider = on.provider;
+        using awake = keepAwake?.(stop.signal);
+        const initial = on === agent && agent.ran_on === null && on.model === PROVIDERS[on.provider].model;
+        const offered = initial || on.fast ? await catalog(person.id, on.provider, account.config_dir) : undefined;
+        stop.signal.throwIfAborted();
+        if (initial && offered && offered.model !== on.model) {
+          const current = store.agent(agent.id);
+          if (current?.provider === on.provider && current.model === on.model) store.updateAgent(current, { model: offered.model });
+          agent.model = offered.model;
+        }
+        if (startsTurn && agent.ran_on === null) store.setRanOn(agent.id, agent);
+        const fast = on.fast && !!offered?.fast.includes(on.model);
+        const apiKey = key?.startsWith("op://") ? await resolveKey(key, stop.signal) : key;
+        if (apiKey) secrets.set(apiKey, "your API key");
+        const privateFiles: ReturnType<Store["secretFile"]>[] = [];
+        const clearFiles = () => {
+          for (const file of privateFiles.splice(0)) file.remove();
+        };
+        const ask = (question: Question, signal: AbortSignal) =>
           new Promise<Answer>((resolve) => {
+            const withdrawn = AbortSignal.any([signal, stop.signal]);
+            if (withdrawn.aborted) return resolve({ allowed: false, words: "The request was cancelled." });
+            if (secrets.size && [asking(question), ...(question.options ?? [])].some((text) => redact(text) !== text)) return resolve({ allowed: false, words: "Keep private values out of requests. Use the file as input." });
             // An ask raised while working on what another agent asked shows in that agent's chat too, where the person may be. One raised by work the person started answers its suggestion.
             const message = store.addMessage(agent.id, "agent", asking(question), "done", { ask: "waiting", question, jobId, replyTo: work?.id, peerId: owed?.agent_id, requestId: parent ?? rest.id });
-            const settle = (answer: Exclude<Ask, "waiting">, words: string) => {
+            const settle = (answer: Exclude<Ask, "waiting">, words: string, value?: string) => {
               clearTimeout(timer);
               withdrawn.removeEventListener("abort", late);
               asks.delete(message.id);
-              store.answerAsk(message.id, answer);
-              resolve(answer === "allowed" ? { allowed: true } : { allowed: false, words });
+              store.answerAsk(message.id, answer, question.kind === "choice" ? value : undefined);
+              resolve(answer === "allowed" ? { allowed: true, value } : { allowed: false, words });
             };
-            const late = () => settle("unanswered", `${person.name} didn't answer in time. Skip it, finish the rest, and say in your reply what you couldn't do.`);
+            const late = () => settle("unanswered", stop.signal.aborted ? "The turn ended." : `${person.name} didn't answer in time. Skip it, finish the rest, and say in your reply what you couldn't do.`);
             const timer = setTimeout(late, ASK_WAIT_MS);
             withdrawn.addEventListener("abort", late);
             asks.set(message.id, {
               agentId: agent.id,
               lane,
               connection: question.connection,
-              answer: (allow) => settle(allow ? "allowed" : "refused", `${person.name} said no to this. Don't do it, or the same thing another way. Finish the rest and say in your reply what you left out.`),
+              answer: (reply) => {
+                if (reply === false) settle("refused", `${person.name} said no to this. Don't do it, or the same thing another way. Finish the rest and say in your reply what you left out.`);
+                else if (question.kind === "choice") {
+                  if (reply === true || !("choice" in reply) || redact(reply.choice) !== reply.choice) return false;
+                  settle("allowed", "", reply.choice);
+                } else if (question.kind === "secret") {
+                  if (reply === true || !("secret" in reply)) return false;
+                  let file;
+                  try {
+                    file = store.secretFile(reply.secret);
+                  } catch {
+                    return false;
+                  }
+                  if (!privateFiles.length) stop.signal.addEventListener("abort", clearFiles, { once: true });
+                  privateFiles.push(file);
+                  secrets.set(reply.secret, "[private]");
+                  settle("allowed", "", file.path);
+                } else if (reply === true) settle("allowed", "");
+                else return false;
+                return true;
+              },
               close: (words) => settle("unanswered", words),
             });
           });
@@ -772,13 +881,14 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           editedInstructions !== undefined ? instructionsPrompt(person, PROVIDERS[on.provider].instructions, editedInstructions) : "",
         ].join("");
         const prompt = { id: rest.id ?? randomUUID(), text: `${prefix}${text}` };
+        stop.signal.throwIfAborted();
         const result = await driver.runTurn({
           prompt,
           instructions: runtimeInstructions(agent, person, connections.list(person.id)),
           followUps: rest.followUps,
           seen: rest.seen,
-          replied: rest.replied,
-          sendUpdate: rest.sendUpdate,
+          replied: (text, ids) => rest.replied(redact(text), ids),
+          sendUpdate: rest.sendUpdate && ((text) => rest.sendUpdate!(redact(text))),
           ask,
           askTool: async (name, input, withdrawn, why) => {
             let question: Question;
@@ -808,11 +918,12 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           apiKey,
           model: on.model,
           effort: on.effort,
-          fast: runsFast(on),
+          fast,
           keepSession: rest.kind !== "job",
           stop,
           searchHistory: (search) => found(store.searchMessages(person.id, search)),
           scheduleJob: (request) => {
+            if (secrets.size && Object.values(request).some((value) => typeof value === "string" && redact(value) !== value)) return "Keep private values out of jobs.";
             const schedule = toSchedule(request);
             const saved = typeof schedule === "string" ? schedule : saveJob(agent.id, { title: request.title, what: request.what, schedule, gmail_query: request.gmail_query, meeting_minutes: request.meeting_minutes === 0 ? null : request.meeting_minutes, enabled: request.enabled }, request.id);
             if (typeof saved === "string") return `${saved} It is now ${clock(now())}.`;
@@ -831,6 +942,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           suggest: ({ title, why, what }) => {
             if (!title.trim() || !what.trim()) return "A suggestion needs a title and what you will do.";
             if (offers.length >= SUGGESTIONS) return `${SUGGESTIONS} is the most to suggest at once. Keep the ones that matter most.`;
+            if ([title, what, why].some((text) => redact(text) !== text)) return "Keep private values out of suggestions.";
             offers.push(suggestion(title.trim(), what.trim(), why.trim()));
             return `Offered. It goes to ${person.name} as a card under your reply. Don't do it now: it runs in a session of its own once they start it.`;
           },
@@ -846,6 +958,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             const other = others().find((each) => each.name.toLowerCase() === name.trim().toLowerCase());
             if (!other) return `${person.name} has no other agent called ${name}. Their other agents: ${others().map((each) => each.name).join(", ") || "none"}.`;
             if (!text.trim()) return "Say what to ask.";
+            if (redact(text) !== text) return "Keep private values out of messages.";
             // Only the agent's own files go, each read only when it fits in the room left.
             const handed: Upload[] = [];
             let room = MESSAGE_BYTES;
@@ -885,7 +998,11 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           },
         })
           // An ask the turn leaves behind, as when it fails or is stopped, waits for nobody.
-          .finally(() => stopWaiting(agent.id, lane, "The turn ended."));
+          .finally(() => {
+            stopWaiting(agent.id, lane, "The turn ended.");
+            stop.signal.removeEventListener("abort", clearFiles);
+            clearFiles();
+          });
         store.addUsage(agent.id, rest.kind, result, sessionId !== null);
         if (sharing && rest.kind !== "job" && !compacted) sharedGiven.set(agent.id, { sessionId: result.sessionId, memory });
         if (rest.shares && rest.kind === "reply" && !compacted && pendingInstructions !== undefined && instructionsChanged.get(agent.id) === pendingInstructions) {
@@ -896,15 +1013,19 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       // Why a turn failed, as the chat says it. An error can quote what the turn ran with, and the person's API key never goes with it.
       const reason = (error: unknown) => {
         const words = driver.failure(error instanceof Error ? error.message : String(error));
-        return apiKey ? words.replaceAll(apiKey, "your API key") : words;
+        return redact(words);
       };
 
       // A fresh start is no turn of the agent's own, so what the person picked waits for the turn after it. What the agent runs by itself is no turn of its chat's session, and runs on what the agent answers with now.
       const startsTurn = message !== undefined && message.sender !== "sidebots";
-      if (startsTurn && !sameSelection(ranOn, agent)) {
+      const choices: Catalogs = {
+        [agent.provider]: listed.get(`${person.id} ${agent.provider}`)?.current,
+        [ranOn.provider]: listed.get(`${person.id} ${ranOn.provider}`)?.current,
+      };
+      if (startsTurn && !sameSelection(ranOn, agent, choices)) {
         const handsOver = ranOn.provider !== agent.provider && agent.session_id !== null;
         const switched = { from: ranOn, to: selectionOf(agent) };
-        const notice = store.addMessage(agent.id, "sidebots", switchedWords(switched), handsOver ? "running" : "done", { switched });
+        const notice = store.addMessage(agent.id, "sidebots", switchedWords(switched, choices), handsOver ? "running" : "done", { switched });
         if (handsOver) {
           // The session goes even when the agent couldn't save first, as for a fresh start.
           await turn(remember(person), { kind: "memory", seen: () => undefined, replied: () => undefined }, ranOn).catch(() => undefined);
@@ -916,8 +1037,6 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         if (stop.signal.aborted) stopped();
         continue;
       }
-
-      if (startsTurn && agent.ran_on === null) store.setRanOn(agent.id, agent);
 
       if (work || job) {
         if (work) store.setStatus(work.id, "running");
@@ -1102,6 +1221,29 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
   }
 
   return {
+    catalogs,
+    diagnostics(personId: string): Diagnostics {
+      const active: Diagnostics["active"] = [];
+      for (const run of stops.values()) {
+        const agent = store.agent(run.agentId);
+        if (agent?.person_id !== personId) continue;
+        const waiting = [...asks.values()].some((ask) => ask.agentId === run.agentId && ask.lane === run.lane);
+        const kind = run.lane === "chat" ? "Chat" : run.runId === run.id ? "Suggestion" : "Job";
+        if (kind === "Job" && store.job(run.agentId, run.id)?.last_run_status !== "running") continue;
+        active.push({ id: run.token, started: run.started, agent: agent.name, provider: run.provider, kind, waiting, stopping: run.stop.signal.aborted });
+      }
+      const storage = store.storage();
+      const canCompact = !stops.size && store.people().length === 1 && storage.available > storage.database * 2;
+      return { at: now(), uptime: Math.floor(process.uptime()), memory: process.memoryUsage.rss(), ...storage, canCompact, active, failures: store.recentFailures(personId) };
+    },
+    stopActive(personId: string, token: string): boolean {
+      const run = [...stops.values()].find((each) => each.token === token);
+      if (!run || run.stop.signal.aborted || store.agent(run.agentId)?.person_id !== personId) return false;
+      if (run.lane === "chat") this.stop(run.agentId);
+      else if (run.runId === run.id) return this.answer(run.agentId, run.id, false);
+      else return stopRun(run.agentId, run.id);
+      return true;
+    },
     kick,
     recover(): void {
       const queued = store.requeueInterrupted(now(), (work, progress) => {
@@ -1158,13 +1300,13 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
      * calls the work off: it leaves the line when it waits for its run, and
      * its run stops when it is on it.
      */
-    answer(agentId: string, messageId: string, allow: boolean): boolean {
+    answer(agentId: string, messageId: string, allow: AskReply): boolean {
       const ask = asks.get(messageId);
       if (ask) {
         if (ask.agentId !== agentId || (allow && ask.connection)) return false;
-        ask.answer(allow);
-        return true;
+        return ask.answer(allow);
       }
+      if (typeof allow !== "boolean") return false;
       const suggestion = store.message(agentId, messageId);
       if (!suggestion || suggestion.agent_id !== agentId || !isSuggestion(suggestion)) return false;
       // A suggestion that connects an app is started by making the connection.

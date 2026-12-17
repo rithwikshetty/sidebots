@@ -26,6 +26,8 @@ function messageItem(agent: AgentWithLatest, message: Message, state: string, te
 }
 
 function askState(message: Message): string {
+  if (message.question?.kind === "choice") return "Needs your answer";
+  if (message.question?.kind === "secret") return "Private request";
   const connection = message.question?.connection;
   return message.question?.kind === "connection" && connection ? `Sign in to ${CONNECTIONS[connection]?.name ?? connection}` : "Needs your OK";
 }

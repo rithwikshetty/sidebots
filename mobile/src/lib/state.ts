@@ -61,6 +61,7 @@ export const {
   useChatColor,
   useAbout,
   useUsage,
+  useCatalogs,
   useConnections,
   useSignIn,
   useOnline,

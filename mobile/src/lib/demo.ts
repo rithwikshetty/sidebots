@@ -364,6 +364,12 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
     }
     case "GET /avatars":
       return answer(AVATARS);
+    case "GET /models":
+      return answer({});
+    case "GET /provider-updates":
+      return answer([]);
+    case "GET /diagnostics":
+      return answer({ at: Date.now(), uptime: 3600, memory: 64 * 1024 ** 2, database: 1024 ** 2, reclaimable: 0, available: 32 * 1024 ** 3, canCompact: false, active: [], failures: [] });
     case "GET /usage":
       return answer(usage());
     case "GET /connections":

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { inFolder, installed, later, locate, login, program, shellPath } from "../src/programs.ts";
+import { checkUpdate, inFolder, installed, later, locate, login, program, resolveKey, shellPath } from "../src/programs.ts";
 
 /** A folder with a program in it that prints `says` when it is run. */
 function folderWith(command: string, says: string, mode = 0o755): string {
@@ -78,4 +78,25 @@ test("a Codex login is signed in when its status ends well, and is an API key wh
   assert.deepEqual(await said("Logged in using ChatGPT"), { logged_in: true, email: null, api_key: false });
   assert.deepEqual(await said("API key configured - sk-proj-***abcde"), { logged_in: true, email: null, api_key: true });
   assert.deepEqual(await said("Not logged in", 1), { logged_in: false, email: null, api_key: false });
+});
+
+test("1Password references resolve only at use and failures keep the reference and output private", async () => {
+  const signal = new AbortController().signal;
+  const reference = "op://Private/Sidebots API/key";
+  const folder = folderWith("op", "key-from-vault");
+  assert.equal(await resolveKey(reference, signal, folder), "key-from-vault");
+  assert.equal(await resolveKey("literal", signal, folder), "literal");
+  writeFileSync(join(folder, "op"), '#!/bin/sh\necho "sensitive $2" >&2\nexit 1\n');
+  await assert.rejects(resolveKey(reference, signal, folder), (error: Error) => /1Password/.test(error.message) && !/sensitive|op:\/\//.test(error.message));
+});
+
+test("checking a provider compares versions without disclosing the path or treating an offline registry as current", async () => {
+  const folder = folderWith("codex", "codex-cli 0.171.2");
+  const update = await checkUpdate("codex", folder, async (url) => {
+    assert.equal(url, "https://registry.npmjs.org/@openai/codex/latest");
+    return Response.json({ version: "0.171.10" });
+  });
+  assert.deepEqual(update, { provider: "codex", installed: "0.171.2", latest: "0.171.10", supported: true, available: true });
+  const offline = await checkUpdate("codex", folder, async () => { throw new Error("offline"); });
+  assert.deepEqual(offline, { ...update, latest: null, available: false });
 });
