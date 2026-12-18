@@ -142,7 +142,7 @@ if (process.argv[2] === "pair") {
   }
   qrcode.generate(link, { small: true });
   console.log(link);
-  console.log(`Scan the code in Sidebots on ${person.name}'s phone, or enter the link there. It pairs one phone, within ${days === undefined ? "ten minutes" : days === 1 ? "a day" : `${days} days`}.`);
+  console.log(`Scan the code on ${person.name}'s phone or paste the link in Sidebots. It pairs one device, within ${days === undefined ? "ten minutes" : days === 1 ? "a day" : `${days} days`}.`);
   process.exit(0);
 }
 

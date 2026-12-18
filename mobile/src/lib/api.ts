@@ -8,6 +8,7 @@ import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypt
 import { deviceName } from "expo-device";
 import * as SecureStore from "expo-secure-store";
 import Storage from "expo-sqlite/kv-store";
+import { CACHE_KEY, DRAFTS_KEY } from "@client/store";
 import type { Paired } from "@server/contract";
 import { ApiError, call, readPairingLink, type Behind } from "@client/api";
 import { DEMO_HOST, demoFetch, demoFile, demoSheet, isDemo } from "./demo";
@@ -72,8 +73,8 @@ let pairing = kept();
 SecureStore.setItem(ACTIVE_KEY, pairing && pairing.host !== DEMO_HOST ? active! : "", KEYCHAIN);
 let switching = false;
 
-export function computerKey(key: string): string {
-  return active && active !== "original" ? active + "." + key : key;
+export function computerKey(key: string, id = active): string {
+  return id && id !== "original" ? id + "." + key : key;
 }
 
 export function useComputers() {
@@ -195,6 +196,30 @@ export function greeted(): void {
   listeners.forEach((listener) => listener());
 }
 
+function forgetComputer(id: string): void {
+  computers = computers.filter((computer) => computer.id !== id);
+  Storage.setItemSync(COMPUTERS_KEY, JSON.stringify(computers));
+  void SecureStore.deleteItemAsync("computer." + id);
+  for (const key of [CACHE_KEY, DRAFTS_KEY]) Storage.removeItemSync(computerKey(key, id));
+}
+
+export async function disconnectComputer(id: string, untold = false): Promise<void> {
+  if (switching || !computers.some(item => item.id === id)) return;
+  if (active === id) return disconnect(untold);
+  const computer = !untold && savedComputer(id);
+  if (computer) await revoke(computer);
+  forgetComputer(id);
+  listeners.forEach((listener) => listener());
+}
+
+async function revoke(computer: Pairing): Promise<void> {
+  try {
+    await send("https://" + computer.host + "/device", "Bearer " + computer.key, { method: "DELETE" });
+  } catch (failure) {
+    if (!(failure instanceof ApiError && failure.status === 401)) throw failure;
+  }
+}
+
 /**
  * Forgets the computer. `byComputer` says the computer let go of the phone,
  * having answered that it doesn't know it, which the welcome screen then
@@ -202,11 +227,9 @@ export function greeted(): void {
  */
 export function unpair(byComputer = true): void {
   if (!pairing || switching) return;
-  computers = computers.filter((computer) => computer.id !== active);
-  Storage.setItemSync(COMPUTERS_KEY, JSON.stringify(computers));
+  forgetComputer(active!);
   Storage.removeItemSync(ACTIVE_KEY);
   SecureStore.setItem(ACTIVE_KEY, "", KEYCHAIN);
-  void SecureStore.deleteItemAsync("computer." + active);
   Storage.removeItemSync(HOST_KEY);
   Storage.removeItemSync(MACHINE_KEY);
   void SecureStore.deleteItemAsync(DEVICE_KEY);
@@ -214,8 +237,8 @@ export function unpair(byComputer = true): void {
   if (byComputer) Storage.setItemSync(REMOVED_KEY, "yes");
   pairing = null;
   removed = byComputer;
-  listeners.forEach((listener) => listener());
   active = null;
+  listeners.forEach((listener) => listener());
 }
 
 /**
@@ -226,13 +249,7 @@ export function unpair(byComputer = true): void {
  */
 export async function disconnect(untold = false): Promise<void> {
   if (!pairing) return;
-  const { uri, headers } = remote("/device");
-  if (!untold) {
-    await send(uri, headers.Authorization, { method: "DELETE" }).catch((failure) => {
-      // A computer that doesn't know the phone has nothing left to forget.
-      if (!(failure instanceof ApiError && failure.status === 401)) throw failure;
-    });
-  }
+  if (!untold) await revoke(pairing);
   unpair(false);
 }
 

@@ -61,3 +61,28 @@ test("the selected computer owns API requests, pages and attachments even when i
   await expect(pairing.ensure("Alex")).rejects.toThrow("Pair this computer again");
   expect(command).not.toHaveBeenCalled();
 });
+
+test("pairing the same host again isolates the new session and an offline removal needs confirmation", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "sb-hosts-"));
+  const one = computersAt(folder);
+  const link = "sidebots://pair?host=mini.example&code=";
+  const original = await one.add(link + "first", "Mac", vault, async () => Response.json({ key: "revoked", machine: "Mini" }, { headers }));
+  one.select(original);
+  const again = computersAt(folder);
+  const id = await again.add(link + "another", "Mac", vault, async (_, init) => {
+    expect(JSON.parse(String(init?.body)).replaces).toMatch(/^[0-9a-f]{64}$/);
+    return Response.json({ key: "new", machine: "Mini" }, { headers });
+  });
+  expect(id).not.toBe(original);
+  const saved = computersAt(folder);
+  expect(saved.list("Mac").map(item => item.id)).toEqual(["local", id]);
+  expect(saved.key(vault)).toBe("new");
+  saved.select("local");
+  const local = computersAt(folder);
+  const offline = vi.fn(async () => { throw new Error("offline"); });
+  await expect(local.remove(id, vault, offline)).rejects.toThrow("Couldn't disconnect");
+  expect(local.list("Mac")).toHaveLength(2);
+  await local.remove(id, { ...vault, decryptString: () => { throw new Error("locked"); } }, offline, true);
+  expect(offline).toHaveBeenCalledTimes(1);
+  expect(computersAt(folder).list("Mac")).toHaveLength(1);
+});

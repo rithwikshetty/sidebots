@@ -85,8 +85,15 @@ export function answerWindow({ window, host, computers, watch, key, fetch, userD
   });
 
   answer(CHANNELS.computers, async () => computers.list(await host.name()));
-  answer(CHANNELS.addComputer, async (link) => computers.add(String(link), await host.name(), safeStorage, globalThis.fetch));
-  answer(CHANNELS.removeComputer, (id) => computers.remove(String(id), safeStorage, globalThis.fetch));
+  answer(CHANNELS.addComputer, async (link) => {
+    const id = await computers.add(String(link), await host.name(), safeStorage, globalThis.fetch);
+    if (computers.active && !computers.list("").some((item) => item.active)) {
+      app.relaunch();
+      app.quit();
+    }
+    return id;
+  });
+  answer(CHANNELS.removeComputer, (id, untold) => computers.remove(String(id), safeStorage, globalThis.fetch, untold === true));
   answer(CHANNELS.switchComputer, (id) => {
     computers.select(String(id));
     app.relaunch();
@@ -178,6 +185,7 @@ export function answerWindow({ window, host, computers, watch, key, fetch, userD
     return true;
   });
   answer(CHANNELS.chooseFolder, async () => {
+    if (computers.active) throw new Error("Enter the path on " + computers.active.machine + ".");
     const { filePaths } = await dialog.showOpenDialog(window, { properties: ["openDirectory", "createDirectory"], buttonLabel: "Choose" });
     return filePaths[0] ?? null;
   });

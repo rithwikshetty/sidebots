@@ -17,8 +17,8 @@ const GOOGLE = ["gmail.modify", "gmail.send", "calendar.events", "calendar.calen
 /** A Sidebots with two people, whose runs `answer` takes the place of a provider for. Each run's prompt is kept, and `fail` has the next ones fail. */
 function setup(address?: string) {
   const home = mkdtempSync(join(tmpdir(), "sidebots-test-"));
-  if (address) writeFileSync(join(home, "machine.json"), JSON.stringify({ address }));
   const store = openStore(home);
+  if (address) store.setMachine({ address, privateKey: "test-machine-key" });
   const people = ["Alex", "Robin"].map((name) => store.addPerson({ name, provider: "claude", configDir: `/config/${name}` }));
   const agents = people.map((person) => store.createAgent(person, "Ruby", "cog", "claude"));
   const prompts: string[] = [];

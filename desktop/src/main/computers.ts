@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readPairingLink } from "../../../client/api.ts";
@@ -42,31 +42,36 @@ export function computersAt(folder: string) {
       if (!target) throw new Error("Paste the pairing link from the other computer.");
       if (!vault.isEncryptionAvailable()) throw new Error("Unlock the keychain before pairing.");
       const { host, code } = target;
+      const previous = directory.computers.find((item) => item.host === host);
+      const replaces = previous && createHash("sha256").update(unlock(previous, vault)).digest("hex");
       const reply = await send("https://" + host + "/pair", {
         method: "POST", redirect: "error", credentials: "omit", signal: AbortSignal.timeout(10000),
         headers: { Authorization: "Pairing " + code, [CONTRACT_HEADER]: String(CONTRACT_VERSION), "Content-Type": "application/json" },
-        body: JSON.stringify({ name, kind: "desktop" }),
-      });
+        body: JSON.stringify({ name, kind: "desktop", replaces }),
+      }).catch(() => { throw new Error("Can't reach " + host + ". Check that Sidebots is running there."); });
       sameContract(reply);
       const paired = await reply.json() as Partial<Paired> & { error?: string };
       if (!reply.ok || !paired.key || typeof paired.machine !== "string") throw new Error(paired.error || "Pairing failed.");
       const id = randomUUID();
       const sealed = vault.encryptString(JSON.stringify({ id, host, key: paired.key })).toString("base64");
-      save({ selected: directory.selected, computers: [...directory.computers, { id, host, machine: paired.machine, sealed }] });
+      const remaining = directory.computers.filter((item) => item !== previous);
+      save({ selected: previous && previous.id === directory.selected ? id : directory.selected, computers: [...remaining, { id, host, machine: paired.machine, sealed }] });
       return id;
     },
     select(id: string) {
       if (id !== "local" && !directory.computers.some((item) => item.id === id)) throw new Error("Unknown computer.");
       save({ ...directory, selected: id });
     },
-    async remove(id: string, vault: Vault, send: typeof fetch) {
+    async remove(id: string, vault: Vault, send: typeof fetch, untold = false) {
       const item = directory.computers.find((item) => item.id === id);
       if (!item || item.id === active?.id) throw new Error("Switch to another computer first.");
-      const reply = await send("https://" + item.host + "/device", {
-        method: "DELETE", redirect: "error", credentials: "omit", signal: AbortSignal.timeout(10000),
-        headers: { Authorization: "Bearer " + unlock(item, vault), [CONTRACT_HEADER]: String(CONTRACT_VERSION) },
-      });
-      if (!reply.ok && reply.status !== 401) throw new Error("Couldn't disconnect from that computer.");
+      if (!untold) {
+        const reply = await send("https://" + item.host + "/device", {
+          method: "DELETE", redirect: "error", credentials: "omit", signal: AbortSignal.timeout(10000),
+          headers: { Authorization: "Bearer " + unlock(item, vault), [CONTRACT_HEADER]: String(CONTRACT_VERSION) },
+        }).catch(() => undefined);
+        if (!reply?.ok && reply?.status !== 401) throw new Error("Couldn't disconnect from " + item.machine + ".");
+      }
       save({ ...directory, computers: directory.computers.filter((entry) => entry.id !== id) });
     },
   };

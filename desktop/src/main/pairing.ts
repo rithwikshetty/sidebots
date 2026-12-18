@@ -42,7 +42,7 @@ export function createPairing({ file, port, name, command, fetch, remote }: { re
   /** Calls the server. It fails in words for the person when nothing answers. */
   const call = (path: string, init: RequestInit) =>
     fetch(origin + path, { ...init, signal: AbortSignal.timeout(10000), redirect: "error" }).catch(() => {
-      throw new Error(NOT_RUNNING);
+      throw new Error(remote ? "Can’t reach Sidebots on " + remote.host + "." : NOT_RUNNING);
     });
   /** The keys in the file, by server. A file that is missing or can't be read as keys holds none, so the app pairs again. */
   const kept = (): Record<string, string> => {

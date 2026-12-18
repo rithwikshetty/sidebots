@@ -41,7 +41,8 @@ export function watchConnection(host: Host, pairing: Pairing, changed: (connecti
         await pairing.ensure("");
         return { phase: "ready", machine: remote.machine, person: "" };
       } catch (failure) {
-        return { phase: "failed", message: (failure as Error).message, ...(failure instanceof Mismatch ? { behind: failure.behind } : {}) };
+        const message = failure instanceof Mismatch && failure.behind === "computer" ? "Update Sidebots on " + remote.machine + "." : (failure as Error).message;
+        return { phase: "failed", message, ...(failure instanceof Mismatch ? { behind: failure.behind } : {}) };
       }
     }
     // A ready app asks the server itself, which costs less than a command. Anything but a plain yes is worked out from the start.

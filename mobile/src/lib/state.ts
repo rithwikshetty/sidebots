@@ -26,7 +26,7 @@ const store = createStore<Picked>({
     const events = remote("/events");
     return (isDemo(events.uri) ? demoFetch : streamingFetch)(events.uri, { headers: { ...events.headers, Accept: "text/event-stream" }, signal });
   },
-  storage: { getItem: (key) => isPaired() ? Storage.getItemSync(computerKey(key)) : null, setItem: (key, value) => void Storage.setItem(computerKey(key), value) },
+  storage: { getItem: (key) => isPaired() ? Storage.getItemSync(computerKey(key)) : null, setItem: (key, value) => { if (isPaired()) void Storage.setItem(computerKey(key), value); } },
   // iOS drops the stream while the app is in the background, and leaves it open while the app is only covered, as by Control Centre.
   onFront(listener) {
     let dropped = false;

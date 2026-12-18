@@ -53,7 +53,7 @@ export type Desktop = {
   computers(): Promise<Computer[]>;
   addComputer(link: string): Promise<string>;
   switchComputer(id: string): Promise<void>;
-  removeComputer(id: string): Promise<void>;
+  removeComputer(id: string, untold?: boolean): Promise<void>;
   /** The system the app runs on, as Node names it: `darwin` for a Mac, `win32` for Windows. */
   platform: string;
   /** The app's version. */

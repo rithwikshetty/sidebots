@@ -1754,7 +1754,7 @@ export function openStore(home: string, key?: Key) {
         | { person_id: string; expires_at: number }
         | undefined;
       if (!pairing || pairing.expires_at <= Date.now()) return undefined;
-      if (replaces) db.prepare("delete from devices where key_hash = ?").run(replaces);
+      if (replaces) db.prepare("delete from devices where key_hash = ? and person_id = ? and kind = ?").run(replaces, pairing.person_id, kind);
       const key = secret();
       // The server encrypts with this one, so it keeps the key itself. The phone reads it in base64.
       const notificationKey = randomBytes(32).toString("base64");
