@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { CircleCheck, Smartphone } from "lucide-react";
+import { CircleCheck, Monitor, Smartphone } from "lucide-react";
 import QRCode from "qrcode";
 import type { Phone, PhonePairing } from "../../bridge.ts";
 import { problem } from "../lib/alerts.ts";
@@ -13,16 +13,16 @@ import { Spinner } from "../ui/Spinner.tsx";
 import { Failure, Group, Loading, SectionTitle } from "./Group.tsx";
 
 const SITE = "https://sidebots.app";
-// How often the code's side looks whether a phone has paired with it, and whether it has run out.
+// How often the code's side looks whether a phone or computer has paired with it, and whether it has run out.
 const WATCH_MS = 2_000;
 
-/** The phones paired with this computer. A computer's phones are managed on it, so while the window shows another's agents it says so instead. */
+/** The phones and other computers paired with this computer. A computer's phones are managed on it, so while the window shows another's agents it says so instead. */
 export function Phones() {
   const computer = useActiveComputer();
   return (
     <>
       <SectionTitle>Phones</SectionTitle>
-      <p className="mb-4 px-0.5 text-sm text-pretty text-ink2">Sidebots is also on iPhone and iPad. A phone you pair with a computer has all its agents and their chats, wherever you are.</p>
+      <p className="mb-4 px-0.5 text-sm text-pretty text-ink2">Sidebots is also on iPhone and iPad. A phone you pair with a computer has all its agents and their chats, wherever you are. Other computers paired with this one are listed here too.</p>
       {computer?.host ? (
         <div className="flex flex-col items-start gap-4" data-testid="phones-elsewhere">
           <p className="px-0.5 text-sm text-pretty">{`You're using ${computer.machine}. Pair its phones from Sidebots on ${computer.machine}. To manage the phones of this computer, switch back to it.`}</p>
@@ -35,7 +35,7 @@ export function Phones() {
   );
 }
 
-/** Each paired phone, with when it paired and a way to remove it, and Pair a phone, which shows the code another phone scans. */
+/** Each paired phone and computer, with when it paired and a way to remove it, and Pair a phone, which shows the code another phone scans. */
 function PairedPhones() {
   const [phones, setPhones] = useState<Phone[] | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -51,7 +51,7 @@ function PairedPhones() {
   useEffect(() => void reload(), []);
 
   async function remove(phone: Phone) {
-    if (!(await confirm({ title: `Remove ${phone.name}?`, message: "It will need a new code to pair again.", action: "Remove", destructive: true }))) return;
+    if (!(await confirm({ title: `Remove ${phone.name}?`, message: `It will need a new ${phone.remote ? "link" : "code"} to pair again.`, action: "Remove", destructive: true }))) return;
     await window.desktop.removePhone(phone.id).catch((reason) => problem("Couldn't remove it", reason));
     await reload();
   }
@@ -61,22 +61,25 @@ function PairedPhones() {
     <div className="flex flex-col gap-4">
       <Group testId="phones">
         {phones.length ? (
-          phones.map((phone) => (
-            <div key={phone.id} className="flex items-center gap-3 px-0.5 py-3" data-testid={`phone-${phone.id}`}>
-              <span className="grid size-7 shrink-0 place-items-center text-ink2">
-                <Smartphone aria-hidden className="size-4" strokeWidth={2} />
-              </span>
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span data-selectable className="truncate text-sm font-medium">
-                  {phone.name}
+          phones.map((phone) => {
+            const Icon = phone.remote ? Monitor : Smartphone;
+            return (
+              <div key={phone.id} className="flex items-center gap-3 px-0.5 py-3" data-testid={`phone-${phone.id}`}>
+                <span className="grid size-7 shrink-0 place-items-center text-ink2">
+                  <Icon aria-hidden className="size-4" strokeWidth={2} />
                 </span>
-                <span className="text-xs text-ink2">{`Paired ${pairedWhen(phone.pairedAt)}`}</span>
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span data-selectable className="truncate text-sm font-medium">
+                    {phone.name}
+                  </span>
+                  <span className="text-xs text-ink2">{`${phone.remote ? "Computer, paired" : "Paired"} ${pairedWhen(phone.pairedAt)}`}</span>
+                </div>
+                <Button size="sm" variant="ghost" className="text-danger" onClick={() => void remove(phone)} aria-label={`Remove ${phone.name}`}>
+                  Remove
+                </Button>
               </div>
-              <Button size="sm" variant="ghost" className="text-danger" onClick={() => void remove(phone)} aria-label={`Remove ${phone.name}`}>
-                Remove
-              </Button>
-            </div>
-          ))
+            );
+          })
         ) : (
           <p className="px-0.5 py-3 text-sm text-ink2">No phones yet</p>
         )}
@@ -92,7 +95,7 @@ function PairedPhones() {
   );
 }
 
-/** When a phone paired, as "21 Nov 2026, 09:41", which tells apart two phones of one name. */
+/** When a phone or computer paired, as "21 Nov 2026, 09:41", which tells apart two of one name. */
 function pairedWhen(time: number): string {
   return new Date(time).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
 }
@@ -100,8 +103,8 @@ function pairedWhen(time: number): string {
 /**
  * The code a phone scans to pair, with its link to copy for a phone that
  * enters it instead. It makes a new code when the last one runs out, and
- * says when a phone has paired, with a way to pair another. `onPhones` hears
- * the phones each time it looks, so the list above keeps up. `leave` is what
+ * says when a phone or computer has paired, with a way to pair another. `onPhones` hears
+ * the list each time it looks, so the list above keeps up. `leave` is what
  * the button that gives up on pairing says.
  */
 export function Pairing({ onPhones, onDone, leave = "Cancel" }: { onPhones?: (phones: Phone[]) => void; onDone: () => void; leave?: string }) {
@@ -149,9 +152,9 @@ export function Pairing({ onPhones, onDone, leave = "Cancel" }: { onPhones?: (ph
       <div role="status" className="flex animate-fade-in flex-col items-center gap-1.5 px-6 py-7 text-center" data-testid="paired">
         <CircleCheck aria-hidden className="mb-2 size-10 text-ok" strokeWidth={1.75} />
         <h3 className="text-base font-semibold">{`Paired with ${paired.name}`}</h3>
-        <p className="text-sm text-ink2">Your agents are on your phone now.</p>
+        <p className="text-sm text-ink2">{`Your agents are on ${paired.remote ? paired.name : "your phone"} now.`}</p>
         <div className="mt-4 flex gap-2">
-          <Button onClick={() => setPaired(null)}>Pair another phone</Button>
+          <Button onClick={() => setPaired(null)}>{paired.remote ? "Pair another device" : "Pair another phone"}</Button>
           <Button variant="primary" onClick={onDone}>
             Done
           </Button>

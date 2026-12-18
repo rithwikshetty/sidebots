@@ -189,19 +189,19 @@ import SwiftUI
 /**
  * The panel under the menu bar icon, laid out as the system's own menu bar
  * panels are: whether phones can reach this computer at the top, then Open Sidebots, which opens the window with the chats, and Quick capture, then the paired
- * phones with a way to pair another, then how the agents sign in to each provider
+ * phones and other computers with a way to pair another, then how the agents sign in to each provider
  * the person has set up, or that its program is missing from this Mac, with a way to set up one they haven't, the API key voice
  * calls bill, a way to turn on Full Disk Access while the app hasn't it, and Open at login,
  * Quick capture's keys, Share usage counts, Check for updates and Quit at the foot. When the server can't start, the panel says so in place of the phones and
  * providers, with a way to its log. Rows light up under the pointer.
- * A phone's row asks before it unpairs the phone, since the phone needs a new code to pair again.
+ * A paired device's row asks before it unpairs the device, since the device needs a new code or link to pair again.
  */
 struct MenuContent: View {
   let app: AppDelegate
   let server: Server
-  /// The phone whose row asks whether to remove it.
+  /// The phone or computer whose row asks whether to remove it.
   @State private var removing: Phone.ID?
-  /// The phone the server couldn't remove, and why.
+  /// The phone or computer the server couldn't remove, and why.
   @State private var problem: (phone: Phone.ID, words: String)?
 
   var body: some View {
@@ -214,12 +214,12 @@ struct MenuContent: View {
         }
         PanelRow(symbol: "square.and.pencil", title: "Quick capture", detail: app.capture.taken ? "Another app has ⌥Space" : nil, shortcut: app.capture.on && !app.capture.taken ? "⌥Space" : nil, action: app.showCapture)
         Divider().padding(.vertical, 6)
-        heading("Phones")
+        heading(server.phones.contains { $0.remote == true } ? "Phones and computers" : "Phones")
         if server.phones.isEmpty {
           Text("No phones yet").font(.callout).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.vertical, 4)
         }
         ForEach(server.phones) { phone in
-          PanelRow(symbol: "iphone", title: phone.name, detail: detail(phone), warning: problem?.phone == phone.id) {
+          PanelRow(symbol: phone.remote == true ? "desktopcomputer" : "iphone", title: phone.name, detail: detail(phone), warning: problem?.phone == phone.id) {
             if removing == phone.id {
               Button("Remove", role: .destructive) { remove(phone) }.controlSize(.small)
             } else {
@@ -342,11 +342,11 @@ struct MenuContent: View {
     }
   }
 
-  /// What a phone's row says under its name: when it paired, which tells apart two phones of one name. A row that asks whether to remove its phone says what removing costs, and one whose phone the server couldn't remove says why.
+  /// What a phone's or computer's row says under its name: when it paired, which tells apart two of one name. A row that asks whether to remove it says what removing costs, and one the server couldn't remove says why.
   private func detail(_ phone: Phone) -> String {
-    if removing == phone.id { return "It will need a new code" }
+    if removing == phone.id { return "It will need a new \(phone.remote == true ? "link" : "code")" }
     if let problem, problem.phone == phone.id { return problem.words }
-    return "Paired \(Date(timeIntervalSince1970: phone.pairedAt / 1000).formatted(date: .abbreviated, time: .shortened))"
+    return "\(phone.remote == true ? "Computer, paired" : "Paired") \(Date(timeIntervalSince1970: phone.pairedAt / 1000).formatted(date: .abbreviated, time: .shortened))"
   }
 
   private func remove(_ phone: Phone) {
