@@ -4,8 +4,9 @@
 
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, Notification, app, dialog, ipcMain, powerMonitor, shell } from "electron";
+import { type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, Notification, app, dialog, ipcMain, powerMonitor, safeStorage, shell } from "electron";
 import { CHANNELS, type Connection, type DictationStatus, type MenuAction, type Notice, type OpenChat, type Phone, type PhonePairing, type Startup } from "../bridge.ts";
+import type { computersAt } from "./computers.ts";
 import type { Watch } from "./connection.ts";
 import { dictation } from "./dictation.ts";
 import type { Host, Status } from "./host.ts";
@@ -35,9 +36,10 @@ export function tell(window: BrowserWindow, channel: string, value?: boolean | C
  * opens is put first. `welcome` says the app was opened as setup ended for
  * someone new.
  */
-export function answerWindow({ window, host, watch, key, fetch, userData, welcome }: {
+export function answerWindow({ window, host, computers, watch, key, fetch, userData, welcome }: {
   window: BrowserWindow;
   host: Host;
+  computers: ReturnType<typeof computersAt>;
   watch: Watch;
   key: () => string | undefined;
   fetch: (url: string, init: RequestInit) => Promise<Response>;
@@ -79,18 +81,34 @@ export function answerWindow({ window, host, watch, key, fetch, userData, welcom
     if (!(await host.openSetup())) throw new Error("Set Sidebots up from its menu bar app on this computer.");
   });
 
+  answer(CHANNELS.computers, async () => computers.list(await host.name()));
+  answer(CHANNELS.addComputer, async (link) => computers.add(String(link), await host.name(), safeStorage, globalThis.fetch));
+  answer(CHANNELS.removeComputer, (id) => computers.remove(String(id), safeStorage, globalThis.fetch));
+  answer(CHANNELS.switchComputer, (id) => {
+    computers.select(String(id));
+    app.relaunch();
+    app.quit();
+  });
+  const localOnly = () => {
+    if (computers.active) throw new Error("Switch to this Mac to manage its phones.");
+  };
   answer(CHANNELS.listPhones, async (): Promise<Phone[]> => {
+    localOnly();
     const devices = JSON.parse(await host.command(["devices", "--json"])) as Device[];
     return devices.filter((device) => device.kind === "phone").map(({ id, name, paired_at }) => ({ id, name, pairedAt: paired_at }));
   });
   answer(CHANNELS.pairPhone, async (): Promise<PhonePairing> => {
+    localOnly();
     const status = JSON.parse(await host.command(["status", "--json"])) as Status;
     // A computer gets the address phones reach it at from the relay, once it is online. The server can't make a link before then.
     if (!status.address) throw new Error("This computer is still getting ready for phones. It needs an internet connection.");
     const { link, expires_at } = JSON.parse(await host.command(["pair", status.people[0]?.name ?? "", "--json"])) as { link: string; expires_at: number };
     return { link, expiresAt: expires_at };
   });
-  answer(CHANNELS.removePhone, async (id) => void (await host.command(["remove-device", String(id)])));
+  answer(CHANNELS.removePhone, async (id) => {
+    localOnly();
+    await host.command(["remove-device", String(id)]);
+  });
 
   answer(CHANNELS.dictate, () => dictation.start((status) => tell(window, CHANNELS.dictationStatus, status)));
   hear(CHANNELS.stopDictation, dictation.stop);
@@ -122,8 +140,9 @@ export function answerWindow({ window, host, watch, key, fetch, userData, welcom
   });
 
   /** Reads a file an agent sent from the server: its own name, the folder of the agent's and the attachment's that is its alone, and what it holds. */
+  const target = computers.active ? new URL("https://" + computers.active.host) : host.port;
   const attachment = async (agentId: unknown, path: unknown): Promise<{ name: string; folder: string; bytes: Uint8Array }> => {
-    const address = typeof agentId === "string" && typeof path === "string" ? attachmentAddress(host.port, agentId, path) : undefined;
+    const address = typeof agentId === "string" && typeof path === "string" ? attachmentAddress(target, agentId, path) : undefined;
     const read = address ? await fetch(address, { headers: { Authorization: `Bearer ${key()}` } }).catch(() => undefined) : undefined;
     if (!read?.ok) throw new Error("Sidebots couldn't read that file.");
     return { name: attachmentName(path as string)!, folder: join(agentId as string, basename(path as string)), bytes: new Uint8Array(await read.arrayBuffer()) };
@@ -143,7 +162,7 @@ export function answerWindow({ window, host, watch, key, fetch, userData, welcom
   });
   /** The person's edited copy of a text file an agent sent: the copy's own name, and the text as UTF-8. */
   const editedCopy = (agentId: unknown, path: unknown, edited: unknown): { name: string; bytes: Uint8Array } => {
-    const name = typeof agentId === "string" && typeof path === "string" && attachmentAddress(host.port, agentId, path) ? attachmentName(path) : undefined;
+    const name = typeof agentId === "string" && typeof path === "string" && attachmentAddress(target, agentId, path) ? attachmentName(path) : undefined;
     const bytes = typeof edited === "string" ? Buffer.from(edited, "utf8") : undefined;
     if (!name || !textFormat(name) || !bytes || bytes.length > MAX_BYTES) throw new Error("That copy can't be saved.");
     return { name: editedName(name), bytes };

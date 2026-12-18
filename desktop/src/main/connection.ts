@@ -19,7 +19,7 @@ const STARTING_MS = 30_000;
 export type Watch = ReturnType<typeof watchConnection>;
 
 /** Starts looking at the server. `changed` hears the connection each time it changes. */
-export function watchConnection(host: Host, pairing: Pairing, changed: (connection: Connection) => void) {
+export function watchConnection(host: Host, pairing: Pairing, changed: (connection: Connection) => void, remote?: { machine: string }) {
   let connection: Connection = { phase: "starting" };
   // When the host was asked to start the server, since the server last ran. Null when it hasn't been, or when it couldn't be asked.
   let askedAt: number | null | undefined;
@@ -36,6 +36,14 @@ export function watchConnection(host: Host, pairing: Pairing, changed: (connecti
 
   /** Where the app stands now. */
   async function stand(): Promise<Connection> {
+    if (remote) {
+      try {
+        await pairing.ensure("");
+        return { phase: "ready", machine: remote.machine, person: "" };
+      } catch (failure) {
+        return { phase: "failed", message: (failure as Error).message, ...(failure instanceof Mismatch ? { behind: failure.behind } : {}) };
+      }
+    }
     // A ready app asks the server itself, which costs less than a command. Anything but a plain yes is worked out from the start.
     if (connection.phase === "ready" && (await pairing.known().catch(() => false))) return connection;
     let status: Status;

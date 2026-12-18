@@ -68,6 +68,7 @@ beforeEach(() => {
     window: window as never,
     host: { port: 4391 } as never,
     watch: {} as never,
+    computers: {} as never,
     key: () => "the-key",
     fetch: async (url) => new Response(`bytes of ${url.split("/").pop()}`),
     userData,

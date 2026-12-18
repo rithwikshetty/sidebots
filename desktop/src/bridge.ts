@@ -44,7 +44,13 @@ export type MenuAction = "new-agent" | "settings" | "today" | "toggle-sidebar" |
 
 export type DictationStatus = "downloading" | "listening";
 
+export type Computer = { id: string; host: string | null; machine: string; active: boolean };
+
 export type Desktop = {
+  computers(): Promise<Computer[]>;
+  addComputer(link: string): Promise<string>;
+  switchComputer(id: string): Promise<void>;
+  removeComputer(id: string): Promise<void>;
   /** The system the app runs on, as Node names it: `darwin` for a Mac, `win32` for Windows. */
   platform: string;
   /** The app's version. */
@@ -122,6 +128,10 @@ export const CHANNELS = {
   changeConnection: "desktop:change-connection",
   retryConnection: "desktop:retry-connection",
   openSetup: "desktop:open-setup",
+  computers: "desktop:computers",
+  addComputer: "desktop:add-computer",
+  switchComputer: "desktop:switch-computer",
+  removeComputer: "desktop:remove-computer",
   listPhones: "desktop:list-phones",
   pairPhone: "desktop:pair-phone",
   removePhone: "desktop:remove-phone",

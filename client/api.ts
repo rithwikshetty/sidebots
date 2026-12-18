@@ -43,7 +43,13 @@ export function readPairingLink(link: string): { host: string; code: string } | 
   const params = new URLSearchParams(query ?? "");
   const host = params.get("host");
   const code = params.get("code");
-  return host && code ? { host, code } : null;
+  if (!host || !code || !/^[a-z0-9_-]+$/i.test(code) || /[\s\\/?#@%]/.test(host)) return null;
+  try {
+    const address = new URL("https://" + host);
+    return address.hostname ? { host: address.host, code } : null;
+  } catch {
+    return null;
+  }
 }
 
 /** An app's side of a call: what makes it, and the app's words for each way it can fail to reach Sidebots. */

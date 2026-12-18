@@ -84,6 +84,10 @@ const desktop: Desktop = {
     listeners.connection.forEach((listener) => listener(connection));
   },
   openSetup: async () => record("openSetup"),
+  computers: async () => [{ id: "local", machine, host: null, active: true }],
+  addComputer: async () => { throw new Error("Pair from the desktop app."); },
+  switchComputer: async (id) => record("switchComputer", id),
+  removeComputer: async (id) => record("removeComputer", id),
   phones: () => ask<Phone[]>("phones"),
   pairPhone: () => ask<PhonePairing>("pair-phone", {}),
   removePhone: async (id) => void (await ask("remove-phone", { id })),

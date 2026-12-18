@@ -2,10 +2,11 @@
 
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { app, net, protocol, session } from "electron";
+import { app, net, protocol, safeStorage, session } from "electron";
 import { CHANNELS } from "../bridge.ts";
 import { answerWindow, tell } from "./bridge.ts";
 import { watchConnection } from "./connection.ts";
+import { computersAt } from "./computers.ts";
 import { createHost } from "./host.ts";
 import { isAt } from "./links.ts";
 import { setMenu } from "./menu.ts";
@@ -28,25 +29,33 @@ async function start(): Promise<void> {
   app.on("before-quit", () => {
     quitting = true;
   });
-  await app.whenReady();
-
   const userData = app.getPath("userData");
   mkdirSync(userData, { recursive: true });
+  const computers = computersAt(userData);
+  const remote = computers.active;
+  if (remote) {
+    const folder = join(userData, "computers", remote.id);
+    mkdirSync(folder, { recursive: true });
+    app.setPath("sessionData", folder);
+  }
+  await app.whenReady();
+
   const host = createHost(process.env, app.getPath("exe"), app.getAppPath());
-  const fetch = (url: string, init: RequestInit) => net.fetch(url, { ...init, bypassCustomProtocolHandlers: true });
-  const pairing = createPairing({ file: join(userData, "pairing.json"), port: host.port, name: host.name, command: host.command, fetch });
+  const target = remote ? new URL("https://" + remote.host) : host.port;
+  const fetch = (url: string, init: RequestInit) => net.fetch(url, { ...init, credentials: "omit", redirect: "error", bypassCustomProtocolHandlers: true });
+  const pairing = createPairing({ file: join(userData, "pairing.json"), port: host.port, name: host.name, command: host.command, fetch, remote: remote && { host: remote.host, key: () => computers.key(safeStorage) } });
 
   const window = createWindow({ preload: join(app.getAppPath(), ".vite", "build", "preload.cjs"), userData, quitting: () => quitting, pageLink: (address) => handlers.pageLink(address) });
-  const watch = watchConnection(host, pairing, (connection) => tell(window, CHANNELS.changeConnection, connection));
+  const watch = watchConnection(host, pairing, (connection) => tell(window, CHANNELS.changeConnection, connection), remote);
   // The menu bar app opens this one with `SIDEBOTS_WELCOME` as it finishes setting someone new up.
-  answerWindow({ window, host, watch, key: pairing.key, fetch, userData, welcome: process.env.SIDEBOTS_WELCOME === "1" });
+  answerWindow({ window, host, computers, watch, key: pairing.key, fetch, userData, welcome: !remote && process.env.SIDEBOTS_WELCOME === "1" });
   refusePermissions();
   setMenu((action) => {
     show(window);
     tell(window, CHANNELS.runMenu, action);
   }, devServer !== undefined);
 
-  const handlers = createHandlers({ port: host.port, key: pairing.key, fetch, files: join(app.getAppPath(), ".vite", "renderer", MAIN_WINDOW_VITE_NAME), devServer, trouble: () => void watch.look() });
+  const handlers = createHandlers({ port: target, key: pairing.key, fetch, files: join(app.getAppPath(), ".vite", "renderer", MAIN_WINDOW_VITE_NAME), devServer, trouble: () => void watch.look() });
   // Each request to the window's origin is marked with whether the window's own document made it, which is all that may call the server.
   session.defaultSession.webRequest.onBeforeSendHeaders((details, send) => {
     if (!isAt(APP_ORIGIN, details.url)) return send({});
