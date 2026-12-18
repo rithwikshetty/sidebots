@@ -8,9 +8,10 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
 import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, FACT_CATEGORIES, INSTRUCTIONS_CHARS, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, SHARED_MEMORY_CHARS, avatarStateOf, catalogFor, effortMoved } from "./contract.ts";
-import type { CommitmentOwner, CommitmentPatch, CommitmentStatus, Connection, Effort, FactCategory, JobFields, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
+import type { Connection, Effort, FactCategory, JobFields, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
 import type { Connections } from "./connections.ts";
 import type { AgentChanges, Device, Person, Store } from "./store.ts";
+import { relatedWords } from "./apple.ts";
 import { checkUpdate } from "./programs.ts";
 import { createVoice } from "./voice.ts";
 import type { Queue } from "./runner.ts";
@@ -475,24 +476,14 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     return c.json(connections.remove(c.var.person.id, connection, account));
   });
 
-  /** Pins or unpins a message in an agent's chat. */
-  app.post("/agents/:id/messages/:message/pin", (c) => {
+  app.on(["POST", "DELETE"], "/agents/:id/messages/:message/pin", (c) => {
     const agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent) return c.json({ error: "No such agent." }, 404);
-    const pinned = store.pinMessage(agent.id, c.req.param("message"), true);
-    if (!pinned) return c.json({ error: "No such message." }, 404);
-    return c.json(pinned);
+    const message = store.pinMessage(agent.id, c.req.param("message"), c.req.method === "POST");
+    if (!message) return c.json({ error: "No such message." }, 404);
+    return c.json(message);
   });
 
-  app.delete("/agents/:id/messages/:message/pin", (c) => {
-    const agent = ownAgent(c.var.person, c.req.param("id"));
-    if (!agent) return c.json({ error: "No such agent." }, 404);
-    const unpinned = store.pinMessage(agent.id, c.req.param("message"), false);
-    if (!unpinned) return c.json({ error: "No such message." }, 404);
-    return c.json(unpinned);
-  });
-
-  /** Pinned messages in an agent's chat, newest first. */
   app.get("/agents/:id/pinned", (c) => {
     const agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent) return c.json({ error: "No such agent." }, 404);
@@ -502,59 +493,34 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
   /** Open loops and commitments tracked for the person. */
   app.get("/commitments", (c) => c.json(store.commitments(c.var.person.id)));
 
+  const timestamp = z.number().int().min(-8640000000000000).max(8640000000000000);
+  const details = z.object({
+    title: z.string().trim().min(1).max(200),
+    owner: z.enum(["me", "other"]).optional(),
+    counterparty: z.string().trim().max(120).nullish(),
+    due_at: timestamp.nullish(),
+    notes: z.string().trim().max(500).nullish(),
+  });
+  const commitment = details.extend({ agent_id: z.string().min(1).nullish(), source_message_id: z.string().min(1).nullish() });
+  const changes = details.partial().extend({
+    status: z.enum(["open", "done", "snoozed"]).optional(),
+    snoozed_until: timestamp.nullish(),
+  });
   app.post("/commitments", async (c) => {
-    const body = (await c.req.json<Record<string, unknown>>().catch(() => null)) ?? {};
-    const title = typeof body.title === "string" ? body.title.trim() : "";
-    if (!title || title.length > 200) return c.json({ error: "Give the commitment a title (up to 200 characters)." }, 400);
-    const owner: CommitmentOwner = body.owner === "other" ? "other" : "me";
-    if (body.owner !== undefined && body.owner !== "me" && body.owner !== "other") return c.json({ error: "Owner must be 'me' or 'other'." }, 400);
-    const counterparty = body.counterparty === undefined || body.counterparty === null ? null : typeof body.counterparty === "string" ? body.counterparty.trim().slice(0, 120) || null : undefined;
-    if (counterparty === undefined) return c.json({ error: "Counterparty must be text." }, 400);
-    const due_at = body.due_at === undefined || body.due_at === null ? null : typeof body.due_at === "number" && Number.isFinite(body.due_at) ? body.due_at : undefined;
-    if (due_at === undefined) return c.json({ error: "Due time must be a timestamp." }, 400);
-    const notes = body.notes === undefined || body.notes === null ? null : typeof body.notes === "string" ? body.notes.trim().slice(0, 500) || null : undefined;
-    if (notes === undefined) return c.json({ error: "Notes must be text." }, 400);
-    let agent_id: string | null = null;
-    if (typeof body.agent_id === "string" && body.agent_id) {
-      const owned = ownAgent(c.var.person, body.agent_id);
-      if (!owned) return c.json({ error: "No such agent." }, 404);
-      agent_id = owned.id;
-    }
-    const created = store.addCommitment(c.var.person.id, { title, owner, counterparty, due_at, notes, agent_id });
-    return c.json(created, 201);
+    const body = commitment.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: "Check the title, due date and follow-up details." }, 400);
+    const { agent_id, source_message_id } = body.data;
+    if (agent_id && !ownAgent(c.var.person, agent_id)) return c.json({ error: "No such agent." }, 404);
+    if (source_message_id && (!agent_id || !store.message(agent_id, source_message_id))) return c.json({ error: "No such message." }, 404);
+    return c.json(store.addCommitment(c.var.person.id, body.data), 201);
   });
 
   app.patch("/commitments/:id", async (c) => {
-    const body = (await c.req.json<Record<string, unknown>>().catch(() => null)) ?? {};
-    const patch: CommitmentPatch = {};
-    if (body.title !== undefined) {
-      if (typeof body.title !== "string" || !body.title.trim() || body.title.trim().length > 200) return c.json({ error: "Title must be 1 to 200 characters." }, 400);
-      patch.title = body.title.trim();
-    }
-    if (body.owner !== undefined) {
-      if (body.owner !== "me" && body.owner !== "other") return c.json({ error: "Owner must be 'me' or 'other'." }, 400);
-      patch.owner = body.owner;
-    }
-    if (body.status !== undefined) {
-      if (body.status !== "open" && body.status !== "done" && body.status !== "snoozed") return c.json({ error: "Status must be open, snoozed or done." }, 400);
-      patch.status = body.status as CommitmentStatus;
-    }
-    if (body.counterparty !== undefined) {
-      if (body.counterparty !== null && typeof body.counterparty !== "string") return c.json({ error: "Counterparty must be text." }, 400);
-      patch.counterparty = typeof body.counterparty === "string" ? body.counterparty.trim().slice(0, 120) || null : null;
-    }
-    if (body.due_at !== undefined) {
-      if (body.due_at !== null && (typeof body.due_at !== "number" || !Number.isFinite(body.due_at))) return c.json({ error: "Due time must be a timestamp." }, 400);
-      patch.due_at = body.due_at as number | null;
-    }
-    if (body.snoozed_until !== undefined) {
-      if (body.snoozed_until !== null && (typeof body.snoozed_until !== "number" || !Number.isFinite(body.snoozed_until))) return c.json({ error: "Snooze time must be a timestamp." }, 400);
-      patch.snoozed_until = body.snoozed_until as number | null;
-    }
-    if (body.notes !== undefined) {
-      if (body.notes !== null && typeof body.notes !== "string") return c.json({ error: "Notes must be text." }, 400);
-      patch.notes = typeof body.notes === "string" ? body.notes.trim().slice(0, 500) || null : null;
-    }
+    const body = changes.safeParse(await c.req.json().catch(() => null));
+    if (!body.success || !Object.keys(body.data).length) return c.json({ error: "Check the follow-up details." }, 400);
+    const patch = body.data;
+    if (patch.status === "snoozed" && (!patch.snoozed_until || patch.snoozed_until <= Date.now())) return c.json({ error: "Choose a future time to snooze until." }, 400);
+    if (patch.snoozed_until !== undefined && patch.snoozed_until !== null && patch.status !== "snoozed") return c.json({ error: "Choose Snooze to set a reminder time." }, 400);
     const updated = store.updateCommitment(c.var.person.id, c.req.param("id"), patch);
     if (!updated) return c.json({ error: "No such commitment." }, 404);
     return c.json(updated);
@@ -568,35 +534,22 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
   /** Structured long-term facts remembered for the person. */
   app.get("/facts", (c) => c.json(store.facts(c.var.person.id)));
 
+  const fact = z.object({
+    category: z.enum(Object.keys(FACT_CATEGORIES) as [FactCategory, ...FactCategory[]]).optional(),
+    key: z.string().trim().min(1).max(120),
+    value: z.string().trim().min(1).max(500),
+  });
   app.post("/facts", async (c) => {
-    const body = (await c.req.json<Record<string, unknown>>().catch(() => null)) ?? {};
-    const category = typeof body.category === "string" && Object.hasOwn(FACT_CATEGORIES, body.category) ? (body.category as FactCategory) : body.category === undefined ? "other" : null;
-    if (!category) return c.json({ error: "Unknown fact category." }, 400);
-    const key = typeof body.key === "string" ? body.key.trim() : "";
-    const value = typeof body.value === "string" ? body.value.trim() : "";
-    if (!key || key.length > 120) return c.json({ error: "Give the fact a label (up to 120 characters)." }, 400);
-    if (!value || value.length > 500) return c.json({ error: "Give the fact a value (up to 500 characters)." }, 400);
-    return c.json(store.setFact(c.var.person.id, { category, key, value }), 201);
+    const body = fact.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: "Check the fact's category, label and value." }, 400);
+    return c.json(store.setFact(c.var.person.id, body.data), 201);
   });
 
   app.patch("/facts/:id", async (c) => {
-    const body = (await c.req.json<Record<string, unknown>>().catch(() => null)) ?? {};
-    let category: FactCategory | undefined;
-    if (body.category !== undefined) {
-      if (typeof body.category !== "string" || !Object.hasOwn(FACT_CATEGORIES, body.category)) return c.json({ error: "Unknown fact category." }, 400);
-      category = body.category as FactCategory;
-    }
-    let key: string | undefined;
-    if (body.key !== undefined) {
-      if (typeof body.key !== "string" || !body.key.trim() || body.key.trim().length > 120) return c.json({ error: "Label must be 1 to 120 characters." }, 400);
-      key = body.key.trim();
-    }
-    let value: string | undefined;
-    if (body.value !== undefined) {
-      if (typeof body.value !== "string" || !body.value.trim() || body.value.trim().length > 500) return c.json({ error: "Value must be 1 to 500 characters." }, 400);
-      value = body.value.trim();
-    }
-    const updated = store.updateFact(c.var.person.id, c.req.param("id"), { category, key, value });
+    const body = fact.partial().safeParse(await c.req.json().catch(() => null));
+    if (!body.success || !Object.keys(body.data).length) return c.json({ error: "Check the fact's category, label and value." }, 400);
+    const updated = store.updateFact(c.var.person.id, c.req.param("id"), body.data);
+    if (updated === "conflict") return c.json({ error: "That label is already in use in this category." }, 409);
     if (!updated) return c.json({ error: "No such fact." }, 404);
     return c.json(updated);
   });
@@ -613,9 +566,12 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
   });
 
   /** Unified FTS5 search across messages, structured facts, and commitments. */
-  app.get("/search/all", (c) => {
-    const text = c.req.query("text")?.trim();
-    return c.json(text ? store.searchAll(c.var.person.id, text) : { messages: [], facts: [], commitments: [] });
+  app.get("/search/all", async (c) => {
+    const text = c.req.query("text")?.trim() ?? "";
+    const personId = c.var.person.id;
+    const results = store.searchAll(personId, text);
+    if (!results.messages.length) results.messages = store.matchingMessages(personId, await relatedWords(text, c.req.raw.signal), true);
+    return c.json(results);
   });
 
   /**
@@ -720,7 +676,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
         }
         // A message between two agents is in both their chats, and changes how both stand.
         for (const agent of change.agents) {
-          if (agent.person_id === person.id) send("message", { message: change.message, agent });
+          if (agent.person_id === person.id) send("message", { message: change.message, agent, pinOnly: change.pinOnly });
         }
       });
       stream.onAbort(done.resolve);

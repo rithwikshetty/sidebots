@@ -235,7 +235,7 @@ export function createVoice(store: Store, queue: Queue, open = connect) {
         unsubscribe = store.onChange((change, devices) => {
           if (!devices.has(device.id)) return close();
           if ("deleted" in change && change.deleted && change.agent.id === agent.id) return close();
-          if (!("message" in change)) return;
+          if (!("message" in change) || change.pinOnly) return;
           const m = change.message;
           if (m.agent_id !== agent.id || m.peer_id || m.job_id || m.sender === "person") return;
           const owner = store.requestOf(m.id);

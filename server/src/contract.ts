@@ -823,7 +823,7 @@ export function oneLine(message: Pick<Message, "body" | "question">): string {
 export type StreamEvent =
   | { shared_memory: string }
   | { instructions: string; agentId: string }
-  | { message: Message | null; agent: AgentWithLatest }
+  | { message: Message | null; agent: AgentWithLatest; pinOnly?: true }
   | { deleted: string }
   | { plan: Plan }
   | { connections: Connected[] }

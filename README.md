@@ -26,6 +26,12 @@ The Mac app adds you as the one person on the server, named as you told setup, w
 
 The Mac app uses the same data folder and port as a server you start yourself, so run one or the other.
 
+## Finding messages and following up
+
+Search across chats, attachment names, saved facts and commitments. A search for `melb visa` can find a message about a Melbourne visa. If a single English word has no direct message matches, a Mac with the English word embedding installed also looks for related words locally. Pin messages to keep them handy in their chat.
+
+Tell Ruby “I promised to send the quote on Friday” or “I’m waiting for Sam to reply about rent”. Commitments appear in Today, where you can edit, snooze, finish or follow up on them. Agents can also remember details like a preferred airline as structured facts. You can review, edit or forget them in memory. Your agents share those facts and commitments. Removing an agent keeps them.
+
 ## What you need to run the server yourself
 
 - A machine that stays on, with [Node](https://nodejs.org) 24 or later and [pnpm](https://pnpm.io). It has been run on a Mac.

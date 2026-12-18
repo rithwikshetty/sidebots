@@ -363,18 +363,12 @@ export function createStore<Picked>(platform: Platform<Picked>) {
       const at = state.caughtUp[agent.id];
       const chat = known && message && (at === undefined || agent.chat_changes > at) ? upsert(known, message, state.holes[agent.id]) : known;
       const inStep = chat !== known && at === agent.chat_changes - 1;
-      const stays = !message && state.agents.some((item) => item.id === agent.id);
+      const stays = (!message || event.pinOnly) && state.agents.some((item) => item.id === agent.id);
       const about = message && state.about[message.agent_id];
-      const existingPinned = message && state.pinned[agent.id];
-      const nextPinned = existingPinned && message
-        ? message.pinned
-          ? [message, ...existingPinned.filter((item) => item.id !== message.id)]
-          : existingPinned.filter((item) => item.id !== message.id)
-        : existingPinned;
       set({
         agents: stays ? state.agents.map((item) => (item.id === agent.id ? withPending(agent) : item)) : [withPending(agent), ...state.agents.filter((item) => item.id !== agent.id)],
         messages: chat && chat !== known ? { ...state.messages, [agent.id]: chat } : state.messages,
-        pinned: nextPinned && nextPinned !== existingPinned ? { ...state.pinned, [agent.id]: nextPinned } : state.pinned,
+        pinned: message && (at === undefined || agent.chat_changes > at) ? withPin(agent.id, message) : state.pinned,
         caughtUp: inStep ? { ...state.caughtUp, [agent.id]: agent.chat_changes } : state.caughtUp,
         about: about ? { ...state.about, [message.agent_id]: withWork(about, message) } : state.about,
       });
@@ -385,6 +379,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   /** Lets go of everything the app kept of an agent that is gone. */
   function forget(agentId: string): void {
     abouts.delete(agentId);
+    pinLoads.delete(agentId);
     instructionsVersion.delete(agentId);
     if (savedDrafts.delete(agentId)) saveDrafts();
     drafts.delete(agentId);
@@ -606,11 +601,14 @@ export function createStore<Picked>(platform: Platform<Picked>) {
       outgoing.delete(id);
     }
     if (removedDraft) saveDrafts();
-    set({ pending: ofKept(state.pending), messages: ofKept(state.messages), caughtUp: ofKept(state.caughtUp), about: ofKept(state.about) });
+    set({ pending: ofKept(state.pending), pinned: ofKept(state.pinned), messages: ofKept(state.messages), caughtUp: ofKept(state.caughtUp), about: ofKept(state.about) });
     set({ agents: agents.map(withPending), avatars });
     // The apps the agents can use come too, for the logo an ask for one wears. A computer that has none leaves the list as it was.
     void loadConnections().catch(() => undefined);
     void loadCatalogs().catch(() => undefined);
+    if (state.commitments !== null) void loadCommitments().catch(() => undefined);
+    if (state.facts !== null) void loadFacts().catch(() => undefined);
+    for (const id of Object.keys(state.pinned)) void loadPinned(id).catch(() => undefined);
     for (const id of pages.keys()) {
       if (kept.has(id) && state.about[id]) void loadAbout(id).catch(() => undefined);
     }
@@ -912,6 +910,9 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   /** Fetches where the person's plan or API credit goes: what their agents used lately, and what is left of their plan as its provider last said. What the provider says next comes on the event stream. */
   async function loadUsage(): Promise<void> {
     void loadCatalogs().catch(() => undefined);
+    if (state.commitments !== null) void loadCommitments().catch(() => undefined);
+    if (state.facts !== null) void loadFacts().catch(() => undefined);
+    for (const id of Object.keys(state.pinned)) void loadPinned(id).catch(() => undefined);
     const heard = new Map<Provider, Plan>();
     plansHeard.add(heard);
     try {
@@ -1049,7 +1050,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     changeJobs(agentId, (jobs) => jobs.filter((job) => job.id !== jobId));
   }
 
-  /** The messages that contain `text`, in any of the person's chats, newest first. */
+  /** Matching messages from the person's chats, ranked by relevance. */
   function findMessages(text: string): Promise<Found[]> {
     return request<Found[]>(`/search?text=${encodeURIComponent(text)}`);
   }
@@ -1066,40 +1067,31 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   }
 
   async function addCommitment(input: CommitmentInput): Promise<Commitment> {
+    const version = commitmentsVersion;
     const created = await request<Commitment>("/commitments", { method: "POST", body: input });
-    commitmentsVersion++;
-    const current = state.commitments ?? [];
-    set({ commitments: [created, ...current.filter((item) => item.id !== created.id)] });
+    if (version === commitmentsVersion) {
+      commitmentsVersion++;
+      set({ commitments: [created, ...(state.commitments ?? [])] });
+    }
     return created;
   }
 
   async function updateCommitment(id: string, patch: CommitmentPatch): Promise<Commitment> {
-    const before = state.commitments;
-    if (before) {
-      set({ commitments: before.map((item) => (item.id === id ? { ...item, ...patch, updated_at: Date.now() } : item)) });
-    }
-    try {
-      const updated = await request<Commitment>(`/commitments/${id}`, { method: "PATCH", body: patch });
+    const version = commitmentsVersion;
+    const updated = await request<Commitment>(`/commitments/${id}`, { method: "PATCH", body: patch });
+    if (version === commitmentsVersion && state.commitments) {
       commitmentsVersion++;
-      if (state.commitments) {
-        set({ commitments: state.commitments.map((item) => (item.id === id ? updated : item)) });
-      }
-      return updated;
-    } catch (error) {
-      if (before) set({ commitments: before });
-      throw error;
+      set({ commitments: state.commitments.map((item) => item.id === id ? updated : item) });
     }
+    return updated;
   }
 
   async function deleteCommitment(id: string): Promise<void> {
-    const before = state.commitments;
-    if (before) set({ commitments: before.filter((item) => item.id !== id) });
-    try {
-      await request(`/commitments/${id}`, { method: "DELETE" });
+    const version = commitmentsVersion;
+    await request(`/commitments/${id}`, { method: "DELETE" });
+    if (version === commitmentsVersion && state.commitments) {
       commitmentsVersion++;
-    } catch (error) {
-      if (before) set({ commitments: before });
-      throw error;
+      set({ commitments: state.commitments.filter((item) => item.id !== id) });
     }
   }
 
@@ -1110,7 +1102,9 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   }
 
   async function saveFact(input: { category?: FactCategory; key: string; value: string }, id?: string): Promise<Fact> {
+    const version = factsVersion;
     const saved = await request<Fact>(id ? `/facts/${id}` : "/facts", { method: id ? "PATCH" : "POST", body: input });
+    if (version !== factsVersion) return saved;
     factsVersion++;
     const current = state.facts ?? [];
     const next = current.some((item) => item.id === saved.id)
@@ -1121,55 +1115,47 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   }
 
   async function deleteFact(id: string): Promise<void> {
-    const before = state.facts;
-    if (before) set({ facts: before.filter((item) => item.id !== id) });
-    try {
-      await request(`/facts/${id}`, { method: "DELETE" });
+    const version = factsVersion;
+    await request(`/facts/${id}`, { method: "DELETE" });
+    if (version === factsVersion && state.facts) {
       factsVersion++;
-    } catch (error) {
-      if (before) set({ facts: before });
-      throw error;
+      set({ facts: state.facts.filter((item) => item.id !== id) });
     }
+  }
+
+  const pinLoads = new Map<string, symbol>();
+
+  function withPin(agentId: string, message: Message): State["pinned"] {
+    const current = state.pinned[agentId];
+    if (pinLoads.has(agentId)) void loadPinned(agentId).catch(() => undefined);
+    if (!current || (!message.pinned && !current.some((item) => item.id === message.id))) return state.pinned;
+    const items = current.filter((item) => item.id !== message.id);
+    if (message.pinned) items.splice(items.findLastIndex((item) => item.order > message.order) + 1, 0, message);
+    return { ...state.pinned, [agentId]: items };
   }
 
   async function loadPinned(agentId: string): Promise<Message[]> {
-    const items = await request<Message[]>(`/agents/${agentId}/pinned`);
-    set({ pinned: { ...state.pinned, [agentId]: items } });
-    return items;
+    const load = Symbol();
+    pinLoads.set(agentId, load);
+    try {
+      const items = await request<Message[]>(`/agents/${agentId}/pinned`);
+      if (pinLoads.get(agentId) === load) set({ pinned: { ...state.pinned, [agentId]: items } });
+      return state.pinned[agentId] ?? NO_MESSAGES;
+    } finally {
+      if (pinLoads.get(agentId) === load) pinLoads.delete(agentId);
+    }
   }
 
   async function togglePin(agentId: string, messageId: string, pinned: boolean): Promise<Message> {
-    const beforeChat = state.messages[agentId];
-    const beforePinned = state.pinned[agentId];
-    if (beforeChat) {
-      set({
-        messages: {
-          ...state.messages,
-          [agentId]: beforeChat.map((item) => (item.id === messageId ? { ...item, pinned } : item)),
-        },
-      });
+    const original = state.messages[agentId]?.find((item) => item.id === messageId);
+    const pins = state.pinned[agentId];
+    const updated = await request<Message>(`/agents/${agentId}/messages/${messageId}/pin`, { method: pinned ? "POST" : "DELETE" });
+    const chat = state.messages[agentId];
+    if (original && chat?.includes(original)) {
+      set({ messages: { ...state.messages, [agentId]: chat.map((item) => item === original ? { ...item, pinned } : item) } });
     }
-    try {
-      const updated = await request<Message>(`/agents/${agentId}/messages/${messageId}/pin`, { method: pinned ? "POST" : "DELETE" });
-      const currentChat = state.messages[agentId];
-      const currentPinned = state.pinned[agentId];
-      set({
-        messages: currentChat ? { ...state.messages, [agentId]: currentChat.map((item) => (item.id === messageId ? updated : item)) } : state.messages,
-        pinned: currentPinned
-          ? {
-              ...state.pinned,
-              [agentId]: pinned ? [updated, ...currentPinned.filter((item) => item.id !== messageId)] : currentPinned.filter((item) => item.id !== messageId),
-            }
-          : state.pinned,
-      });
-      return updated;
-    } catch (error) {
-      set({
-        messages: beforeChat ? { ...state.messages, [agentId]: beforeChat } : state.messages,
-        pinned: beforePinned ? { ...state.pinned, [agentId]: beforePinned } : state.pinned,
-      });
-      throw error;
-    }
+    if (pins === state.pinned[agentId]) set({ pinned: withPin(agentId, updated) });
+    return updated;
   }
 
   /** Tells the server the person has read everything in this chat so far. */
@@ -1289,6 +1275,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     connectionsVersion++;
     commitmentsVersion++;
     factsVersion++;
+    pinLoads.clear();
     abouts.clear();
     memoryVersion++;
     instructionsVersion.clear();

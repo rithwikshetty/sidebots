@@ -182,6 +182,9 @@ test("a store starts from the copy the app saved, and saves what it learns under
     usage: { used: [], days: [], accounts: [] },
     catalogs: {},
     connections: null,
+    facts: null,
+    commitments: null,
+    pinned: {},
     pending: {},
   });
 });
@@ -1631,7 +1634,7 @@ test("clearing the store lets go of everything it kept", async (t) => {
   const { store, savedNow } = app(t, { agents: [agent("mochi")], messages: { mochi: [row("hello")] }, pending: { mochi: { muted: true } } });
   store.clear();
   assert.deepEqual([store.useAgents(), store.useMessages("mochi"), store.useOnline()], [[], [], true]);
-  assert.deepEqual(savedNow(), { agents: [], messages: {}, caughtUp: {}, avatars: [], about: {}, usage: null, catalogs: {}, connections: null, pending: {} });
+  assert.deepEqual(savedNow(), { agents: [], messages: {}, caughtUp: {}, avatars: [], about: {}, usage: null, catalogs: {}, connections: null, facts: null, commitments: null, pinned: {}, pending: {} });
 });
 
 test("an agent's page lists a suggestion the person starts as its work, and follows where the work stands", async (t) => {
@@ -2020,4 +2023,44 @@ test("Send again and a new draft wait through a rejected model change until the 
   assert.deepEqual(calls.map(({ method }) => method), ["PATCH", "GET"]);
   assert.equal(store.useAgent("mochi")?.model, "opus");
   assert.equal(store.useDraft("mochi", "text"), "wait");
+});
+
+test("a failed pin cannot roll back the next reply and a late list cannot undo a pin", async (t) => {
+  const { store, answers, streams } = app(t, { agents: [agent("mochi")], messages: { mochi: [row("first")] }, caughtUp: { mochi: 0 } });
+  const events = stream();
+  streams.push(() => events.response);
+  answers["GET /agents"] = () => [agent("mochi")];
+  store.startSync();
+  await settle();
+  const late = Promise.withResolvers<Message>();
+  answers["POST /agents/mochi/messages/first/pin"] = () => late.promise;
+  const pending = store.togglePin("mochi", "first", true);
+  events.say({ agent: agent("mochi", { chat_changes: 1 }), message: row("second", { order: 1 }) });
+  await settle();
+  late.reject(new Error("offline"));
+  await assert.rejects(pending, /offline/);
+  assert.deepEqual(store.useMessages("mochi").map(m => m.body), ["first", "second"]);
+  const old = Promise.withResolvers<Message[]>();
+  answers["GET /agents/mochi/pinned"] = () => old.promise;
+  const list = store.loadPinned("mochi");
+  const pinned = row("first", { pinned: true });
+  answers["GET /agents/mochi/pinned"] = () => [pinned];
+  events.say({ agent: agent("mochi", { chat_changes: 2 }), message: pinned });
+  await settle();
+  old.resolve([]);
+  await list;
+  assert.deepEqual(store.usePinned("mochi"), [pinned]);
+  store.stopSync();
+});
+
+test("late fact and commitment saves cannot put another computer's data into a cleared store", async (t) => {
+  const { store, answers } = app(t);
+  const saving = Promise.withResolvers<object>();
+  answers["POST /facts"] = answers["POST /commitments"] = () => saving.promise;
+  const writes = [store.saveFact({ key: "Drink", value: "Tea" }), store.addCommitment({ title: "Buy tea" })];
+  store.clear();
+  saving.resolve({ id: "old" });
+  await Promise.all(writes);
+  assert.equal(store.useCommitments(), null);
+  assert.equal(store.useFacts(), null);
 });

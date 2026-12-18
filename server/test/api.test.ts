@@ -864,7 +864,7 @@ test("a large Claude Code session that has sat an hour is compacted before the n
 test("a search, by an agent or from the app, reaches all of the person's chats and nobody else's", async () => {
   const searches: string[] = [];
   const { queue, call, say } = setup(async (turn) => {
-    if (turn.prompt.text === "search") searches.push(turn.searchHistory("florist"));
+    if (turn.prompt.text === "search") searches.push(await turn.searchHistory("florist"));
     return reply("ok");
   });
   const theo = (await call(ME, "POST", "/agents", { name: "Theo", avatarId: "mochi" })).json;

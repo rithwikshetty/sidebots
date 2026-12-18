@@ -217,3 +217,41 @@ test("agent tools track/update commitments, remember/forget facts, and block pri
     cleanup();
   }
 });
+
+test("either participant can pin a shared file, and search finds its name only for its owner", () => {
+  const { store, person, other, cleanup } = makeEnv();
+  try {
+    const ruby = store.createAgent(person, "Ruby", "cog", "claude");
+    const alex = store.createAgent(person, "Alex", "cog", "claude");
+    const sam = store.createAgent(other, "Sam", "cog", "claude");
+    const sent = store.addMessage(ruby.id, "agent", "", "done", { peerId: alex.id, files: [{ name: "Water-bill.pdf", bytes: new Uint8Array([1]) }] });
+    assert.equal(store.pinMessage(sam.id, sent.id, true), undefined);
+    assert.equal(store.pinMessage(alex.id, sent.id, true)?.pinned, true);
+    assert.equal(store.pinnedMessages(ruby.id)[0].id, sent.id);
+    assert.equal(store.searchAll(person.id, "water bill").messages[0].body.trim(), "Water-bill.pdf");
+    assert.deepEqual(store.searchMessages(other.id, "water"), []);
+    store.deleteAgent(alex);
+    assert.deepEqual(store.searchMessages(person.id, "water"), []);
+  } finally {
+    cleanup();
+  }
+});
+
+test("editing and deleting a fact cannot overwrite or erase another fact with a matching label", async () => {
+  const { store, person, auth, api, cleanup } = makeEnv();
+  try {
+    const a = store.setFact(person.id, { key: "Coffee", value: "Black" });
+    const b = store.setFact(person.id, { key: "Tea", value: "Green" });
+    const edit = await api.request("/facts/" + a.id, { headers: auth, method: "PATCH", body: JSON.stringify({ key: "tea" }) });
+    assert.equal(edit.status, 409);
+    assert.equal((await api.request("/facts/Tea", { headers: auth, method: "DELETE" })).status, 404);
+    assert.deepEqual(store.facts(person.id).map(f => f.id), [a.id, b.id]);
+    const c = store.addCommitment(person.id, { title: "Pay rent" });
+    for (const body of [{ status: "snoozed" }, { status: "snoozed", snoozed_until: -1 }, { due_at: 1e27 }]) {
+      assert.equal((await api.request("/commitments/" + c.id, { headers: auth, method: "PATCH", body: JSON.stringify(body) })).status, 400);
+    }
+    assert.equal(store.commitment(person.id, c.id)?.status, "open");
+  } finally {
+    cleanup();
+  }
+});
