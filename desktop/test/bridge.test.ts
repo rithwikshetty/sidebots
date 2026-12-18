@@ -11,6 +11,8 @@ const electron = vi.hoisted(() => ({
   saveTo: undefined as string | undefined,
   offered: [] as string[],
   folder: undefined as string | undefined,
+  notifications: [] as { options: { title: string; body: string; actions?: { type: string; text: string }[] }; heard: Map<string, (details: { actionIndex: number }) => void> }[],
+  idle: "active",
 }));
 
 vi.mock("electron", () => ({
@@ -34,8 +36,19 @@ vi.mock("electron", () => ({
     },
   },
   app: { getPath: () => tmpdir(), getVersion: () => "1.0.0", setBadgeCount: () => true },
-  Notification: { isSupported: () => false },
-  powerMonitor: { getSystemIdleState: () => "active" },
+  Notification: class {
+    static isSupported = () => true;
+    heard = new Map<string, (details: { actionIndex: number }) => void>();
+    constructor(options: { title: string; body: string }) {
+      electron.notifications.push({ options, heard: this.heard });
+    }
+    on(event: string, listener: (details: { actionIndex: number }) => void) {
+      this.heard.set(event, listener);
+    }
+    show() {}
+    close() {}
+  },
+  powerMonitor: { getSystemIdleState: () => electron.idle },
   BrowserWindow: class {},
   nativeTheme: {},
   screen: {},
@@ -60,6 +73,8 @@ beforeEach(() => {
   electron.saveTo = undefined;
   electron.offered = [];
   electron.folder = undefined;
+  electron.notifications = [];
+  electron.idle = "active";
   windowEvents = new Map();
   told = [];
   const window = {
@@ -203,4 +218,22 @@ test("only the main frame can dictate, and closing the window cancels it", async
     start.mockRestore();
     cancel.mockRestore();
   }
+});
+
+test("an ask's notification answers that one ask, and opens the chat instead while the screen is locked", () => {
+  const ask1 = { title: "Tidy", body: "Run a command: List\nls", agentId: "agent-1", messageId: "ask-1" };
+  const press = (actionIndex: number) => electron.notifications.at(-1)!.heard.get("action")!({ actionIndex });
+  void ask(CHANNELS.showNotice, { ...ask1, answerable: true });
+  expect(electron.notifications[0].options.actions?.map((action) => action.text)).toEqual(["Allow", "Don't allow"]);
+  press(0);
+  press(1);
+  electron.idle = "locked";
+  press(0);
+  expect(told).toEqual([
+    [CHANNELS.answerNotice, { agentId: "agent-1", messageId: "ask-1", allow: true }],
+    [CHANNELS.answerNotice, { agentId: "agent-1", messageId: "ask-1", allow: false }],
+    [CHANNELS.openChat, { agentId: "agent-1", messageId: "ask-1" }],
+  ]);
+  void ask(CHANNELS.showNotice, ask1);
+  expect(electron.notifications[1].options.actions).toBeUndefined();
 });

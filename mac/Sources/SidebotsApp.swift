@@ -18,6 +18,7 @@ import SwiftUI
 @MainActor @Observable final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   let server = Server()
   @ObservationIgnored private(set) lazy var updater = Updater(server: server)
+  @ObservationIgnored private(set) lazy var capture = QuickCapture { [server] in try await server.captureClient() }
   private(set) var openAtLogin = SMAppService.mainApp.status == .enabled
   /// Whether the app has Full Disk Access, as it was when the panel last opened.
   private(set) var fullDiskAccess = FullDiskAccess.granted
@@ -46,10 +47,11 @@ import SwiftUI
     terminating?.resume()
     server.start()
     _ = updater
+    capture.listen { [weak self] in self?.showCapture() }
     // The menu bar panel is a window of the system's making, which becomes the key window each time it opens. It shows the server as it stands then.
     NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] opened in
       MainActor.assumeIsolated {
-        guard let self, let window = opened.object as? NSWindow, !self.windows.values.contains(window) else { return }
+        guard let self, let window = opened.object as? NSWindow, !(window is CapturePanel), !self.windows.values.contains(window) else { return }
         self.fullDiskAccess = FullDiskAccess.granted
         Task {
           await self.server.refresh()
@@ -135,6 +137,19 @@ import SwiftUI
     }
   }
 
+  /// Opens the quick capture panel, or closes it, or opens setup for someone not set up yet.
+  func showCapture() {
+    if server.person != nil {
+      capture.panel.toggle()
+    } else if !server.failed, server.status != nil {
+      showSetup()
+    }
+  }
+
+  func setCapture(_ on: Bool) {
+    capture.turn(on: on) { [weak self] in self?.showCapture() }
+  }
+
   func setOpenAtLogin(_ on: Bool) {
     try? on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
     openAtLogin = SMAppService.mainApp.status == .enabled
@@ -173,11 +188,11 @@ import SwiftUI
 
 /**
  * The panel under the menu bar icon, laid out as the system's own menu bar
- * panels are: whether phones can reach this computer at the top, then Open Sidebots, which opens the window with the chats, then the paired
+ * panels are: whether phones can reach this computer at the top, then Open Sidebots, which opens the window with the chats, and Quick capture, then the paired
  * phones with a way to pair another, then how the agents sign in to each provider
  * the person has set up, or that its program is missing from this Mac, with a way to set up one they haven't, the API key voice
  * calls bill, a way to turn on Full Disk Access while the app hasn't it, and Open at login,
- * Share usage counts, Check for updates and Quit at the foot. When the server can't start, the panel says so in place of the phones and
+ * Quick capture's keys, Share usage counts, Check for updates and Quit at the foot. When the server can't start, the panel says so in place of the phones and
  * providers, with a way to its log. Rows light up under the pointer.
  * A phone's row asks before it unpairs the phone, since the phone needs a new code to pair again.
  */
@@ -196,8 +211,9 @@ struct MenuContent: View {
         Divider().padding(.vertical, 6)
         if DesktopApp.bundled {
           PanelRow(symbol: "macwindow", title: "Open Sidebots", action: { DesktopApp.open() })
-          Divider().padding(.vertical, 6)
         }
+        PanelRow(symbol: "square.and.pencil", title: "Quick capture", detail: app.capture.taken ? "Another app has ⌥Space" : nil, shortcut: app.capture.on && !app.capture.taken ? "⌥Space" : nil, action: app.showCapture)
+        Divider().padding(.vertical, 6)
         heading("Phones")
         if server.phones.isEmpty {
           Text("No phones yet").font(.callout).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.vertical, 4)
@@ -263,6 +279,13 @@ struct MenuContent: View {
       Divider().padding(.vertical, 6)
       Toggle(isOn: Binding(get: { app.openAtLogin }, set: { app.setOpenAtLogin($0) })) {
         Text("Open at login")
+      }
+      .toggleStyle(.switch)
+      .controlSize(.mini)
+      .padding(.horizontal, 10)
+      .padding(.vertical, 5)
+      Toggle(isOn: Binding(get: { app.capture.on }, set: { app.setCapture($0) })) {
+        Text("Quick capture with ⌥Space")
       }
       .toggleStyle(.switch)
       .controlSize(.mini)

@@ -19,7 +19,7 @@ const MACHINE_KEY = "machine";
 // Set while the phone waits to pair again after its computer removed it.
 const REMOVED_KEY = "removed";
 const DEVICE_KEY = "device-key";
-// The notification extension reads this one by its name, from the Keychain group it shares with the app.
+// The notification extension reads this one by its name, from the Keychain group it shares with the app. The other extensions resolve the active computer there.
 const NOTIFICATION_KEY = "notification-key";
 // Readable while the phone is locked, once it has been unlocked since it started, as a notification needs.
 const KEYCHAIN = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK };
@@ -69,6 +69,7 @@ function kept(): Pairing | null {
 }
 
 let pairing = kept();
+SecureStore.setItem(ACTIVE_KEY, pairing && pairing.host !== DEMO_HOST ? active! : "", KEYCHAIN);
 let switching = false;
 
 export function computerKey(key: string): string {
@@ -93,6 +94,7 @@ export async function addComputer(link: string): Promise<string> {
 function activate(id: string, computer: Pairing): void {
   SecureStore.setItem(DEVICE_KEY, computer.key, KEYCHAIN);
   SecureStore.setItem(NOTIFICATION_KEY, computer.notificationKey, KEYCHAIN);
+  SecureStore.setItem(ACTIVE_KEY, computer.host === DEMO_HOST ? "" : id, KEYCHAIN);
   Storage.setItemSync(ACTIVE_KEY, id);
   Storage.removeItemSync(REMOVED_KEY);
 }
@@ -114,6 +116,7 @@ export async function switchComputer(id: string): Promise<void> {
     if (active && pairing) activate(active, pairing);
     else {
       Storage.removeItemSync(ACTIVE_KEY);
+      SecureStore.setItem(ACTIVE_KEY, "", KEYCHAIN);
       if (removed) Storage.setItemSync(REMOVED_KEY, "yes");
       SecureStore.setItem(NOTIFICATION_KEY, "", KEYCHAIN);
       await SecureStore.deleteItemAsync(DEVICE_KEY);
@@ -202,6 +205,7 @@ export function unpair(byComputer = true): void {
   computers = computers.filter((computer) => computer.id !== active);
   Storage.setItemSync(COMPUTERS_KEY, JSON.stringify(computers));
   Storage.removeItemSync(ACTIVE_KEY);
+  SecureStore.setItem(ACTIVE_KEY, "", KEYCHAIN);
   void SecureStore.deleteItemAsync("computer." + active);
   Storage.removeItemSync(HOST_KEY);
   Storage.removeItemSync(MACHINE_KEY);

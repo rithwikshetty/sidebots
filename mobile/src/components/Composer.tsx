@@ -11,6 +11,7 @@ import { IconButton } from "@/components/IconButton";
 import { canDictate, useDictation } from "@/lib/dictation";
 import type { Picked, PickSource } from "@/lib/files";
 import { EASE, HIDE, MOVE, SHOW } from "@/lib/motion";
+import { useDictationAsked } from "@/lib/quickActions";
 import { updateDraft, useDraft } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
@@ -108,6 +109,11 @@ export function Composer({
   const sendStyle = useAnimatedStyle(() => ({ opacity: withTiming(canSend || stops ? 1 : 0.4, EASE) }));
   const dictation = useDictation();
   const dictating = dictation.state !== "idle";
+  // Asked to dictate from outside the app, it listens, or takes the cursor on a phone that can't turn speech into text.
+  useDictationAsked(agent.id, () => {
+    if (!canDictate) inputRef.current?.focus();
+    else if (!dictating) void dictation.start();
+  });
   // At rest the line of text shares the row the dictation row takes, so it turns away with the buttons.
   const textAway = useFlipAway(dictating && !open);
   // The words land after whatever the person typed while they were being made.

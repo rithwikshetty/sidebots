@@ -29,6 +29,11 @@ const listeners = new Set<() => void>();
 // The chat opened last, and what hears that a chat or Today is being opened, as the side menu, which shuts.
 let opened: OpenChat | null = null;
 const opening = new Set<() => void>();
+// The buttons on a notification of an ask, which the extension in targets/notifications puts on it and modules/quick-actions answers with.
+const ASK_ACTIONS: Notifications.NotificationAction[] = [
+  { identifier: "allow", buttonTitle: "Allow", options: { opensAppToForeground: false, isAuthenticationRequired: true } },
+  { identifier: "refuse", buttonTitle: "Don't allow", options: { opensAppToForeground: false, isDestructive: true } },
+];
 const SILENT = { shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false, shouldSetBadge: false };
 
 // The task iOS runs when the server says, with a push that shows nothing, that the person read something on another device.
@@ -154,6 +159,12 @@ function setChatOnScreen(agentId: string | null): void {
   listeners.forEach((listener) => listener());
 }
 
+/** The agent whose chat the person was last in on this phone, or their first. They have one at least. */
+export function lastChat(agents: AgentWithLatest[]): string {
+  const last = Storage.getItemSync(computerKey(LAST_CHAT));
+  return agents.some((agent) => agent.id === last) ? last! : agents[0].id;
+}
+
 /**
  * Opens the chat the person was last in on this phone, or their first
  * agent's, when they have agents, no chat has been on screen since the app
@@ -163,8 +174,7 @@ function setChatOnScreen(agentId: string | null): void {
  */
 export function openLastChat(agents: AgentWithLatest[]): void {
   if (chatShown || agents.length === 0 || agents.some((agent) => agent.id === opened?.agentId)) return;
-  const last = Storage.getItemSync(computerKey(LAST_CHAT));
-  openChat(agents.some((agent) => agent.id === last) ? last! : agents[0].id);
+  openChat(lastChat(agents));
 }
 
 /** How many of the person's messages from agents are unread, as the app's icon counts them: none of a muted agent's, and none of `but`, the agent whose chat is open. */
@@ -215,6 +225,7 @@ export function usePush(): void {
   useEffect(() => {
     Notifications.setNotificationHandler({ handleNotification: async () => SILENT });
     void Notifications.registerTaskAsync(READ_ELSEWHERE).catch(() => undefined);
+    void Notifications.setNotificationCategoryAsync("ask", ASK_ACTIONS).catch(() => undefined);
 
     const sync = () => void register().catch(() => undefined);
     sync();

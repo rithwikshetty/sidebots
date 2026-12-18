@@ -5,7 +5,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, Notification, app, dialog, ipcMain, powerMonitor, safeStorage, shell } from "electron";
-import { CHANNELS, type Connection, type DictationStatus, type MenuAction, type Notice, type OpenChat, type Phone, type PhonePairing, type Startup } from "../bridge.ts";
+import { CHANNELS, type Connection, type DictationStatus, type MenuAction, type Notice, type NoticeAnswer, type OpenChat, type Phone, type PhonePairing, type Startup } from "../bridge.ts";
 import type { computersAt } from "./computers.ts";
 import type { Watch } from "./connection.ts";
 import { dictation } from "./dictation.ts";
@@ -22,11 +22,14 @@ import { show } from "./window.ts";
 const AWAY_AFTER_SECONDS = 2 * 60;
 const LOOK_MS = 1_000;
 
+// The buttons on an ask's notification, in order.
+const ANSWERS = ["Allow", "Don't allow"];
+
 /** A device as the server's `devices --json` command lists it. */
 type Device = { id: string; name: string; kind: "phone" | "desktop"; paired_at: number };
 
 /** Tells the window something on a channel. */
-export function tell(window: BrowserWindow, channel: string, value?: boolean | Connection | OpenChat | MenuAction | DictationStatus): void {
+export function tell(window: BrowserWindow, channel: string, value?: boolean | Connection | OpenChat | NoticeAnswer | MenuAction | DictationStatus): void {
   if (!window.isDestroyed()) window.webContents.send(channel, value);
 }
 
@@ -182,15 +185,22 @@ export function answerWindow({ window, host, computers, watch, key, fetch, userD
   // A notification is kept until it goes, since one nothing holds can't be clicked, with the agent it is about.
   const shown = new Map<Notification, string>();
   hear(CHANNELS.showNotice, (value) => {
-    const { title, body, agentId, messageId } = value as Notice;
+    const { title, body, agentId, messageId, answerable } = value as Notice;
     if (!Notification.isSupported() || typeof title !== "string" || typeof body !== "string") return;
-    const notification = new Notification({ title, body });
-    shown.set(notification, agentId);
-    notification.on("close", () => shown.delete(notification));
-    notification.on("click", () => {
+    const notification = new Notification({ title, body, ...(answerable === true ? { actions: ANSWERS.map((text) => ({ type: "button" as const, text })) } : {}) });
+    const open = () => {
       shown.delete(notification);
       show(window);
       tell(window, CHANNELS.openChat, { agentId, messageId });
+    };
+    shown.set(notification, agentId);
+    notification.on("close", () => shown.delete(notification));
+    notification.on("click", open);
+    // A notification on a locked screen can be reached by anyone, so an answer given there opens the chat instead.
+    notification.on("action", ({ actionIndex }) => {
+      if (!ANSWERS[actionIndex] || powerMonitor.getSystemIdleState(AWAY_AFTER_SECONDS) === "locked") return open();
+      shown.delete(notification);
+      tell(window, CHANNELS.answerNotice, { agentId, messageId, allow: ANSWERS[actionIndex] === "Allow" });
     });
     notification.show();
   });

@@ -1,0 +1,7 @@
+{
+  "name": "quick-actions",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Answers an ask from its notification, and hears Siri and the Action Button ask to dictate.",
+  "main": "src/index.ts"
+}

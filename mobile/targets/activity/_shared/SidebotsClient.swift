@@ -1,0 +1,1 @@
+../../../native/SidebotsClient.swift

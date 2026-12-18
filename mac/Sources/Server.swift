@@ -321,6 +321,13 @@ enum SignIn {
     return try Self.decode(await command(["pair", person.name, "--json"]))
   }
 
+  /// The server as quick capture asks it, with a key of its own.
+  func captureClient() async throws -> SidebotsClient {
+    guard let person else { throw Failed(errorDescription: "Set up Sidebots first.") }
+    let file = URL.applicationSupportDirectory.appending(path: "\(Bundle.main.bundleIdentifier ?? "app.sidebots.mac")/quick-capture.json")
+    return try await CapturePairing(file: file, port: Self.port, command: { try await self.command($0) }).client(for: person.name)
+  }
+
   func remove(_ phone: Phone) async throws {
     try await command(["remove-device", phone.id])
     await refresh()

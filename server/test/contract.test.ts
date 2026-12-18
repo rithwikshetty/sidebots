@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { asksPerson, avatarStateOf, exchanges, isSuggestion, notifies, nextRun, scheduleProblem, scheduleWords, selectionWords, type AgentWithLatest, type CustomSchedule, type Message, type Selection } from "../src/contract.ts";
+import { askInFull, asksPerson, avatarStateOf, exchanges, isSuggestion, notifies, nextRun, scheduleProblem, scheduleWords, selectionWords, type AgentWithLatest, type CustomSchedule, type Message, type Selection } from "../src/contract.ts";
 
 /** A message in Mochi's chat, named by what it says. It is Mochi's reply to the person unless `more` says otherwise. */
 const row = (body: string, more: Partial<Message> = {}): Message => ({
@@ -180,4 +180,18 @@ test("bad dates, intervals and incompatible calendar rules fail validation and c
     assert.ok(scheduleProblem(invalid, 0), JSON.stringify(changes));
     assert.equal(nextRun(invalid, 0), null, JSON.stringify(changes));
   }
+});
+
+test("a notification can answer an ask only when it shows all that Allow lets happen", () => {
+  const command = { kind: "command", title: "Run a command", what: "List the invoices", facts: [["In", "~/Documents"]], detail: "ls ~/Documents/invoices" } as const;
+  const shown = (question: object, ask: Message["ask"] = "waiting", room = 600) => askInFull(row("", { ask, question: { ...command, facts: [], ...question } as Message["question"] }), room);
+  assert.equal(shown({ facts: [["In", "/srv"]], why: "Codex can't read there." }), "Run a command: List the invoices\nIn: /srv\nls ~/Documents/invoices\nCodex can't read there.");
+  // A fact the thing itself already says isn't said twice.
+  assert.equal(shown({ facts: command.facts }), "Run a command: List the invoices\nls ~/Documents/invoices");
+  assert.equal(shown({ detail: "x".repeat(600) }), null);
+  assert.equal(shown({ detail: `ls${"\n".repeat(20)}rm -rf ~` }), null);
+  for (const hidden of ["\u202e", "\u200b", "\u0007", "\r", "\u2028"]) assert.equal(shown({ detail: `ls ${hidden} ~` }), null);
+  assert.equal(shown({ detail: " " }), null);
+  for (const kind of ["connection", "choice", "secret", "work"]) assert.equal(shown({ kind }), null);
+  for (const ask of ["allowed", "refused", "unanswered", null] as const) assert.equal(shown({}, ask), null);
 });

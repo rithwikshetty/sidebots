@@ -878,6 +878,26 @@ export function oneLine(message: Pick<Message, "body" | "question">): string {
   return message.question ? `${message.question.title}: ${message.question.what}` : plainText(message.body);
 }
 
+// The asks a plain yes or no settles. A connection, a choice, a secret and a suggestion are answered in the app.
+const APPROVALS: readonly Question["kind"][] = ["command", "page", "file", "tool"];
+// How many lines of an ask a notification may hold. Past a few, what Allow lets happen could sit out of sight.
+const ASK_LINES = 12;
+
+/**
+ * An ask as a notification that can also answer it shows it: its plain words,
+ * then the thing itself, in full. It is null when the person has to open the
+ * chat to decide: for an ask that isn't a waiting yes or no, for one longer
+ * than `room` characters or a few lines, and for one with characters that
+ * draw nothing or turn text around, since it wouldn't read as what it does.
+ */
+export function askInFull({ ask, question }: Pick<Message, "ask" | "question">, room: number): string | null {
+  if (ask !== "waiting" || !question || !APPROVALS.includes(question.kind) || !question.detail.trim()) return null;
+  const facts = question.facts.filter(([, value]) => !question.detail.includes(value)).map(([label, value]) => `${label}: ${value}`);
+  const lines = [`${question.title}: ${question.what}`, ...facts, question.detail, ...(question.why ? [question.why] : [])].join("\n").split("\n");
+  const shown = lines.join("\n");
+  return shown.length <= room && lines.length <= ASK_LINES && !lines.some((line) => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(line)) ? shown : null;
+}
+
 /**
  * What the event stream sends. A message that was added, changed status or
  * had its ask closed comes with its agent as the chat list shows it. An

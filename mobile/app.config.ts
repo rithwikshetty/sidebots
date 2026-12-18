@@ -32,7 +32,7 @@ const config: ExpoConfig = {
     buildNumber: process.env.SIDEBOTS_BUILD_NUMBER,
     // A working agent shows as a Live Activity, which the widget in targets/activity draws. A voice call keeps its microphone and the agent's voice with the phone locked or another app in front (`audio`).
     infoPlist: { ITSAppUsesNonExemptEncryption: false, NSSupportsLiveActivities: true, UIBackgroundModes: ["audio"] },
-    // The Keychain group the app shares with its notification extension, which reads the notification key from it.
+    // The Keychain group the app shares with its extensions, which read from it the computer's address and the keys.
     entitlements: { "keychain-access-groups": [`$(AppIdentifierPrefix)${identifier}`] },
   },
   android: {
@@ -66,7 +66,7 @@ const config: ExpoConfig = {
     ["@config-plugins/react-native-webrtc", { cameraPermission: CAMERA_PERMISSION, microphonePermission: MICROPHONE_PERMISSION }],
     // Keeps the keys that prove this phone to its computer and open its notifications in the Keychain.
     "expo-secure-store",
-    // Builds the native targets in targets/: the extension that opens each notification as it arrives, and the widget that draws a working agent's Live Activity.
+    // Builds the native targets in targets/: the extension that opens each notification as it arrives, the one in the share sheet, and the widgets, which draw Today and a working agent's Live Activity.
     "@bacons/apple-targets",
     "expo-document-picker",
     "expo-web-browser",

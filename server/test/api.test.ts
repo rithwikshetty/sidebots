@@ -2038,8 +2038,16 @@ test("an agent asks before it does what its provider won't decide, waits for the
       ["agent", "Left it.", null],
     ],
   );
-  // The ask notifies the phone as a reply does, in its plain words. Its answer notifies nobody.
-  assert.deepEqual(sent.map((notice) => notice.body.slice(0, 60)), ["Run a command: Clear the old folder", "Deleted.", "Run a command: Clear the old folder", "Left it."]);
+  // The ask notifies the phone as a reply does. One short enough shows the command too, and only that one can be answered there. Its answer notifies nobody.
+  assert.deepEqual(
+    sent.map((notice) => [notice.body, notice.answerable, notice.messageId === first.id]),
+    [
+      ["Run a command: Clear the old folder\nrm -rf ~/old\nIt deletes\na folder.", true, true],
+      ["Deleted.", undefined, false],
+      ["Run a command: Clear the old folder", undefined, false],
+      ["Left it.", undefined, false],
+    ],
+  );
 });
 
 test("a calendar move asks with the event and both local times, and withdrawing it leaves the event alone", async () => {

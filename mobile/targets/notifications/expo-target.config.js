@@ -7,6 +7,6 @@ module.exports = (config) => ({
   type: "notification-service",
   bundleIdentifier: ".notifications",
   deploymentTarget: config.ios.deploymentTarget,
-  frameworks: ["CryptoKit"],
+  frameworks: ["CryptoKit", "WidgetKit"],
   entitlements: { "keychain-access-groups": config.ios.entitlements["keychain-access-groups"] },
 });

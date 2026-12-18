@@ -2,7 +2,7 @@
 // them `window.desktop`: the few things the window may ask of the main process.
 
 import { contextBridge, ipcRenderer } from "electron";
-import { CHANNELS, type Connection, type Desktop, type DictationStatus, type MenuAction, type OpenChat, type Startup } from "./bridge.ts";
+import { CHANNELS, type Connection, type Desktop, type DictationStatus, type MenuAction, type NoticeAnswer, type OpenChat, type Startup } from "./bridge.ts";
 
 const startup = ipcRenderer.sendSync(CHANNELS.readStartup) as Startup;
 let fullScreen = startup.fullScreen;
@@ -64,6 +64,7 @@ const desktop: Desktop = {
   notify: (notice) => ipcRenderer.send(CHANNELS.showNotice, notice),
   clearNotices: (unread) => ipcRenderer.send(CHANNELS.clearNotices, unread),
   onOpenChat: (listener) => hear<OpenChat>(CHANNELS.openChat, listener),
+  onAnswerNotice: (listener) => hear<NoticeAnswer>(CHANNELS.answerNotice, listener),
   setBadge: (count) => ipcRenderer.send(CHANNELS.setBadge, count),
   onMenu: (listener) => hear<MenuAction>(CHANNELS.runMenu, listener),
 };

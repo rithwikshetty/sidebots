@@ -33,8 +33,11 @@ export type Phone = { id: string; name: string; pairedAt: number };
 /** What pairs one more phone: the link its QR code holds, and when the link runs out, in milliseconds since 1970. */
 export type PhonePairing = { link: string; expiresAt: number };
 
-/** A message the system shows the person, and the chat a click on it opens. */
-export type Notice = { title: string; body: string; agentId: string; messageId: string };
+/** A message the system shows the person, and the chat a click on it opens. One that is `answerable` shows an ask in full, and has Allow and Don't allow. */
+export type Notice = { title: string; body: string; agentId: string; messageId: string; answerable?: boolean };
+
+/** The person's answer to an ask, given on its notification. */
+export type NoticeAnswer = { agentId: string; messageId: string; allow: boolean };
 
 /** The chat a clicked notification opens, at the message it was about. */
 export type OpenChat = { agentId: string; messageId: string };
@@ -114,6 +117,8 @@ export type Desktop = {
   /** Takes away the notifications shown for every agent but those `unread` names, which still have something unread. */
   clearNotices(unread: string[]): void;
   onOpenChat(listener: (chat: OpenChat) => void): () => void;
+  /** Calls `listener` when the person answers an ask on its notification. Returns a function that stops it. */
+  onAnswerNotice(listener: (answer: NoticeAnswer) => void): () => void;
   /** Sets the number on the app's icon. Zero takes it off. */
   setBadge(count: number): void;
 
@@ -150,6 +155,7 @@ export const CHANNELS = {
   showNotice: "desktop:show-notice",
   clearNotices: "desktop:clear-notices",
   openChat: "desktop:open-chat",
+  answerNotice: "desktop:answer-notice",
   setBadge: "desktop:set-badge",
   runMenu: "desktop:run-menu",
 } as const;

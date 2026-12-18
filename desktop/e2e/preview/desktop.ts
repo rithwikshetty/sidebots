@@ -15,11 +15,11 @@
 // `&behind=computer|app` for another version of the contract, for failed)
 // opens it in that connection.
 
-import { UPDATE, type Connection, type Desktop, type MenuAction, type OpenChat, type Phone, type PhonePairing } from "../../src/bridge.ts";
+import { UPDATE, type Connection, type Desktop, type MenuAction, type NoticeAnswer, type OpenChat, type Phone, type PhonePairing } from "../../src/bridge.ts";
 
 type Preview = { person: string; machine: string; version: string };
 type Call = { name: string; args: unknown[]; at: number };
-type Listeners = { connection: Set<(connection: Connection) => void>; fullScreen: Set<(fullScreen: boolean) => void>; menu: Set<(action: MenuAction) => void>; openChat: Set<(chat: OpenChat) => void> };
+type Listeners = { connection: Set<(connection: Connection) => void>; fullScreen: Set<(fullScreen: boolean) => void>; menu: Set<(action: MenuAction) => void>; openChat: Set<(chat: OpenChat) => void>; answerNotice: Set<(answer: NoticeAnswer) => void> };
 
 declare global {
   interface Window {
@@ -37,7 +37,7 @@ const record = (name: string, ...args: unknown[]) => {
   console.info(`[desktop] ${name}`, ...args);
 };
 
-const listeners: Listeners = { connection: new Set(), fullScreen: new Set(), menu: new Set(), openChat: new Set() };
+const listeners: Listeners = { connection: new Set(), fullScreen: new Set(), menu: new Set(), openChat: new Set(), answerNotice: new Set() };
 const listen = <T>(set: Set<(value: T) => void>, listener: (value: T) => void) => {
   set.add(listener);
   return () => void set.delete(listener);
@@ -119,6 +119,7 @@ const desktop: Desktop = {
   notify: (notice) => record("notify", notice),
   clearNotices: (unread) => record("clearNotices", unread),
   onOpenChat: (listener) => listen(listeners.openChat, listener),
+  onAnswerNotice: (listener) => listen(listeners.answerNotice, listener),
   setBadge: (count) => record("setBadge", count),
   onMenu: (listener) => listen(listeners.menu, listener),
 };
