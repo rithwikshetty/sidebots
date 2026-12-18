@@ -54,6 +54,13 @@ export function useToday(): number {
   return useSyncExternalStore(onDayCheck, () => new Date().setHours(0, 0, 0, 0));
 }
 
+const MINUTE_MS = 60_000;
+
+/** The time to the minute, kept up as it passes, for what falls due or comes back at a time of day. */
+export function useMinute(): number {
+  return useSyncExternalStore(onDayCheck, () => Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS);
+}
+
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 const onMotion = listen(reducedMotion, "change");
 

@@ -120,8 +120,11 @@ export default function Layout() {
                           {/* An agent's page and Settings, each a sheet over what is behind with screens of its own, which bring their bars. */}
                           <Stack.Screen name="agent/[id]" options={{ presentation: "modal" }} />
                           <Stack.Screen name="settings" options={{ presentation: "modal" }} />
-                          {/* A job and an exchange between two agents, each a sheet of one screen. */}
+                          {/* A job, a commitment, a fact, a chat's pins and an exchange between two agents, each a sheet of one screen. */}
                           <Stack.Screen name="job" options={{ ...SHEET_BAR, presentation: "modal" }} />
+                          <Stack.Screen name="commitment" options={{ ...SHEET_BAR, presentation: "modal" }} />
+                          <Stack.Screen name="fact" options={{ ...SHEET_BAR, presentation: "modal" }} />
+                          <Stack.Screen name="pins" options={{ ...SHEET_BAR, presentation: "modal" }} />
                           <Stack.Screen name="exchange" options={{ ...SHEET_BAR, ...CLEAR_BAR, presentation: "modal" }} />
                           <Stack.Screen
                             name="camera"

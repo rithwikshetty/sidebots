@@ -1,25 +1,27 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
-import Animated, { LayoutAnimationConfig, useAnimatedStyle, withTiming } from "react-native-reanimated";
+import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { BellOff, ChevronRight, CircleAlert, MessageCircleQuestion, Plus, Search, Settings, Sun, X } from "lucide-react-native";
-import { asksPerson, avatarStateOf, type AgentWithLatest, type Found } from "@server/contract";
+import { BellOff, Circle, CircleAlert, CircleCheck, MessageCircleQuestion, Plus, Search, Settings, StickyNote, Sun, X, type LucideIcon } from "lucide-react-native";
+import { asksPerson, avatarStateOf, type AgentWithLatest, type Commitment, type Fact, type Found, type SearchAll } from "@server/contract";
 import { foundLine, preview } from "@client/messages";
 import { listTime } from "@client/time";
-import { needsYou, summary, today } from "@client/today";
+import { needsYou, today } from "@client/today";
 import { IconButton } from "@/components/IconButton";
 import { AvatarView } from "@/components/AvatarView";
 import { Choices } from "@/components/Choices";
 import { Computer } from "@/components/Computer";
 import { EdgeFade } from "@/components/EdgeFade";
 import { FadingText } from "@/components/FadingText";
+import { Turning } from "@/components/Turning";
 import { confirmDelete, problem } from "@/lib/alerts";
 import { UPDATE, type Behind } from "@/lib/api";
+import { commitmentWords, todayLine } from "@/lib/commitments";
 import { useWorkingLine } from "@/lib/lines";
-import { EASE, HIDE, MOVE, POP_IN, POP_OUT, SHOW } from "@/lib/motion";
-import { changeAgent, findMessages, useAgent, useAgents, useAvatars, useBehind, useOnline } from "@/lib/state";
-import { useSplit, useToday, useWindowControls } from "@/lib/layout";
+import { HIDE, MOVE, POP_IN, POP_OUT, SHOW } from "@/lib/motion";
+import { changeAgent, searchAll, useAgent, useAgents, useAvatars, useBehind, useCommitments, useOnline } from "@/lib/state";
+import { useMinute, useSplit, useToday, useWindowControls } from "@/lib/layout";
 import { openChat, openToday, useChatOnScreen } from "@/lib/push";
 import { useTheme } from "@/lib/theme";
 import { MessageMenuView, type MessageMenuAction } from "../../modules/message-menu/src";
@@ -38,8 +40,10 @@ const BEHIND_NOTE: Record<Behind, string> = {
   app: "Sidebots on your computer is newer than this app. Your agents show here again once it's updated.",
 };
 
-/** A row of the list: an agent, or a message a search found in that agent's chat. */
-type Row = { agent: AgentWithLatest; found?: Found };
+/** A row of the list: an agent, or, in a search, a message found in that agent's chat, a commitment, a fact, or the title over a kind of result. */
+type Row = { id: string } & ({ agent: AgentWithLatest; found?: Found } | { commitment: Commitment } | { fact: Fact } | { title: string });
+
+const NOTHING: SearchAll = { messages: [], facts: [], commitments: [] };
 
 /**
  * The person's agents: the side menu a window of one column keeps them in,
@@ -52,8 +56,9 @@ type Row = { agent: AgentWithLatest; found?: Found };
  * at the list's end, which a tap opens. A person with no agents yet is
  * shown a New agent button. When the computer and the app speak different
  * versions of the contract, a line saying which to update takes the agents'
- * place. While the search field holds text, the list is the agents whose
- * name matches and then the messages that contain it, from every chat. Rows
+ * place. While the search field holds text, the list is what it matches, each
+ * kind under its title: the agents by name, commitments, facts, and the
+ * messages from every chat. Rows
  * slide to their new places as agents move up the list, and fade in and out
  * as they come and go. At the foot is the computer the device has paired
  * with, which opens Settings.
@@ -74,6 +79,7 @@ export function AgentList() {
   const [typed, setTyped] = useState("");
   const search = typed.trim();
   const found = useFound(search);
+  const { messages, facts, commitments } = found ?? NOTHING;
   const [filter, setFilter] = useState<keyof typeof FILTERS>("all");
   const [showHidden, setShowHidden] = useState(false);
   // The agent whose chat is open.
@@ -86,15 +92,20 @@ export function AgentList() {
     ? []
     : search
       ? [
-          ...agents.filter((agent) => agent.name.toLowerCase().includes(search.toLowerCase())).map((agent) => ({ agent })),
-          ...(found ?? []).flatMap((message) => {
-            const agent = agents.find((item) => item.id === message.agent_id);
-            return agent ? [{ agent, found: message }] : [];
-          }),
+          ...titled("Agents", agents.filter((agent) => agent.name.toLowerCase().includes(search.toLowerCase())).map((agent) => ({ id: agent.id, agent }))),
+          ...titled("Commitments", commitments.map((commitment) => ({ id: `commitment-${commitment.id}`, commitment }))),
+          ...titled("Facts", facts.map((fact) => ({ id: `fact-${fact.id}`, fact }))),
+          ...titled(
+            "Messages",
+            messages.flatMap((message) => {
+              const agent = agents.find((item) => item.id === message.agent_id);
+              return agent ? [{ id: message.id, agent, found: message }] : [];
+            }),
+          ),
         ]
       : visible
           .filter((agent) => selected === "all" || (selected === "unread" ? agent.unread > 0 : online && avatarStateOf(agent) === "working"))
-          .map((agent) => ({ agent }));
+          .map((agent) => ({ id: agent.id, agent }));
   const hidden = search || behind || selected !== "all" ? [] : agents.filter((agent) => agent.hidden);
   const agentRow = (agent: AgentWithLatest) => (
     <Animated.View key={agent.id} entering={SHOW} exiting={HIDE}>
@@ -110,7 +121,7 @@ export function AgentList() {
       <LayoutAnimationConfig skipEntering>
         <Animated.FlatList
           data={rows}
-          keyExtractor={(row) => row.found?.id ?? row.agent.id}
+          keyExtractor={(row) => row.id}
           itemLayoutAnimation={MOVE}
           contentInsetAdjustmentBehavior="never"
           contentContainerStyle={{ flexGrow: 1, paddingTop: insets.top + BAR + 4, paddingBottom: 16 }}
@@ -163,12 +174,20 @@ export function AgentList() {
             ) : undefined
           }
           renderItem={({ item }) =>
-            item.found ? (
-              <Animated.View entering={SHOW} exiting={HIDE}>
-                <AgentRow agent={item.agent} found={item.found} search={search} online={online} onPress={() => openChat(item.agent.id, item.found?.id)} />
-              </Animated.View>
-            ) : (
+            "agent" in item && !item.found ? (
               agentRow(item.agent)
+            ) : (
+              <Animated.View entering={SHOW} exiting={HIDE}>
+                {"agent" in item ? (
+                  <AgentRow agent={item.agent} found={item.found} search={search} online={online} onPress={() => openChat(item.agent.id, item.found?.id)} />
+                ) : "commitment" in item ? (
+                  <CommitmentRow commitment={item.commitment} onPress={() => router.push({ pathname: "/commitment", params: { id: item.commitment.id } })} />
+                ) : "fact" in item ? (
+                  <PlainRow icon={StickyNote} title={item.fact.key} line={item.fact.value} onPress={() => router.push({ pathname: "/fact", params: { id: item.fact.id } })} />
+                ) : (
+                  <Text accessibilityRole="header" style={[styles.kind, { color: theme.ink2 }]}>{item.title}</Text>
+                )}
+              </Animated.View>
             )
           }
         />
@@ -229,11 +248,12 @@ function TodayRow({ agents, marked }: { agents: AgentWithLatest[]; marked?: stri
   const theme = useTheme();
   const sections = today(agents, useToday());
   const needs = needsYou(sections);
+  const line = todayLine(sections, useCommitments() ?? [], useMinute());
   return (
     <Pressable
       onPress={openToday}
       accessibilityRole="button"
-      accessibilityLabel={`Today, ${summary(sections)}`}
+      accessibilityLabel={`Today, ${line}`}
       accessibilityState={{ selected: marked !== undefined }}
       style={({ pressed }) => [styles.row, { backgroundColor: marked ?? (pressed ? theme.line : "transparent") }]}>
       <View style={[styles.portrait, styles.today, { backgroundColor: theme.field }]}>
@@ -243,7 +263,7 @@ function TodayRow({ agents, marked }: { agents: AgentWithLatest[]; marked?: stri
         <Text style={[styles.name, { color: theme.ink }]}>Today</Text>
         <View style={styles.bottom}>
           <FadingText numberOfLines={1} style={[styles.preview, { color: needs ? theme.ink : theme.ink2 }]}>
-            {summary(sections)}
+            {line}
           </FadingText>
           {needs ? (
             <Animated.View entering={POP_IN} exiting={POP_OUT} style={[styles.count, { backgroundColor: theme.tint }]}>
@@ -268,20 +288,44 @@ function Notice({ title, note, children }: { title: string; note: string; childr
   );
 }
 
-/** The messages that contain `text`, from every chat of the person's. Null until the server has answered. */
-function useFound(text: string): Found[] | null {
-  const [found, setFound] = useState<{ text: string; messages: Found[] } | null>(null);
+/** Results of a search under the title of their kind, or nothing when there are none. */
+const titled = (title: string, rows: Row[]): Row[] => (rows.length ? [{ id: title, title }, ...rows] : []);
+
+function CommitmentRow({ commitment, onPress }: { commitment: Commitment; onPress: () => void }) {
+  const { who, when } = commitmentWords(commitment, useMinute());
+  return <PlainRow icon={commitment.status === "done" ? CircleCheck : Circle} title={commitment.title} line={[who, when].filter(Boolean).join(" · ") || "No due date"} onPress={onPress} />;
+}
+
+/** A commitment or a fact as a result: its icon where an agent has its avatar, what it is, and a line about it. */
+function PlainRow({ icon: Icon, title, line, onPress }: { icon: LucideIcon; title: string; line: string; onPress: () => void }) {
+  const theme = useTheme();
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" style={({ pressed }) => [styles.row, { backgroundColor: pressed ? theme.line : "transparent" }]}>
+      <View style={styles.portrait}>
+        <Icon size={24} strokeWidth={2} color={theme.ink2} />
+      </View>
+      <View style={[styles.body, styles.plainBody]}>
+        <Text numberOfLines={2} style={[styles.name, { color: theme.ink }]}>{title}</Text>
+        <Text numberOfLines={2} style={[styles.plainLine, { color: theme.ink2 }]}>{line}</Text>
+      </View>
+    </Pressable>
+  );
+}
+
+/** The messages, commitments and facts that contain `text`. Null until the server has answered. */
+function useFound(text: string): SearchAll | null {
+  const [found, setFound] = useState<{ text: string; all: SearchAll } | null>(null);
   useEffect(() => {
     if (!text) return;
     let current = true;
-    const keep = (messages: Found[]) => current && setFound({ text, messages });
-    const timer = setTimeout(() => findMessages(text).then(keep, () => keep([])), SEARCH_DELAY_MS);
+    const keep = (all: SearchAll) => current && setFound({ text, all });
+    const timer = setTimeout(() => searchAll(text).then(keep, () => keep(NOTHING)), SEARCH_DELAY_MS);
     return () => {
       current = false;
       clearTimeout(timer);
     };
   }, [text]);
-  return found?.text === text ? found.messages : null;
+  return found?.text === text ? found.all : null;
 }
 
 /**
@@ -303,17 +347,6 @@ function AgentActions({ agent, children }: { agent: AgentWithLatest; children: R
     <MessageMenuView actions={actions} onAction={({ nativeEvent }) => act(nativeEvent.id)}>
       {children}
     </MessageMenuView>
-  );
-}
-
-/** The arrow by Hidden, which turns down as the hidden agents open and back as they close. */
-function Turning({ open }: { open: boolean }) {
-  const theme = useTheme();
-  const turn = useAnimatedStyle(() => ({ transform: [{ rotate: withTiming(open ? "90deg" : "0deg", EASE) }] }));
-  return (
-    <Animated.View style={turn}>
-      <ChevronRight size={16} color={theme.ink2} />
-    </Animated.View>
   );
 }
 
@@ -410,6 +443,9 @@ const styles = StyleSheet.create({
   hiddenText: { fontSize: 15 },
   today: { height: 48, borderRadius: 24 },
   todayBody: { minHeight: 68 },
+  plainBody: { minHeight: 68, gap: 3 },
+  plainLine: { fontSize: 15, lineHeight: 20 },
+  kind: { fontSize: 14, fontWeight: "600", paddingHorizontal: 20, paddingTop: 14, paddingBottom: 2 },
   time: { maxWidth: "52%", fontSize: 13, fontVariant: ["tabular-nums"] },
   bottom: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 5 },
   preview: { flex: 1, fontSize: 15, lineHeight: 20 },

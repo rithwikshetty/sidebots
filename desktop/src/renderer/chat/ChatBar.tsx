@@ -1,4 +1,4 @@
-import { BellOff, CalendarClock, ChevronDown, Ellipsis, Sparkles } from "lucide-react";
+import { BellOff, CalendarClock, ChevronDown, Ellipsis, Pin, Sparkles } from "lucide-react";
 import { avatarStateOf, type AgentWithLatest } from "@server/contract.ts";
 import { problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
@@ -14,7 +14,8 @@ import { CallControls } from "./CallControls.tsx";
 /**
  * The top of a chat: the agent's avatar acting out how it is, and its name,
  * which open the agent in the panel, the voice call with it, and a menu of
- * what can be done to it: a fresh start, mute, hide and delete.
+ * what can be done to it: its pinned messages, a fresh start, mute, hide and
+ * delete.
  */
 export function ChatBar({ agent }: { agent: AgentWithLatest }) {
   const online = useOnline();
@@ -53,6 +54,7 @@ export function ChatBar({ agent }: { agent: AgentWithLatest }) {
         align="end"
         trigger={<IconButton icon={Ellipsis} label="Chat menu" data-testid="chat-menu" />}
         entries={[
+          { label: "Pinned messages", icon: Pin, onSelect: () => openPanel({ kind: "pins", agentId: agent.id }) },
           {
             label: "Fresh start",
             note: "Clears what the agent has in mind. Your chat and its memory stay.",

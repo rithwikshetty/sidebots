@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View, type ListViewToken } from "react-native";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KeyboardChatScrollView, KeyboardController, KeyboardEvents, KeyboardStickyView } from "react-native-keyboard-controller";
 import Animated, { FadeOut, useSharedValue } from "react-native-reanimated";
-import { ChevronRight, Reply, X } from "lucide-react-native";
+import { ChevronRight, Ellipsis, Pin, Reply, X } from "lucide-react-native";
 import { asksPerson, avatarStateOf, betweenAgents, exchanges, isSuggestion, type AgentWithLatest, type Ask, type AskReply, type Job, type Message, type Question } from "@server/contract";
 import { standingOf } from "@client/exchanges";
 import { fileName, fitsInMessage, isImage, isPage, MAX_FILES, SIZE_LIMIT_NOTICE } from "@client/files";
@@ -37,8 +37,9 @@ import { useWorkingLine } from "@/lib/lines";
 import { startCall, useVoice, voice } from "@/lib/voice";
 import { HIDE, MOVE, SHOW, arrive } from "@/lib/motion";
 import { askForPush, showChatOnScreen, unreadOf, useOpenChat, type OpenChat } from "@/lib/push";
-import { answerAsk, backToNewest, connect, freshStart, loadAbout, loadMessages, loadOlder, markRead, newestPage, resend, send, stop, updateDraft, useAbout, useAgent, useAgents, useChatColor, useDraft, useHole, useMessages, useOnline, useOutgoing } from "@/lib/state";
+import { answerAsk, backToNewest, connect, freshStart, loadAbout, loadMessages, loadOlder, markRead, newestPage, resend, send, stop, togglePin, updateDraft, useAbout, useAgent, useAgents, useChatColor, useDraft, useHole, useMessages, useOnline, useOutgoing } from "@/lib/state";
 import { ChatColor, type Theme, useTheme } from "@/lib/theme";
+import { MessageMenuView } from "../../../modules/message-menu/src";
 import { ScrollWaitsForMenuSwipe } from "../../../modules/side-menu-swipe/src";
 
 export default function Chat() {
@@ -390,6 +391,7 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
         onAbout={() => router.push(`/agent/${agent.id}`)}
         onCall={() => startCall(agent.id)}
         onJobs={() => router.push({ pathname: "/agent/[id]", params: { id: agent.id, tab: "jobs" } })}
+        onPins={() => router.push({ pathname: "/pins", params: { agent: agent.id } })}
         onFreshStart={() => void freshStart(agent.id).catch((failure) => problem("Couldn't start fresh", failure))}
       />
       <CallBar agentId={agent.id} />
@@ -490,8 +492,11 @@ function Row({ message, openedAt, flashing, surfaced, children }: { message: Mes
 }
 
 /**
- * A message in the chat. A swipe left on it replies to it. `quoted` is the
- * message it answers, when it answers one the app has.
+ * A message in the chat. A swipe left on it replies to it, and its menu
+ * offers Reply, Copy text and Pin: the agent's opens from the dots by its
+ * name, and the person's from holding it. A pinned message says so under it,
+ * which opens the chat's pins. `quoted` is the message it answers, when it
+ * answers one the app has.
  */
 function Bubble({
   message,
@@ -516,6 +521,7 @@ function Bubble({
   onReply: () => void;
   onResend: () => void;
 }) {
+  const router = useRouter();
   if (message.switched) return <SwitchNotice message={message} switched={message.switched} />;
   if (message.sender === "sidebots") return <Text style={[styles.note, { color: theme.ink2 }]}>{message.body}</Text>;
   const mine = message.sender === "person";
@@ -523,10 +529,31 @@ function Bubble({
   const shown = message.attachments.map((path) => ({ ...attachment(message.agent_id, path), name: fileName(path) }));
   // A page is the agent's to send. An HTML file from the person is a file, as it is to the agent.
   const drawn = (item: Shown) => !mine && isPage(item.name);
+  const menu = {
+    actions: [
+      { id: "reply", title: "Reply", systemImage: "arrowshape.turn.up.left" },
+      ...(message.body ? [{ id: "copy", title: "Copy text", systemImage: "doc.on.doc", copies: message.body }] : []),
+      message.pinned ? { id: "pin", title: "Unpin", systemImage: "pin.slash" } : { id: "pin", title: "Pin", systemImage: "pin" },
+    ],
+    onAction: ({ nativeEvent }: { nativeEvent: { id: string } }) => {
+      if (nativeEvent.id === "reply") return onReply();
+      if (nativeEvent.id !== "pin") return;
+      haptics.select();
+      togglePin(agent.id, message.id, !message.pinned).catch((failure) => problem(message.pinned ? "Couldn't unpin it" : "Couldn't pin it", failure));
+    },
+  };
   return (
     <SwipeToReply onReply={onReply}>
       <View style={mine ? styles.mine : styles.theirs}>
-        {mine || from || isSuggestion(message) ? null : <Byline agent={agent} job={job} time={message.created_at} />}
+        {mine || from || isSuggestion(message) ? null : (
+          <Byline agent={agent} job={job} time={message.created_at}>
+            <MessageMenuView {...menu} opensOnTap label="More for this message" style={styles.more}>
+              <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
+                <Ellipsis size={18} color={theme.ink2} />
+              </View>
+            </MessageMenuView>
+          </Byline>
+        )}
         <Sent
           body={message.body}
           quote={message.reply_to ? (quoted ? preview(quoted) : "An earlier message") : undefined}
@@ -534,6 +561,7 @@ function Bubble({
           pages={shown.filter(drawn)}
           files={shown.filter((item) => !isImage(item.name) && !drawn(item))}
           mine={mine}
+          held={mine ? menu : undefined}
           theme={theme}
           asked={message.question ?? undefined}
           from={from}
@@ -548,6 +576,19 @@ function Bubble({
           </Animated.View>
         ) : receipt ? (
           <Receipt message={message} theme={theme} />
+        ) : null}
+        {message.pinned ? (
+          <Animated.View entering={SHOW} exiting={HIDE}>
+            <Pressable
+              onPress={() => router.push({ pathname: "/pins", params: { agent: agent.id } })}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityHint="Opens the pinned messages"
+              style={({ pressed }) => [styles.pinned, { opacity: pressed ? 0.5 : 1 }]}>
+              <Pin size={12} strokeWidth={2.25} color={theme.ink2} />
+              <Text style={[styles.pinnedText, { color: theme.ink2 }]}>Pinned</Text>
+            </Pressable>
+          </Animated.View>
         ) : null}
       </View>
     </SwipeToReply>
@@ -665,7 +706,8 @@ function AnswerField({ question, sending, answer }: { question: Question; sendin
   );
 }
 
-function Sent({ body, quote, photos, pages = [], files, mine, theme, asked, from, place, foot }: { body: string; quote?: string; photos: Shown[]; pages?: Shown[]; files: Shown[]; mine: boolean; theme: Theme; asked?: Question; from?: string; place?: Stacked; foot?: ReactNode }) {
+/** What a message holds. `held` is the menu that holding the person's words opens. */
+function Sent({ body, quote, photos, pages = [], files, mine, held, theme, asked, from, place, foot }: { body: string; quote?: string; photos: Shown[]; pages?: Shown[]; files: Shown[]; mine: boolean; held?: Pick<ComponentProps<typeof MessageMenuView>, "actions" | "onAction">; theme: Theme; asked?: Question; from?: string; place?: Stacked; foot?: ReactNode }) {
   const quiet = mine ? theme.ink : theme.ink2;
   const content = (
     <>
@@ -677,7 +719,7 @@ function Sent({ body, quote, photos, pages = [], files, mine, theme, asked, from
       {asked ? (
         <AskCard question={asked} from={from} place={place} />
       ) : body && mine ? (
-        <Text selectable style={[styles.text, { color: theme.ink }]}>{body}</Text>
+        <Text style={[styles.text, { color: theme.ink }]}>{body}</Text>
       ) : body ? (
         <Markdown text={body} on="page" />
       ) : null}
@@ -695,7 +737,9 @@ function Sent({ body, quote, photos, pages = [], files, mine, theme, asked, from
       ))}
       {body || quote || asked ? (
         mine ? (
-          <ChatBubble mine muted>{content}</ChatBubble>
+          <MessageMenuView actions={[]} onAction={() => {}} {...held} style={styles.held}>
+            <ChatBubble mine muted>{content}</ChatBubble>
+          </MessageMenuView>
         ) : (
           <View style={[styles.reply, asked?.kind === "work" && [styles.suggestion, { borderLeftColor: theme.tintInk }]]}>{content}</View>
         )
@@ -734,6 +778,11 @@ const styles = StyleSheet.create({
   mine: { alignItems: "flex-end", marginTop: 20, gap: 4 },
   theirs: { alignItems: "flex-start", marginTop: 20, gap: 8 },
   reply: { alignSelf: "stretch" },
+  held: { maxWidth: "85%" },
+  // The dots' target reaches past the line they sit on.
+  more: { width: 44, height: 44, marginVertical: -10, marginRight: -13, alignItems: "center", justifyContent: "center" },
+  pinned: { flexDirection: "row", alignItems: "center", gap: 4, marginHorizontal: 4 },
+  pinnedText: { fontSize: 12, lineHeight: 16 },
   suggestion: { borderLeftWidth: 2, paddingLeft: 14 },
   pending: { opacity: PENDING_OPACITY },
   text: { fontSize: 16, lineHeight: 23 },

@@ -7,7 +7,8 @@ import { listTime } from "@client/time";
 import { AvatarView } from "@/components/AvatarView";
 import { useTheme } from "@/lib/theme";
 
-export function Byline({ agent, job, time }: { agent: AgentWithLatest; job?: Job; time: number }) {
+/** Who sent a message, or the job it came from, and when, with the message's menu at the right. */
+export function Byline({ agent, job, time, children }: { agent: AgentWithLatest; job?: Job; time: number; children?: ReactNode }) {
   const theme = useTheme();
   const router = useRouter();
   return (
@@ -31,6 +32,7 @@ export function Byline({ agent, job, time }: { agent: AgentWithLatest; job?: Job
         </>
       )}
       <Text style={[styles.time, { color: theme.ink2 }]}>{listTime(time, time)}</Text>
+      <View style={!job && styles.end}>{children}</View>
     </View>
   );
 }
@@ -45,9 +47,10 @@ const styles = StyleSheet.create({
   byline: { flexDirection: "row", alignItems: "center", gap: 8, alignSelf: "stretch" },
   name: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
   time: { fontSize: 13, fontVariant: ["tabular-nums"] },
+  end: { marginLeft: "auto" },
   job: { flexDirection: "row", alignItems: "center", gap: 8, marginRight: "auto", flexShrink: 1, minHeight: 30 },
   jobTitle: { fontSize: 20, lineHeight: 26, fontWeight: "600", letterSpacing: -0.55, flexShrink: 1 },
-  user: { maxWidth: "85%", paddingHorizontal: 14, paddingVertical: 9, borderRadius: 18, borderCurve: "continuous" },
+  user: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 18, borderCurve: "continuous" },
   bubble: { maxWidth: "80%", paddingHorizontal: 14, paddingVertical: 10, borderRadius: 20, borderCurve: "continuous" },
   mine: { borderBottomRightRadius: 6 },
   theirs: { maxWidth: "92%", borderBottomLeftRadius: 6 },

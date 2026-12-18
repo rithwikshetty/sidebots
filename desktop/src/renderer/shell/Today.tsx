@@ -1,14 +1,16 @@
 import { useState, type CSSProperties } from "react";
 import { Check, ChevronRight } from "lucide-react";
 import { avatarStateOf } from "@server/contract.ts";
-import { dateLine, itemTime, quickStart, summary, today, type Jump, type SectionId, type StartStep, type TodayItem } from "@client/today.ts";
+import { dateLine, itemTime, quickStart, today, type Jump, type SectionId, type StartStep, type TodayItem, type TodaySection } from "@client/today.ts";
 import { cn } from "../lib/cn.ts";
-import { useAgents, useAvatars, useBehind, useChatColor, useConnections, useOnline } from "../lib/store.ts";
+import { todayLine } from "../lib/commitments.ts";
+import { useAgents, useAvatars, useBehind, useChatColor, useCommitments, useConnections, useOnline } from "../lib/store.ts";
 import { openChat, openNewAgent, openPanel, openSettings } from "../lib/view.ts";
-import { useToday } from "../lib/window.ts";
+import { useMinute, useToday } from "../lib/window.ts";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Button } from "../ui/Button.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { Commitments } from "./Commitments.tsx";
 import { Mascot } from "./Screens.tsx";
 import { TopBar } from "./TopBar.tsx";
 
@@ -28,6 +30,8 @@ export function Today() {
   const connections = useConnections();
   const online = useOnline();
   const day = useToday();
+  const now = useMinute();
+  const commitments = useCommitments();
   const sections = today(agents, day);
   const [startHidden, setStartHidden] = useState(() => localStorage.getItem(START_HIDDEN_KEY) === "1");
   const steps = quickStart(agents, connections);
@@ -36,6 +40,20 @@ export function Today() {
     localStorage.setItem(START_HIDDEN_KEY, "1");
     setStartHidden(true);
   };
+
+  const listed = (section: TodaySection) => (
+    <section key={section.id} aria-label={section.title} data-testid={`today-${section.id}`} className="flex flex-col gap-0.5">
+      <h2 className="mb-1 flex items-center gap-1.5 px-3 text-xs font-semibold text-ink2">
+        {section.title}
+        <span className="text-ink3 tabular-nums">{section.items.length}</span>
+      </h2>
+      {section.items.map((item) => (
+        <ItemRow key={item.key} item={item} stateInk={STATE_INK[section.id]} online={online} time={itemTime(item, day)} />
+      ))}
+    </section>
+  );
+  // What the person owes and waits on comes after what their agents need from them, and before what the agents do by themselves.
+  const needs = (section: TodaySection) => section.id === "decide" || section.id === "failed";
 
   return (
     <section className="flex h-full flex-col" data-testid="no-chat" aria-label="Today">
@@ -58,20 +76,12 @@ export function Today() {
               <p className="text-sm text-ink2">{dateLine(day)}</p>
               <h1 className="text-figure font-semibold tracking-tight">Today</h1>
               <p className="text-sm text-ink2" data-testid="today-summary">
-                {summary(sections)}
+                {todayLine(sections, commitments ?? [], now)}
               </p>
             </header>
-            {sections.map((section) => (
-              <section key={section.id} aria-label={section.title} data-testid={`today-${section.id}`} className="flex flex-col gap-0.5">
-                <h2 className="mb-1 flex items-center gap-1.5 px-3 text-xs font-semibold text-ink2">
-                  {section.title}
-                  <span className="text-ink3 tabular-nums">{section.items.length}</span>
-                </h2>
-                {section.items.map((item) => (
-                  <ItemRow key={item.key} item={item} stateInk={STATE_INK[section.id]} online={online} time={itemTime(item, day)} />
-                ))}
-              </section>
-            ))}
+            {sections.filter(needs).map(listed)}
+            <Commitments agents={agents} now={now} />
+            {sections.filter((section) => !needs(section)).map(listed)}
             {sections.length === 0 ? <p className="px-3 text-sm text-pretty text-ink2">What your agents ask, finish and have on next shows here as it comes.</p> : null}
             {starting ? <GetStarted steps={steps} firstAgent={agents.find((agent) => !agent.hidden)?.id ?? agents[0]?.id} onHide={hideStart} /> : null}
           </div>

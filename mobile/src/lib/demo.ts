@@ -18,12 +18,17 @@ import {
   type Agent,
   type AgentWithLatest,
   type Avatar,
+  type Commitment,
+  type CommitmentInput,
+  type CommitmentPatch,
+  type Fact,
   type Found,
   type Job,
   type JobFields,
   type Message,
   type Paired,
   type Schedule,
+  type SearchAll,
   type Sender,
   type Status,
   type StreamEvent,
@@ -130,6 +135,22 @@ const CAST: Cast[] = [
     ],
   },
 ];
+// What Alex has promised and waits on, with the agent that tracked each and when it is due, from now. The first came up in its agent's last message.
+const PROMISES: { title: string; by: string; owner: Commitment["owner"]; who?: string; due?: number; notes?: string; status?: Commitment["status"]; back?: number; said?: true }[] = [
+  { title: "Call the celebrant back", by: "Ruby", owner: "me", who: "the celebrant", due: -2 * HOUR, said: true },
+  { title: "Contract from the photographer", by: "Theo", owner: "other", who: "the photographer", due: 2 * DAY, notes: "$3,400 for the day, travel included." },
+  { title: "Pick a flat to inspect on Saturday", by: "Maya", owner: "me", who: "Sam", due: DAY },
+  { title: "Send the caterer the final numbers", by: "Theo", owner: "me", who: "the caterer", status: "snoozed", back: 3 * DAY },
+  { title: "Book the cake tasting", by: "Theo", owner: "me", status: "done" },
+];
+// What the agents know about Alex, with the one that saved each.
+const KNOWN: [category: Fact["category"], key: string, value: string, by: string][] = [
+  ["preference", "Flat", "Two bedrooms in Brunswick, under $650 a week. A garden is a bonus.", "Maya"],
+  ["preference", "Flights", "Aisle seat, and never before 8am.", "Ruby"],
+  ["person", "Sam", "Alex's partner. They're getting married in December.", "Theo"],
+  ["project", "Wedding budget", "$38,000, with $9,200 still to spend.", "Leo"],
+  ["routine", "Groceries", "A big shop on Sundays, before lunch.", "Leo"],
+];
 // What every agent here replies, in turn. None of them does any work.
 const REPLIES = [
   "This is the demo computer, so I can't do real work. On your own computer I'd do what you asked, and text you back when it was done.",
@@ -142,6 +163,8 @@ const TOKENS_A_DOLLAR = 600_000;
 let agents: Agent[] = [];
 let chats: Record<string, Message[]> = {};
 let abouts: Record<string, About> = {};
+let commitments: Commitment[] = [];
+let facts: Fact[] = [];
 // The phone's event stream, while it listens.
 const hearing = new Set<(event: StreamEvent) => void>();
 let made = 0;
@@ -151,6 +174,17 @@ let taken = 0;
 /** A job as it is made, which has never run. */
 function job(agentId: string, id: string, fields: JobFields, createdAt: number, now: number): Job {
   return { id, agent_id: agentId, ...fields, next_at: nextRun(fields.schedule, now), created_at: createdAt, last_run_at: null, last_run_status: "never", last_run_error: null, run_count: 0 };
+}
+
+function commitment({ title, owner = "me", counterparty = null, due_at = null, notes = null }: CommitmentInput, at: number): Commitment {
+  return { id: `commitment-${++made}`, person_id: "demo", agent_id: null, title, owner, counterparty, due_at, status: "open", snoozed_until: null, notes, source_message_id: null, created_at: at, updated_at: at };
+}
+
+/** Keeps a fact in place of the one with its id, and of any other of its kind that has its name. */
+function keepFact(fact: Fact): Fact {
+  const same = (each: Fact) => each.id === fact.id || (each.category === fact.category && each.key.toLowerCase() === fact.key.toLowerCase());
+  facts = [...facts.filter((each) => !same(each)), fact];
+  return fact;
 }
 
 function message(agentId: string, sender: Sender, body: string, at: number, status: Status = "done"): Message {
@@ -225,6 +259,17 @@ function start(): void {
     const brief = abouts[agent.id].jobs.find((job) => job.title === "Morning brief");
     if (brief) chats[agent.id][0].job_id = brief.id;
   }
+  const named = (name: string) => agents.find((agent) => agent.name === name)!;
+  commitments = PROMISES.map(({ title, by, owner, who = null, due, notes = null, status = "open", back, said }) => ({
+    ...commitment({ title, owner, counterparty: who, due_at: due === undefined ? null : now + due, notes }, now - HOUR),
+    agent_id: named(by).id,
+    status,
+    snoozed_until: back === undefined ? null : now + back,
+    source_message_id: said ? chats[named(by).id].at(-1)!.id : null,
+  }));
+  facts = KNOWN.map(([category, key, value, by], index) => ({ id: `fact-${index}`, person_id: "demo", category, key, value, source_agent_id: named(by).id, updated_at: now - (index + 1) * DAY }));
+  // The photographer's quote, to find again.
+  chats[named("Theo").id].at(-1)!.pinned = true;
 }
 start();
 
@@ -249,6 +294,10 @@ function tell(agent: Agent, said: Message | null): void {
   if (said) agent.chat_changes++;
   hearing.forEach((hear) => hear({ message: said, agent: shown(agent) }));
 }
+
+/** Says on the event stream how the commitments, or the facts, now stand. */
+const tellCommitments = () => hearing.forEach((hear) => hear({ commitments }));
+const tellFacts = () => hearing.forEach((hear) => hear({ facts }));
 
 /** Takes a message from the person, which its agent reads and then replies to. `replyTo` is the message it answers, when it answers one. */
 function take(agent: Agent, body: string, replyTo: string | null): Message {
@@ -303,6 +352,16 @@ function found(text: string): Found[] {
     .sort((a, b) => b.created_at - a.created_at);
 }
 
+function foundAll(text: string): SearchAll {
+  const wanted = text.toLowerCase();
+  const has = (...words: (string | null)[]) => words.some((each) => each?.toLowerCase().includes(wanted));
+  return {
+    messages: found(text),
+    facts: facts.filter((each) => has(each.key, each.value, each.category)),
+    commitments: commitments.filter((each) => has(each.title, each.counterparty, each.notes)),
+  };
+}
+
 const answer = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { [CONTRACT_HEADER]: String(CONTRACT_VERSION) } });
 const refuse = () => answer({ error: "The demo computer doesn't do that." }, 400);
 
@@ -349,7 +408,9 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
   const agent = agents.find((each) => each.id === agentId);
   if (agentId && !agent) return answer({ error: "That agent is gone." }, 404);
   const body = typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, never>) : init.body;
-  switch (`${init.method ?? "GET"} ${agent ? `/agents/:id${rest.replace(/^\/jobs\/[^/]+/, "/jobs/:job")}` : pathname}`) {
+  const [, kind, keptId] = /^\/(commitments|facts)\/([^/]+)$/.exec(pathname) ?? [];
+  const route = agent ? `/agents/:id${rest.replace(/^\/jobs\/[^/]+/, "/jobs/:job").replace(/^\/messages\/[^/]+/, "/messages/:message")}` : kind ? `/${kind}/:id` : pathname;
+  switch (`${init.method ?? "GET"} ${route}`) {
     case "POST /pair": {
       start();
       // The phone keeps a notification key for every computer. This one sends no notifications.
@@ -378,11 +439,47 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
     case "GET /search":
       return answer(found(searchParams.get("text") ?? ""));
     case "GET /search/all":
-      return answer({ messages: found(searchParams.get("text") ?? ""), facts: [], commitments: [] });
+      return answer(foundAll(searchParams.get("text") ?? ""));
     case "GET /commitments":
-      return answer([]);
+      return answer(commitments);
+    case "POST /commitments": {
+      const added = commitment(body as CommitmentInput, Date.now());
+      commitments = [...commitments, added];
+      tellCommitments();
+      return answer(added, 201);
+    }
+    case "PATCH /commitments/:id": {
+      const before = commitments.find((each) => each.id === keptId);
+      if (!before) return answer({ error: "No such commitment." }, 404);
+      const changed: Commitment = { ...before, ...(body as CommitmentPatch), updated_at: Date.now() };
+      if (changed.status !== "snoozed") changed.snoozed_until = null;
+      commitments = commitments.map((each) => (each === before ? changed : each));
+      tellCommitments();
+      return answer(changed);
+    }
+    case "DELETE /commitments/:id":
+      commitments = commitments.filter((each) => each.id !== keptId);
+      tellCommitments();
+      return answer({});
     case "GET /facts":
-      return answer([]);
+      return answer(facts);
+    case "POST /facts": {
+      const fields = body as Pick<Fact, "category" | "key" | "value">;
+      const added = keepFact({ ...fields, id: `fact-${++made}`, person_id: "demo", source_agent_id: null, updated_at: Date.now() });
+      tellFacts();
+      return answer(added, 201);
+    }
+    case "PATCH /facts/:id": {
+      const before = facts.find((each) => each.id === keptId);
+      if (!before) return answer({ error: "No such fact." }, 404);
+      const changed = keepFact({ ...before, ...(body as Partial<Fact>), updated_at: Date.now() });
+      tellFacts();
+      return answer(changed);
+    }
+    case "DELETE /facts/:id":
+      facts = facts.filter((each) => each.id !== keptId);
+      tellFacts();
+      return answer({});
     case "PUT /push-token":
     case "DELETE /device":
       return answer({});
@@ -400,6 +497,16 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
       const said = (field: string) => form.getAll(field)[0] as string | undefined;
       if (form.getAll("files").length) return answer({ error: "The demo computer takes no photos or files. Send the words by themselves." }, 400);
       return answer(take(agent!, said("body") ?? "", said("replyTo") ?? null), 201);
+    }
+    case "GET /agents/:id/pinned":
+      return answer(chats[agent!.id].filter((each) => each.pinned).reverse());
+    case "POST /agents/:id/messages/:message/pin":
+    case "DELETE /agents/:id/messages/:message/pin": {
+      const said = chats[agent!.id].find((each) => rest === `/messages/${each.id}/pin`);
+      if (!said) return answer({ error: "No such message." }, 404);
+      said.pinned = init.method === "POST";
+      tell(agent!, said);
+      return answer(said);
     }
     case "POST /agents/:id/read":
       agent!.read_at = Date.now();
@@ -424,6 +531,10 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
     case "DELETE /agents/:id":
       agents = agents.filter((each) => each !== agent);
       hearing.forEach((hear) => hear({ deleted: agent!.id }));
+      commitments = commitments.map((each) => (each.agent_id === agentId ? { ...each, agent_id: null } : each));
+      facts = facts.map((each) => (each.source_agent_id === agentId ? { ...each, source_agent_id: null } : each));
+      tellCommitments();
+      tellFacts();
       return answer({});
     case "POST /agents/:id/jobs":
     case "PATCH /agents/:id/jobs/:job": {

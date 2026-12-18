@@ -9,6 +9,7 @@ struct MessageMenuAction: Record {
   @Field var checked: Bool = false
   @Field var disabled: Bool = false
   @Field var destructive: Bool = false
+  @Field var copies: String?
   @Field var children: [MessageMenuAction]?
   @Field var group: String?
 }
@@ -135,6 +136,7 @@ final class MessageMenuView: ExpoView, UIContextMenuInteractionDelegate {
       return menu
     }
     let element = UIAction(title: action.title, subtitle: action.subtitle, image: image) { [weak self] _ in
+      if let text = action.copies { UIPasteboard.general.string = text }
       self?.choose(action.id)
     }
     element.state = action.checked ? .on : .off

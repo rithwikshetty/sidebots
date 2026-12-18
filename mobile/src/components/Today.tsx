@@ -6,17 +6,19 @@ import Storage from "expo-sqlite/kv-store";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Check, ChevronLeft, Plus } from "lucide-react-native";
 import { avatarStateOf } from "@server/contract";
-import { dateLine, itemTime, quickStart, summary, today, type Jump, type SectionId, type StartStep, type TodayItem } from "@client/today";
+import { dateLine, itemTime, quickStart, today, type Jump, type SectionId, type StartStep, type TodayItem, type TodaySection } from "@client/today";
 import { AvatarView } from "@/components/AvatarView";
+import { Commitments } from "@/components/Commitments";
 import { EdgeFade } from "@/components/EdgeFade";
 import { FadingText } from "@/components/FadingText";
 import { Section } from "@/components/Section";
 import { TextButton } from "@/components/TextButton";
 import { UPDATE } from "@/lib/api";
+import { todayLine } from "@/lib/commitments";
 import { HIDE, POP_IN, POP_OUT, SHOW } from "@/lib/motion";
-import { useSideMenu, useSplit, useToday, useWindowControls } from "@/lib/layout";
+import { useMinute, useSideMenu, useSplit, useToday, useWindowControls } from "@/lib/layout";
 import { openChat, unreadOf } from "@/lib/push";
-import { useAgents, useAvatars, useBehind, useConnections, useOnline } from "@/lib/state";
+import { useAgents, useAvatars, useBehind, useCommitments, useConnections, useOnline } from "@/lib/state";
 import { useTheme, type Theme } from "@/lib/theme";
 import { ScrollWaitsForMenuSwipe } from "../../modules/side-menu-swipe/src";
 
@@ -38,6 +40,8 @@ export function Today() {
   const loaded = useAvatars().length > 0;
   const connections = useConnections();
   const day = useToday();
+  const now = useMinute();
+  const commitments = useCommitments();
   const sections = today(agents, day);
   const [startHidden, setStartHidden] = useState(() => Storage.getItemSync(START_HIDDEN) === "1");
   const steps = quickStart(agents, connections);
@@ -53,6 +57,15 @@ export function Today() {
     else openChat(jump.agentId, jump.messageId);
   };
   const first = agents.find((agent) => !agent.hidden) ?? agents[0];
+  const listed = (section: TodaySection) => (
+    <Section key={section.id} title={section.title}>
+      {section.items.map((item) => (
+        <ItemRow key={item.key} item={item} ink={stateInk(theme, section.id)} online={online} time={itemTime(item, day)} onPress={() => go(item.jump)} />
+      ))}
+    </Section>
+  );
+  // What the person owes and waits on comes after what their agents need from them, and before what the agents do by themselves.
+  const needs = (section: TodaySection) => section.id === "decide" || section.id === "failed";
 
   let body: ReactNode = null;
   if (behind) body = split ? null : <Notice title={UPDATE[behind]} note="Your agents show here again once it's updated." />;
@@ -73,15 +86,11 @@ export function Today() {
           <Text accessibilityRole="header" style={[styles.title, { color: theme.ink }]}>
             Today
           </Text>
-          <FadingText style={[styles.summary, { color: theme.ink2 }]}>{summary(sections)}</FadingText>
+          <FadingText style={[styles.summary, { color: theme.ink2 }]}>{todayLine(sections, commitments ?? [], now)}</FadingText>
         </View>
-        {sections.map((section) => (
-          <Section key={section.id} title={section.title}>
-            {section.items.map((item) => (
-              <ItemRow key={item.key} item={item} ink={stateInk(theme, section.id)} online={online} time={itemTime(item, day)} onPress={() => go(item.jump)} />
-            ))}
-          </Section>
-        ))}
+        {sections.filter(needs).map(listed)}
+        <Commitments agents={agents} now={now} />
+        {sections.filter((section) => !needs(section)).map(listed)}
         {sections.length === 0 ? <Text style={[styles.quiet, { color: theme.ink2 }]}>What your agents ask, finish and have on next shows here as it comes.</Text> : null}
         {starting ? (
           <GetStarted

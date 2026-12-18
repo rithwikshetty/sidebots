@@ -1,6 +1,6 @@
 // The window: where the app stands with the server on this computer, and once
 // it is ready, the agents and their chats, with Settings and the new agent
-// dialog over them. Once the window holds a copy of the agents, it keeps
+// and commitment dialogs over them. Once the window holds a copy of the agents, it keeps
 // showing them while the server is out of reach or starting, as the phone
 // does, and only nobody set up or another version of the contract takes their
 // place. Someone the computer has just set up is first shown the steps that
@@ -11,6 +11,7 @@ import { useNotifications } from "./lib/notify.ts";
 import { useAvatars, useConnection } from "./lib/store.ts";
 import { useOpenChat } from "./lib/view.ts";
 import { Settings } from "./settings/Settings.tsx";
+import { CommitmentDialog } from "./shell/CommitmentDialog.tsx";
 import { Frame } from "./shell/Frame.tsx";
 import { NewAgent } from "./shell/NewAgent.tsx";
 import { Failed, Setup, Starting } from "./shell/Screens.tsx";
@@ -48,6 +49,7 @@ function Ready() {
     <>
       {welcome && !chat ? <Welcome onNobody={() => setWelcome(false)} /> : <Frame />}
       <NewAgent />
+      <CommitmentDialog />
       <Settings />
     </>
   );

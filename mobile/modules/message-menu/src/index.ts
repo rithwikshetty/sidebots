@@ -15,6 +15,8 @@ export type MessageMenuAction = {
   disabled?: boolean;
   /** Draws it in red, as for a Delete. */
   destructive?: boolean;
+  /** Text that choosing it puts on the clipboard. */
+  copies?: string;
   /** Opens these as a submenu instead of being chosen itself. */
   children?: MessageMenuAction[];
   /** Consecutive actions with the same group sit together between separators. */

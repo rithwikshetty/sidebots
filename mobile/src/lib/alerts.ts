@@ -1,8 +1,8 @@
 import { Alert } from "react-native";
-import type { Agent, Connected, Job } from "@server/contract";
+import type { Agent, Commitment, Connected, Fact, Job } from "@server/contract";
 import { deleteConfirmation, deleteJobConfirmation, removeConnectionConfirmation } from "@client/confirmations";
 import { disconnect } from "./api";
-import { deleteAgent, removeConnection, removeJob } from "./state";
+import { deleteAgent, deleteCommitment, deleteFact, removeConnection, removeJob } from "./state";
 
 /** Tells the person something didn't work, with the reason when there is one. */
 export function problem(title: string, failure: unknown): void {
@@ -32,6 +32,22 @@ export function confirmDeleteJob(job: Job, onDeleted: () => void): void {
       style: "destructive",
       onPress: () => void removeJob(job.agent_id, job.id).then(onDeleted, (failure) => problem(failed, failure)),
     },
+  ]);
+}
+
+/** Asks before deleting a commitment, since it can't be brought back. Done is how one is finished with. `onDeleted` is called once it is gone. */
+export function confirmDeleteCommitment(commitment: Commitment, onDeleted?: () => void): void {
+  Alert.alert(`Delete "${commitment.title}"?`, "Your agents stop tracking it too, and this can't be undone.", [
+    { text: "Cancel", style: "cancel" },
+    { text: "Delete", style: "destructive", onPress: () => void deleteCommitment(commitment.id).then(onDeleted, (failure) => problem("Couldn't delete it", failure)) },
+  ]);
+}
+
+/** Asks before deleting a fact, which every agent then goes without. `onDeleted` is called once it is gone. */
+export function confirmDeleteFact(fact: Fact, onDeleted: () => void): void {
+  Alert.alert(`Delete "${fact.key}"?`, "None of your agents will know it, and this can't be undone.", [
+    { text: "Cancel", style: "cancel" },
+    { text: "Delete", style: "destructive", onPress: () => void deleteFact(fact.id).then(onDeleted, (failure) => problem("Couldn't delete it", failure)) },
   ]);
 }
 

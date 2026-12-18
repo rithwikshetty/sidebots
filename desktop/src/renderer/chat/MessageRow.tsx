@@ -1,5 +1,5 @@
 import { memo, useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, CalendarClock, Copy, Reply } from "lucide-react";
+import { ArrowUpRight, CalendarClock, Copy, Pin, PinOff, Reply } from "lucide-react";
 import { isSuggestion, type Message } from "@server/contract.ts";
 import { fileKind, fileMeta, isImage, isPage } from "@client/files.ts";
 import { preview } from "@client/messages.ts";
@@ -8,7 +8,7 @@ import type { Stacked } from "@client/suggestions.ts";
 import { listTime } from "@client/time.ts";
 import { problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
-import { resend, useAbout, useAgent } from "../lib/store.ts";
+import { resend, togglePin, useAbout, useAgent } from "../lib/store.ts";
 import { openPanel } from "../lib/view.ts";
 import { Avatar } from "../ui/Avatar.tsx";
 import { IconButton } from "../ui/Button.tsx";
@@ -32,11 +32,13 @@ export function drawnAs(message: Message): "switch" | "notice" | "nothing" | "me
 /**
  * A message in the chat, with the agent or job above a reply and an
  * inline action for a suggestion. The person's newest message shows its
- * receipt and a failed message offers "Send again". A Reply button shows beside the message while the pointer
+ * receipt and a failed message offers "Send again", and a pinned one says so
+ * under it, which opens the chat's pins. A Reply button shows beside the message while the pointer
  * or focus is on it, and a right-click, or the menu key or Shift+F10 while it
- * has focus, offers Reply and Copy text.
+ * has focus, offers Reply, Copy text and Pin.
  */
 export const MessageRow = memo(function MessageRow({
+  chatId,
   message,
   quoted,
   from,
@@ -47,6 +49,8 @@ export const MessageRow = memo(function MessageRow({
   onReply,
   onPageShown,
 }: {
+  /** The agent whose chat it is in, which isn't always the one that sent it. */
+  chatId: string;
   message: Message;
   /** The message it answers, when it answers one the window has. */
   quoted: Message | undefined;
@@ -93,12 +97,14 @@ export const MessageRow = memo(function MessageRow({
     void navigator.clipboard.writeText(within || message.body).catch((failure) => problem("Couldn't copy it", failure));
   };
   const reply = () => onReply(message);
+  const pin = () => void togglePin(chatId, message.id, !message.pinned).catch((failure) => problem(message.pinned ? "Couldn't unpin it" : "Couldn't pin it", failure));
 
   return (
     <ContextMenu
       entries={[
         { label: "Reply", icon: Reply, onSelect: reply },
         { label: "Copy text", icon: Copy, onSelect: copy },
+        message.pinned ? { label: "Unpin", icon: PinOff, onSelect: pin } : { label: "Pin", icon: Pin, onSelect: pin },
       ]}
       className="block"
     >
@@ -152,6 +158,17 @@ export const MessageRow = memo(function MessageRow({
           </button>
         ) : receipt ? (
           <Receipt message={message} />
+        ) : null}
+        {message.pinned ? (
+          <button
+            type="button"
+            onClick={() => openPanel({ kind: "pins", agentId: chatId })}
+            className={cn("flex animate-fade-in items-center gap-1 rounded-sm text-2xs text-ink2 transition-colors hover:text-tint-ink", mine && "mr-1")}
+            data-testid="pinned"
+          >
+            <Pin aria-hidden className="size-3" strokeWidth={2.25} />
+            Pinned
+          </button>
         ) : null}
       </div>
     </ContextMenu>

@@ -221,7 +221,7 @@ function CustomRepeat({ custom, change }: { custom: CustomDraft; change: (patch:
 }
 
 /** A time as a date and time field holds it, by this computer's clock. */
-const localValue = (time: number) => {
+export const localValue = (time: number) => {
   const at = new Date(time);
   return `${localDate(at)}T${clock(at)}`;
 };

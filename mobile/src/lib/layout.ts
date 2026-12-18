@@ -55,6 +55,11 @@ export function useToday(): number {
   return useSyncExternalStore(onDayCheck, () => new Date().setHours(0, 0, 0, 0));
 }
 
+/** The time to the minute, kept up as it passes, for what falls due or comes back at a time of day. */
+export function useMinute(): number {
+  return useSyncExternalStore(onDayCheck, () => Math.floor(Date.now() / DAY_CHECK_MS) * DAY_CHECK_MS);
+}
+
 /**
  * Works out the window's layout, from its width while the app is in front and
  * the room its controls take. iPadOS turns an app in the background to take
