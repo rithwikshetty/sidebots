@@ -99,6 +99,7 @@ export const {
   setLocalConnection,
   saveJob,
   runJob,
+  makeWebhookKey,
   removeJob,
   saveSharedMemory,
   saveInstructions,

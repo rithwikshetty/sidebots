@@ -6,14 +6,13 @@ import { problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
 import { Button } from "../ui/Button.tsx";
 import { confirm } from "../ui/Confirm.tsx";
+import { CopyLine } from "../ui/CopyLine.tsx";
 import { Spinner } from "../ui/Spinner.tsx";
 import { Failure, Group, Loading, SectionTitle } from "./Group.tsx";
 
 const SITE = "https://sidebots.app";
 // How often the code's side looks whether a phone has paired with it, and whether it has run out.
 const WATCH_MS = 2_000;
-// How long Copy says the link was copied.
-const COPIED_MS = 2_000;
 
 /**
  * The phones paired with this computer, each with when it paired and a way
@@ -171,7 +170,7 @@ export function Pairing({ onPhones, onDone, leave = "Cancel" }: { onPhones?: (ph
         {code ? (
           <>
             <p className="mt-3 text-xs text-pretty text-ink2">Or choose Enter a link instead on your phone, and paste this link.</p>
-            <CopyLink link={code.link} />
+            <CopyLine className="mt-1.5" text={code.link} what="the link" testId="pairing-link" />
           </>
         ) : null}
         <p className="mt-auto pt-3 text-xs text-pretty text-ink2">
@@ -184,32 +183,6 @@ export function Pairing({ onPhones, onDone, leave = "Cancel" }: { onPhones?: (ph
           {leave}
         </Button>
       </div>
-    </div>
-  );
-}
-
-/** The pairing link in one line, cut in the middle when it is long, with a button that copies it. */
-function CopyLink({ link }: { link: string }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => setCopied(false), [link]);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), COPIED_MS);
-    return () => clearTimeout(timer);
-  }, [copied]);
-  const copy = () =>
-    navigator.clipboard.writeText(link).then(
-      () => setCopied(true),
-      (reason) => problem("Couldn't copy the link", reason),
-    );
-  return (
-    <div className="mt-1.5 flex items-center gap-2 rounded-md bg-field py-1 pr-1 pl-2.5">
-      <span data-selectable className="min-w-0 flex-1 truncate font-mono text-xs text-ink2" title={link} data-testid="pairing-link">
-        {link}
-      </span>
-      <Button size="sm" onClick={copy} className="min-w-16">
-        {copied ? "Copied" : "Copy"}
-      </Button>
     </div>
   );
 }

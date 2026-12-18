@@ -1,12 +1,13 @@
-import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { AudioLines, CalendarClock, ChevronDown, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, Clock3, Pencil, Play, Plus, Repeat2, Trash2 } from "lucide-react";
-import { JOB_RUN, WEEK, WEEKDAYS, plainText, scheduleWords, type Job } from "@server/contract.ts";
-import { CONDITIONS, DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, MEETING_NOTE, ORDINALS, WEEKENDS, agenda, clock, conditionWords, draftChecks, jobChanges, jobDraft, localDate, nextWords, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, zoneNote, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs.ts";
-import { confirmDeleteJob, problem } from "../lib/alerts.ts";
+import { useLayoutEffect, useRef, useState, type ComponentType, type FormEvent, type ReactNode } from "react";
+import { AudioLines, CalendarCheck, CalendarClock, ChevronDown, ChevronRight, ChevronUp, ChevronsUpDown, CircleAlert, CircleCheck, CircleDashed, CirclePause, Clock3, FolderInput, Mail, MailQuestionMark, Pencil, Play, Plus, Repeat2, Trash2, Webhook } from "lucide-react";
+import { JOB_RUN, WEEK, WEEKDAYS, plainText, scheduleWords, type Job, type WebhookKey } from "@server/contract.ts";
+import { DAYS, ENDS, KINDS, ORDINALS, PAUSED_ARRIVALS_NOTE, TRIGGERS, WEBHOOK_WORDS, WEEKENDS, agenda, arrives, clock, conditionWords, draftChecks, jobChanges, jobDraft, localDate, nextWords, openWords, pickTrigger, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, zoneNote, type CustomDraft, type JobDraft, type RepeatChoice, type Trigger } from "@client/jobs.ts";
+import { confirmDeleteJob, confirmReplaceKey, problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
-import { runJob, saveJob } from "../lib/store.ts";
+import { makeWebhookKey, runJob, saveJob } from "../lib/store.ts";
 import { useToday } from "../lib/window.ts";
 import { Button, IconButton } from "../ui/Button.tsx";
+import { CopyLine } from "../ui/CopyLine.tsx";
 import { Input } from "../ui/Input.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { Switch } from "../ui/Switch.tsx";
@@ -65,7 +66,8 @@ function JobRow({ job, timed, before, after, expanded, onToggle, onEdit }: RowPr
   const schedule = scheduleWords(job.schedule);
   const cadence = job.schedule.type === "once" ? "Once" : schedule.split(" at ")[0];
   const error = failed ? job.last_run_error || JOB_RUN.failed : null;
-  const condition = conditionWords(job);
+  // What waits for the job shows beside its schedule once the row is open.
+  const condition = conditionWords(job) ?? (expanded ? null : openWords(job));
   useLayoutEffect(() => {
     if (!expanded) return;
     if (document.activeElement === document.body) summary.current?.focus({ preventScroll: true });
@@ -138,6 +140,118 @@ function JobRow({ job, timed, before, after, expanded, onToggle, onEdit }: RowPr
 }
 
 const SCHEDULES = { ...KINDS, every: "Every interval" };
+// How often a job can look for what starts it.
+const { once: _, ...CHECKS } = SCHEDULES;
+
+const TRIGGER_ICONS: Record<Trigger, ComponentType<{ className?: string; strokeWidth?: number }>> = { schedule: Clock3, gmail: Mail, unanswered: MailQuestionMark, meeting: CalendarClock, ended: CalendarCheck, folder: FolderInput, webhook: Webhook };
+
+/** What starts the job: its name and when that is, on a field as wide as the form, which opens the list of the others. */
+function TriggerMenu({ value, onChange }: { value: Trigger; onChange: (trigger: Trigger) => void }) {
+  const { name, when } = TRIGGERS[value];
+  const Icon = TRIGGER_ICONS[value];
+  return (
+    <Menu
+      trigger={
+        <button
+          type="button"
+          aria-label={`Starts, ${name}`}
+          data-testid="job-trigger"
+          className="my-1 flex w-full items-center gap-3 rounded-md bg-raised px-3 py-2 text-left shadow-control transition-colors hover:bg-[color-mix(in_srgb,var(--raised),var(--ink)_4%)] data-[popup-open]:bg-[color-mix(in_srgb,var(--raised),var(--ink)_8%)]"
+        >
+          <Icon aria-hidden className="size-4 shrink-0 text-tint-ink" strokeWidth={2} />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="text-base font-medium">{name}</span>
+            <span className="text-xs text-ink2">{when}</span>
+          </span>
+          <ChevronsUpDown aria-hidden className="size-3.5 shrink-0 text-ink2" />
+        </button>
+      }
+      entries={(Object.keys(TRIGGERS) as Trigger[]).map((id) => ({ label: TRIGGERS[id].name, note: TRIGGERS[id].when, icon: TRIGGER_ICONS[id], onSelect: () => onChange(id) }))}
+    />
+  );
+}
+
+/** What the picked trigger needs said: the search, the minutes or days, the folder or the filter, with what it does under it. */
+function TriggerFields({ draft, change }: { draft: JobDraft; change: (patch: Partial<JobDraft>) => void }) {
+  const { note } = TRIGGERS[draft.trigger];
+  const line = "flex-1 border-b border-line bg-transparent pt-1.5 pb-3 outline-none placeholder:text-ink3 focus:border-tint-ink min-w-0";
+  const number = (words: string, label: string, value: string, unit: string, onChange: (value: string) => void, testId: string) => (
+    <div className="flex flex-wrap items-center gap-2 py-2 text-base">
+      <span className="mr-auto">{words}</span>
+      <Input type="number" min={1} step={1} value={value} onChange={(event) => onChange(event.target.value)} aria-label={label} aria-describedby="job-trigger-note" className="w-20" data-testid={testId} />
+      <span>{value === "1" ? unit : `${unit}s`}</span>
+    </div>
+  );
+  const text = (label: string, value: string, placeholder: string, onChange: (value: string) => void, testId: string) => (
+    <input className={line} value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} spellCheck={false} aria-label={label} aria-describedby="job-trigger-note" data-testid={testId} />
+  );
+  const choose = () =>
+    void window.desktop.chooseFolder().then(
+      (folder) => folder && change({ folder }),
+      (failure) => problem("Couldn't open the folders", failure),
+    );
+  return (
+    <>
+      {draft.trigger === "gmail" ? (
+        <div className="flex">{text("Gmail search", draft.gmailQuery, "e.g. from:billing@example.com", (gmailQuery) => change({ gmailQuery }), "job-gmail-field")}</div>
+      ) : draft.trigger === "unanswered" ? (
+        number("No reply for", "Days without a reply", draft.unansweredDays, "day", (unansweredDays) => change({ unansweredDays }), "job-unanswered-days-field")
+      ) : draft.trigger === "meeting" ? (
+        number("Before each meeting by", "Minutes before each meeting", draft.meetingMinutes, "minute", (meetingMinutes) => change({ meetingMinutes }), "job-meeting-minutes-field")
+      ) : draft.trigger === "ended" ? (
+        number("After each meeting by", "Minutes after each meeting", draft.endedMinutes, "minute", (endedMinutes) => change({ endedMinutes }), "job-ended-minutes-field")
+      ) : draft.trigger === "folder" ? (
+        <div className="flex items-center gap-3">
+          {text("Folder", draft.folder, "e.g. ~/Receipts", (folder) => change({ folder }), "job-folder-field")}
+          <Button size="sm" onClick={choose}>Choose…</Button>
+        </div>
+      ) : draft.trigger === "webhook" ? (
+        <div className="flex">{text("Filter", draft.webhookFilter, "Every call", (webhookFilter) => change({ webhookFilter }), "job-filter-field")}</div>
+      ) : null}
+      {note ? <p id="job-trigger-note" className="text-xs text-pretty text-ink2">{note}</p> : null}
+    </>
+  );
+}
+
+/** A job's webhook, for the service that calls it: its address, and its key as it is made, which shows this one time. `made` is a key made as the job was saved. */
+function WebhookSetup({ job, made = null }: { job: Job; made?: WebhookKey | null }) {
+  const [key, setKey] = useState(made);
+  const [busy, setBusy] = useState(false);
+  const address = key?.url ?? job.webhook_url;
+  const make = async () => {
+    if (address && !(await confirmReplaceKey())) return;
+    setBusy(true);
+    await makeWebhookKey(job.agent_id, job.id).then(setKey, (failure) => problem("Couldn't make a key", failure));
+    setBusy(false);
+  };
+  return (
+    <div className="mt-2 flex flex-col gap-1.5" data-testid="webhook-setup">
+      {address ? (
+        <>
+          <SectionTitle>Address</SectionTitle>
+          <CopyLine text={address} what="the address" testId="webhook-address" />
+        </>
+      ) : (
+        <p className="text-sm text-pretty">{WEBHOOK_WORDS.noKey}</p>
+      )}
+      {key ? (
+        <>
+          <div className="mt-2">
+            <SectionTitle>Key</SectionTitle>
+          </div>
+          <CopyLine text={key.key} what="the key" testId="webhook-key" />
+          <p role="status" className="text-xs font-medium text-pretty text-ink">{WEBHOOK_WORDS.once}</p>
+        </>
+      ) : null}
+      {address ? <p className="text-xs text-pretty text-ink2">{WEBHOOK_WORDS.sender}</p> : null}
+      {key ? null : (
+        <Button size="sm" className="mt-1 self-start" busy={busy} onClick={() => void make()} data-testid="make-webhook-key">
+          {address ? "Replace key" : "Make key"}
+        </Button>
+      )}
+    </div>
+  );
+}
 
 function Weekdays({ weekdays, onChange }: { weekdays: number[]; onChange: (days: number[]) => void }) {
   return (
@@ -220,6 +334,26 @@ function CustomRepeat({ custom, change }: { custom: CustomDraft; change: (patch:
   );
 }
 
+/** What follows saving a job with a new webhook: the address and the key to give the service that calls it. */
+function ConnectService({ job, made, onDone }: { job: Job; made: WebhookKey | null; onDone: () => void }) {
+  const page = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => page.current?.focus(), []);
+  return (
+    <div ref={page} tabIndex={-1} onKeyDown={(event) => event.key === "Escape" && !event.defaultPrevented && onDone()} className="flex min-h-0 flex-1 flex-col outline-none" data-testid="job-webhook">
+      <EditorBar title="Connect the service" onClose={onDone} />
+      <div className="mx-auto min-h-0 w-full max-w-[560px] flex-1 overflow-y-auto px-[22px] pt-4 pb-3">
+        <p className="text-message text-pretty wrap-anywhere">
+          <span className="font-medium">{job.title}</span> is saved. Give the service this address and key, and it can start the job.
+        </p>
+        <WebhookSetup job={job} made={made} />
+      </div>
+      <footer className="mx-auto w-full max-w-[560px] shrink-0 px-[22px] py-4">
+        <Button variant="primary" onClick={onDone}>Done</Button>
+      </footer>
+    </div>
+  );
+}
+
 /** A time as a date and time field holds it, by this computer's clock. */
 export const localValue = (time: number) => {
   const at = new Date(time);
@@ -231,15 +365,17 @@ export const localValue = (time: number) => {
  * whether it runs. `job` is the job as the form opened on it, and saving
  * sends what changed of it, so a change made elsewhere meanwhile stays, and
  * a schedule it still had the same is left as it was, so its next run stays.
+ * A job saved with a new webhook stays to show its address and its key.
  * Times of day are the computer's, in `zone`.
  */
 export function JobEditor({ agentId, job, zone, onDone }: { agentId: string; job: Job | null; zone?: string; onDone: () => void }) {
   const [draft, setDraft] = useState(() => jobDraft(job, Date.now(), zone));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [hooked, setHooked] = useState<{ job: Job; made: WebhookKey | null } | null>(null);
   const change = (patch: Partial<JobDraft>) => setDraft((current) => ({ ...current, ...patch }));
 
-  const preview = draft.kind === "custom" ? schedulePreview(draft, job, zone) : null;
+  const preview = draft.kind === "custom" && !arrives(draft.trigger) ? schedulePreview(draft, job, zone) : null;
   const note = draft.kind === "daily" || draft.kind === "custom" ? zoneNote(zone) : null;
 
   async function save(event: FormEvent) {
@@ -247,8 +383,12 @@ export function JobEditor({ agentId, job, zone, onDone }: { agentId: string; job
     if (saving || preview?.problem) return;
     setSaving(true);
     try {
-      await saveJob(agentId, jobChanges(draft, job), job?.id);
-      onDone();
+      const saved = await saveJob(agentId, jobChanges(draft, job), job?.id);
+      if (saved.webhook_url !== null) return onDone();
+      // Without a key yet, the webhook's own Make key asks for it again.
+      const made = await makeWebhookKey(agentId, saved.id).catch(() => null);
+      setHooked({ job: saved, made });
+      setSaving(false);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Couldn't save it.");
       setSaving(false);
@@ -258,6 +398,7 @@ export function JobEditor({ agentId, job, zone, onDone }: { agentId: string; job
   const field = "w-full border-b border-line bg-transparent pt-1.5 pb-3 outline-none placeholder:text-ink3 focus:border-tint-ink";
   const label = "text-xs font-semibold text-ink2";
   const action = draftChecks(draft) ? "Check" : "Run";
+  if (hooked) return <ConnectService {...hooked} onDone={onDone} />;
   return (
     <form
       onSubmit={save}
@@ -294,83 +435,60 @@ export function JobEditor({ agentId, job, zone, onDone }: { agentId: string; job
             />
           </label>
           <div className="flex flex-col gap-1.5">
-            <SectionTitle>Schedule</SectionTitle>
-            <Choices label="Schedule" options={SCHEDULES} value={draft.kind} onChange={(kind) => change({ kind })} />
-            {draft.kind === "custom" ? (
-              <CustomRepeat custom={draft.custom} change={(patch) => change({ custom: { ...draft.custom, ...patch } })} />
-            ) : (
-              <div className="flex flex-wrap items-center gap-2 py-2 text-base">
-                {draft.kind === "every" ? (
-                  <>
-                    <Repeat2 aria-hidden className="size-4 text-ink2" />
-                    <span className="mr-auto">{action} every</span>
-                    <Input type="number" min={1} step={1} value={draft.minutes} onChange={(event) => change({ minutes: event.target.value })} aria-label="Minutes" className="w-20" data-testid="job-minutes-field" />
-                    <span>{draft.minutes === "1" ? "minute" : "minutes"}</span>
-                  </>
-                ) : (
-                  <>
-                    <Clock3 aria-hidden className="size-4 text-ink2" />
-                    <span className="mr-auto">{draft.kind === "daily" ? `${action} at` : "Run on"}</span>
-                    {draft.kind === "daily" ? (
-                      <Input type="time" value={draft.time} onChange={(event) => change({ time: event.target.value })} aria-label="Time of day" className="w-32" data-testid="job-time-field" />
-                    ) : (
-                      <Input type="datetime-local" value={localValue(draft.at)} onChange={(event) => event.target.value && change({ at: new Date(event.target.value).getTime() })} aria-label="Date and time" className="w-56 max-w-full" data-testid="job-at-field" />
-                    )}
-                  </>
-                )}
-              </div>
-            )}
-            {draft.kind === "daily" ? (
-              <Weekdays weekdays={draft.weekdays} onChange={(weekdays) => change({ weekdays })} />
-            ) : null}
-            {note ? <p className="text-xs text-pretty text-ink2">{note}</p> : null}
-            {preview ? (
-              <div aria-live="polite" className="mt-1 text-xs leading-5 text-ink2 tabular-nums">
-                {preview.problem ? <p className="text-danger">{preview.problem}</p> : (
-                  <>
-                    <SectionTitle>{preview.title}</SectionTitle>
-                    {preview.dates.length ? preview.dates.map((date) => <p key={date}>{date}</p>) : "None remaining"}
-                    {preview.remaining ? <p className="mt-1 text-pretty">{preview.remaining}</p> : null}
-                  </>
-                )}
-              </div>
-            ) : null}
+            <SectionTitle>Starts</SectionTitle>
+            <TriggerMenu value={draft.trigger} onChange={(trigger) => change(pickTrigger(draft, trigger, job))} />
+            <TriggerFields draft={draft} change={change} />
+            {draft.trigger !== "webhook" ? null : job?.schedule.type === "webhook" ? <WebhookSetup job={job} /> : <p className="text-xs text-pretty text-ink2">{WEBHOOK_WORDS.unsaved}</p>}
           </div>
-          {draft.kind !== "once" ? (
+          {arrives(draft.trigger) ? null : (
             <div className="flex flex-col gap-1.5">
-              <SectionTitle>Condition</SectionTitle>
-              <Choices label="Condition" options={CONDITIONS} value={draft.condition} onChange={(condition) => change({ condition })} />
-              {draft.condition === "gmail" ? (
-                <>
-                  <input
-                    className={field}
-                    value={draft.gmailQuery}
-                    onChange={(event) => change({ gmailQuery: event.target.value })}
-                    placeholder="e.g. from:billing@example.com"
-                    spellCheck={false}
-                    aria-label="Gmail search"
-                    aria-describedby="job-gmail-note"
-                    data-testid="job-gmail-field"
-                  />
-                  <p id="job-gmail-note" className="text-xs text-pretty text-ink2">{GMAIL_SEARCH_NOTE}</p>
-                </>
-              ) : draft.condition === "meeting" ? (
-                <>
-                  <div className="flex flex-wrap items-center gap-2 py-2 text-base">
-                    <CalendarClock aria-hidden className="size-4 text-ink2" />
-                    <span className="mr-auto">Before each meeting by</span>
-                    <Input type="number" min={1} step={1} value={draft.meetingMinutes} onChange={(event) => change({ meetingMinutes: event.target.value })} aria-label="Minutes before each meeting" aria-describedby="job-meeting-note" className="w-20" data-testid="job-meeting-minutes-field" />
-                    <span>{draft.meetingMinutes === "1" ? "minute" : "minutes"}</span>
-                  </div>
-                  <p id="job-meeting-note" className="text-xs text-pretty text-ink2">{MEETING_NOTE}</p>
-                </>
+              <SectionTitle>Schedule</SectionTitle>
+              <Choices label="Schedule" options={draft.trigger === "schedule" ? SCHEDULES : CHECKS} value={draft.kind} onChange={(kind) => change({ kind })} />
+              {draft.kind === "custom" ? (
+                <CustomRepeat custom={draft.custom} change={(patch) => change({ custom: { ...draft.custom, ...patch } })} />
+              ) : (
+                <div className="flex flex-wrap items-center gap-2 py-2 text-base">
+                  {draft.kind === "every" ? (
+                    <>
+                      <Repeat2 aria-hidden className="size-4 text-ink2" />
+                      <span className="mr-auto">{action} every</span>
+                      <Input type="number" min={1} step={1} value={draft.minutes} onChange={(event) => change({ minutes: event.target.value })} aria-label="Minutes" className="w-20" data-testid="job-minutes-field" />
+                      <span>{draft.minutes === "1" ? "minute" : "minutes"}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Clock3 aria-hidden className="size-4 text-ink2" />
+                      <span className="mr-auto">{draft.kind === "daily" ? `${action} at` : "Run on"}</span>
+                      {draft.kind === "daily" ? (
+                        <Input type="time" value={draft.time} onChange={(event) => change({ time: event.target.value })} aria-label="Time of day" className="w-32" data-testid="job-time-field" />
+                      ) : (
+                        <Input type="datetime-local" value={localValue(draft.at)} onChange={(event) => event.target.value && change({ at: new Date(event.target.value).getTime() })} aria-label="Date and time" className="w-56 max-w-full" data-testid="job-at-field" />
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+              {draft.kind === "daily" ? (
+                <Weekdays weekdays={draft.weekdays} onChange={(weekdays) => change({ weekdays })} />
+              ) : null}
+              {note ? <p className="text-xs text-pretty text-ink2">{note}</p> : null}
+              {preview ? (
+                <div aria-live="polite" className="mt-1 text-xs leading-5 text-ink2 tabular-nums">
+                  {preview.problem ? <p className="text-danger">{preview.problem}</p> : (
+                    <>
+                      <SectionTitle>{preview.title}</SectionTitle>
+                      {preview.dates.length ? preview.dates.map((date) => <p key={date}>{date}</p>) : "None remaining"}
+                      {preview.remaining ? <p className="mt-1 text-pretty">{preview.remaining}</p> : null}
+                    </>
+                  )}
+                </div>
               ) : null}
             </div>
-          ) : null}
+          )}
           <label className="flex items-center justify-between gap-4 py-2">
             <span className="flex flex-col gap-1">
               <span className="text-base font-medium">Enabled</span>
-              <span className="text-xs text-ink2">A paused job stays saved but doesn't run.</span>
+              <span className="text-xs text-ink2">A paused job stays saved but doesn't run.{arrives(draft.trigger) ? ` ${PAUSED_ARRIVALS_NOTE}` : ""}</span>
             </span>
             <Switch checked={draft.enabled} onChange={(enabled) => change({ enabled })} label="Enabled" />
           </label>

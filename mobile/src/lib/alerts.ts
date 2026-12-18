@@ -1,6 +1,6 @@
 import { Alert } from "react-native";
 import type { Agent, Commitment, Connected, Fact, Job } from "@server/contract";
-import { deleteConfirmation, deleteJobConfirmation, removeConnectionConfirmation } from "@client/confirmations";
+import { deleteConfirmation, deleteJobConfirmation, removeConnectionConfirmation, replaceKeyConfirmation } from "@client/confirmations";
 import { disconnect } from "./api";
 import { deleteAgent, deleteCommitment, deleteFact, removeConnection, removeJob } from "./state";
 
@@ -49,6 +49,12 @@ export function confirmDeleteFact(fact: Fact, onDeleted: () => void): void {
     { text: "Cancel", style: "cancel" },
     { text: "Delete", style: "destructive", onPress: () => void deleteFact(fact.id).then(onDeleted, (failure) => problem("Couldn't delete it", failure)) },
   ]);
+}
+
+/** Asks before replacing the key to a job's webhook. */
+export function confirmReplaceKey(replace: () => void): void {
+  const { title, message, action } = replaceKeyConfirmation;
+  Alert.alert(title, message, [{ text: "Cancel", style: "cancel" }, { text: action, style: "destructive", onPress: replace }]);
 }
 
 /** Asks before removing a connection, or one account from it. */

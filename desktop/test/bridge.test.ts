@@ -10,6 +10,7 @@ const electron = vi.hoisted(() => ({
   shown: [] as string[],
   saveTo: undefined as string | undefined,
   offered: [] as string[],
+  folder: undefined as string | undefined,
 }));
 
 vi.mock("electron", () => ({
@@ -26,6 +27,10 @@ vi.mock("electron", () => ({
     showSaveDialog: async (_window: unknown, { defaultPath }: { defaultPath: string }) => {
       electron.offered.push(defaultPath.split("/").pop()!);
       return { canceled: !electron.saveTo, filePath: electron.saveTo };
+    },
+    showOpenDialog: async (_window: unknown, { properties }: { properties: string[] }) => {
+      expect(properties).toEqual(["openDirectory", "createDirectory"]);
+      return { canceled: !electron.folder, filePaths: electron.folder ? [electron.folder] : [] };
     },
   },
   app: { getPath: () => tmpdir(), getVersion: () => "1.0.0", setBadgeCount: () => true },
@@ -54,6 +59,7 @@ beforeEach(() => {
   electron.shown = [];
   electron.saveTo = undefined;
   electron.offered = [];
+  electron.folder = undefined;
   windowEvents = new Map();
   told = [];
   const window = {
@@ -135,6 +141,12 @@ test("an edited copy that isn't a text file's, or isn't text, is refused before 
   }
   expect(electron.offered).toEqual([]);
   expect(existsSync(electron.saveTo)).toBe(false);
+});
+
+test("a folder is the one the person chose in the open dialog, and none when they cancelled", async () => {
+  expect(await ask(CHANNELS.chooseFolder)).toBe(null);
+  electron.folder = "/Users/alex/Receipts";
+  expect(await ask(CHANNELS.chooseFolder)).toBe("/Users/alex/Receipts");
 });
 
 test("sign-in opens the provider's own session, accepts only its reply and dismisses on cancel", async () => {

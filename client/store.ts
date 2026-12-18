@@ -4,7 +4,7 @@
 // the few things a phone and a desktop do differently.
 
 import { KEEPALIVE_MS, PAGE, WORK_LISTED, SIGN_IN_MS, isServer, signInState, signInReply, isSuggestion } from "../server/src/contract.ts";
-import type { About, Agent, AgentWithLatest, AskReply, Avatar, Catalogs, Commitment, CommitmentInput, CommitmentPatch, Connected, ConnectionId, Effort, Fact, FactCategory, Job, JobFields, Message, Model, Plan, Provider, SearchAll, SignIn, StreamEvent, Usage } from "../server/src/contract.ts";
+import type { About, Agent, AgentWithLatest, AskReply, Avatar, Catalogs, Commitment, CommitmentInput, CommitmentPatch, Connected, ConnectionId, Effort, Fact, FactCategory, Job, JobFields, Message, Model, Plan, Provider, SearchAll, SignIn, StreamEvent, Usage, WebhookKey } from "../server/src/contract.ts";
 import { ApiError, behind, type Behind } from "./api.ts";
 import { preview } from "./messages.ts";
 
@@ -1059,6 +1059,9 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     if (!live) void loadAbout(agentId).catch(() => {});
   }
 
+  /** Makes the key to a job's webhook, which is told this one time. The key it had stops working. */
+  const makeWebhookKey = (agentId: string, jobId: string) => request<WebhookKey>(`/agents/${agentId}/jobs/${jobId}/webhook`, { method: "POST" });
+
   async function removeJob(agentId: string, jobId: string): Promise<void> {
     await request(`/agents/${agentId}/jobs/${jobId}`, { method: "DELETE" });
     changeJobs(agentId, (jobs) => jobs.filter((job) => job.id !== jobId));
@@ -1346,6 +1349,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     setLocalConnection,
     saveJob,
     runJob,
+    makeWebhookKey,
     removeJob,
     saveSharedMemory,
     saveInstructions,

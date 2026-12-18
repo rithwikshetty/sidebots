@@ -106,6 +106,8 @@ export type Desktop = {
    * the copy's own name. Resolves to whether it was saved.
    */
   saveFile(agentId: string, path: string, edited?: string): Promise<boolean>;
+  /** Asks the person for a folder on this computer. Resolves to its path, or to null when they picked none. */
+  chooseFolder(): Promise<string | null>;
 
   /** Shows a notification through the system. A click on it shows the window and tells `onOpenChat`. */
   notify(notice: Notice): void;
@@ -144,6 +146,7 @@ export const CHANNELS = {
   openExternal: "desktop:open-external",
   openFile: "desktop:open-file",
   saveFile: "desktop:save-file",
+  chooseFolder: "desktop:choose-folder",
   showNotice: "desktop:show-notice",
   clearNotices: "desktop:clear-notices",
   openChat: "desktop:open-chat",

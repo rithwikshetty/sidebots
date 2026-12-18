@@ -31,6 +31,8 @@ function setup(answer: (request: string) => unknown = () => ({}), allows = EVERY
     use: (tool: string, input: unknown) => connections.use(person.id, tool, input),
     account: () => connections.account(person.id, "calendar"),
     meetings: (minutes: number, last?: ConditionCheck) => connections.approachingMeetings(person.id, minutes, last, new AbortController().signal),
+    ended: (minutes: number, last?: ConditionCheck) => connections.endedMeetings(person.id, minutes, last, new AbortController().signal),
+    unanswered: (days: number, last?: ConditionCheck, allowed?: () => string | null) => connections.unansweredMail(person.id, days, last, new AbortController().signal, allowed),
   };
 }
 
@@ -481,4 +483,96 @@ test("a meeting at the end of the window is found despite Google's exclusive upp
     return { items: [start, start + 500].filter((at) => at < before).map((at) => ({ id: at === start ? "due" : "later", start: { dateTime: new Date(at).toISOString() } })) };
   });
   assert.deepEqual((await meetings(15)).fresh, ["id due on calendar primary"]);
+});
+
+const MINUTE = 60_000;
+const DAY_MS = 24 * 60 * MINUTE;
+
+test("a check for meetings that ended tells each once, from where the last check stopped, over days with no check, and again after a calendar it couldn't read", async (t) => {
+  const start = new Date(2026, 10, 16, 9, 0).getTime();
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const event = (id: string, ended: number, extra: object = {}) => ({ id, iCalUID: `${id}@google.com`, start: { dateTime: new Date(ended - 30 * MINUTE).toISOString() }, end: { dateTime: new Date(ended).toISOString() }, ...extra });
+  const all: { id: string; start: { date?: string; dateTime?: string }; end: { date?: string; dateTime?: string } }[] = [
+    event("before", start - 5 * MINUTE),
+    event("standup", start + 10 * MINUTE),
+    event("declined", start + 10 * MINUTE, { attendees: [{ email: "alex@example.com", self: true, responseStatus: "declined" }] }),
+    event("late", start + 20 * MINUTE),
+    { id: "holiday", start: { date: "2026-11-16" }, end: { date: "2026-11-17" } },
+    event("weekend", start + 3 * DAY_MS),
+  ];
+  let down = false;
+  const { sent, ended } = setup((request) => {
+    if (request.includes("/calendarList")) return { items: [{ id: "alex@example.com", primary: true, selected: true }, { id: "team", summary: "Team", selected: true }] };
+    if (request.includes("/calendars/team/")) return down ? new Response("{}", { status: 503 }) : { items: [event("review", start + 4 * DAY_MS)].filter(() => Date.now() > start + 4 * DAY_MS) };
+    const query = new URL(request.slice(4)).searchParams;
+    return { items: all.filter((each) => Date.parse((each.end.dateTime ?? `${each.end.date}T00:00`)!) > Date.parse(query.get("timeMin")!) && Date.parse((each.start.dateTime ?? `${each.start.date}T00:00`)!) < Date.parse(query.get("timeMax")!)) };
+  });
+  // As the job is saved it starts from then, so what ended before is left alone.
+  const pinned = { account: "alex@example.com", at: start, ids: [] };
+  assert.deepEqual((await ended(10)).fresh, []);
+  assert.deepEqual(await ended(10, pinned), { check: pinned, fresh: [] });
+  t.mock.timers.setTime(start + 19 * MINUTE);
+  assert.deepEqual((await ended(10, pinned)).fresh, []);
+  t.mock.timers.setTime(start + 20 * MINUTE);
+  const first = await ended(10, pinned);
+  assert.deepEqual(first, { check: { account: "alex@example.com", at: start + 10 * MINUTE, ids: [] }, fresh: ["id standup on calendar alex@example.com"] });
+  t.mock.timers.setTime(start + 5 * DAY_MS);
+  down = true;
+  sent.length = 0;
+  const second = await ended(10, first.check);
+  assert.deepEqual(second.fresh, ["id late on calendar alex@example.com", "id weekend on calendar alex@example.com"]);
+  assert.equal(second.check.at, first.check.at);
+  assert.equal(second.check.ids.length, 2);
+  assert.equal(sent.filter(([request]) => request.includes("/calendars/team/")).length, 5);
+  down = false;
+  const third = await ended(10, second.check);
+  assert.deepEqual(third, { check: { account: "alex@example.com", at: start + 5 * DAY_MS - 10 * MINUTE, ids: [] }, fresh: ["id review on calendar team"] });
+  // A job that was off for months looks back a week and no further.
+  t.mock.timers.setTime(start + 60 * DAY_MS);
+  sent.length = 0;
+  await ended(10, third.check);
+  assert.equal(sent.filter(([request]) => request.includes("/calendars/team/")).length, 7);
+  await assert.rejects(() => ended(10, { ...pinned, account: "other@example.com" }), /no longer connected/);
+});
+
+test("a check for mail with no answer finds the last mail of each thread the person sent someone that long ago, and takes an automatic reply for no answer", async (t) => {
+  const start = new Date(2026, 10, 16, 9, 0).getTime();
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const mail = (id: string, days: number, sent: boolean, headers: Record<string, string> = {}, labels: string[] = []) => ({
+    id,
+    internalDate: String(start - days * DAY_MS),
+    labelIds: [...(sent ? ["SENT"] : ["INBOX"]), ...labels],
+    payload: { headers: Object.entries({ To: sent ? "Anna <anna@example.com>" : "alex@example.com", ...headers }).map(([name, value]) => ({ name, value })) },
+  });
+  const threads: Record<string, object[] | undefined> = {
+    quiet: [mail("q1", 4, true)],
+    answered: [mail("a1", 4, true), mail("a2", 1, false)],
+    away: [mail("w1", 4, true), mail("w2", 4, false, { "Auto-Submitted": "auto-replied" })],
+    chased: [mail("c1", 5, true), mail("c2", 1, true)],
+    draft: [mail("d1", 4, true), mail("d2", 1, true, {}, ["DRAFT"])],
+    self: [mail("s1", 4, true, { To: "Alex <Alex@example.com>" })],
+    old: [mail("o1", 11, true)],
+    deleted: undefined,
+  };
+  const { sent, unanswered } = setup((request) => {
+    const thread = request.match(/threads\/(\w+)\?/)?.[1];
+    if (thread) return threads[thread] ? { messages: threads[thread] } : Response.json({ error: { message: "Not found" } }, { status: 404 });
+    return { messages: Object.keys(threads).flatMap((threadId) => [{ id: `${threadId}-1`, threadId }, { id: `${threadId}-2`, threadId }]) };
+  });
+  const first = await unanswered(3);
+  assert.deepEqual(first, { check: { account: "alex@example.com", at: start - 3 * DAY_MS, ids: [] }, fresh: ["q1", "w1", "d1"] });
+  const search = new URL(sent[0][0].slice(4)).searchParams.get("q")!;
+  assert.equal(search, `in:sent after:${(start - 10 * DAY_MS) / 1000 - 1} before:${(start - 3 * DAY_MS) / 1000 + 1}`);
+  assert.equal(sent.length, 1 + Object.keys(threads).length);
+  // The same time isn't looked at twice, and a mail that chased an earlier one has days of its own.
+  sent.length = 0;
+  assert.deepEqual(await unanswered(3, first.check), { check: first.check, fresh: [] });
+  assert.equal(sent.length, 0);
+  t.mock.timers.setTime(start + 2 * DAY_MS);
+  assert.deepEqual((await unanswered(3, first.check)).fresh, ["c2"]);
+  // More days wait for their time to come round, and tell nothing twice.
+  assert.deepEqual(await unanswered(6, first.check), { check: first.check, fresh: [] });
+  await assert.rejects(() => unanswered(3, { ...first.check, account: "other@example.com" }), /This job checks Gmail for other@example\.com, which is no longer connected/);
+  let allowed = true;
+  await assert.rejects(() => unanswered(3, first.check, () => ((allowed = !allowed) ? "Not allowed." : null)), /Not allowed/);
 });

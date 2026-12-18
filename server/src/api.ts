@@ -7,7 +7,7 @@ import { z } from "zod";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
-import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, FACT_CATEGORIES, INSTRUCTIONS_CHARS, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, SHARED_MEMORY_CHARS, avatarStateOf, catalogFor, effortMoved, isServer } from "./contract.ts";
+import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, FACT_CATEGORIES, INSTRUCTIONS_CHARS, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, SHARED_MEMORY_CHARS, avatarStateOf, catalogFor, effortMoved, isServer, scheduleProblem } from "./contract.ts";
 import type { ConnectionId, Effort, FactCategory, JobFields, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
 import type { Connections } from "./connections.ts";
 import type { AgentChanges, Device, Person, Store } from "./store.ts";
@@ -15,6 +15,7 @@ import { relatedWords } from "./apple.ts";
 import { checkUpdate } from "./programs.ts";
 import { createVoice } from "./voice.ts";
 import type { Queue } from "./runner.ts";
+import { CALL_BYTES, readCall, senderKey } from "./triggers.ts";
 
 // A token of Apple's as the phone reports it, in hex: 32 bytes for a phone today and 128 for a Live Activity, with room for Apple to lengthen either.
 const DEVICE_TOKEN = /^[0-9a-f]{64,512}$/;
@@ -37,13 +38,15 @@ function pushToken({ token, environment, app }: Partial<PushToken>): PushToken |
 }
 const NOT_A_PUSH_TOKEN = "A push token comes with its push service, and the app it is for when the app says.";
 
-/** A job as the person sets it, from a request's body: its title, instructions, schedule, Gmail search, minutes before meetings and enabled state, each left out when the body has none. */
-function jobFields({ title, what, schedule, gmail_query, meeting_minutes, enabled }: Record<string, unknown>): Partial<JobFields> {
+/** A job as the person sets it, from a request's body: its title, instructions, schedule, condition and enabled state, each left out when the body has none. */
+function jobFields({ title, what, schedule, gmail_query, meeting_minutes, meeting_ended_minutes, unanswered_days, enabled }: Record<string, unknown>): Partial<JobFields> {
   return {
     ...(typeof title === "string" ? { title } : {}),
     ...(typeof what === "string" ? { what: what.replaceAll("\r\n", "\n") } : {}),
     ...(gmail_query === null || typeof gmail_query === "string" ? { gmail_query } : {}),
     ...(meeting_minutes === null || typeof meeting_minutes === "number" ? { meeting_minutes } : {}),
+    ...(meeting_ended_minutes === null || typeof meeting_ended_minutes === "number" ? { meeting_ended_minutes } : {}),
+    ...(unanswered_days === null || typeof unanswered_days === "number" ? { unanswered_days } : {}),
     ...(schedule && typeof schedule === "object" ? { schedule: schedule as Schedule } : {}),
     ...(typeof enabled === "boolean" ? { enabled } : {}),
   };
@@ -89,6 +92,36 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     const paired: Paired = { ...keys, machine };
     return c.json(paired, 201);
   });
+
+  /**
+   * Takes a call to a job's webhook, from a sender that proves itself with the
+   * key made for that job and has no other way in. The call waits for the
+   * job's next run, which starts at once when none is under way. The body is
+   * read only after the key is known to be right. A repeat of a call, and one
+   * the job's filter leaves out, is answered as taken so it isn't sent again.
+   */
+  app.post(
+    "/hooks/:job",
+    async (c, next) => {
+      const key = senderKey(c.req.header("Authorization"));
+      if (!key || !store.webhookJob(c.req.param("job"), key)) return c.json({ error: "That key doesn't open this webhook." }, 401);
+      await next();
+    },
+    bodyLimit({ maxSize: CALL_BYTES, onError: (c) => c.json({ error: `A call holds up to ${CALL_BYTES / 1024} KB.` }, 413) }),
+    async (c) => {
+      const bytes = new Uint8Array(await c.req.arrayBuffer());
+      // The job or its key may have changed while the body came in.
+      const job = store.webhookJob(c.req.param("job"), senderKey(c.req.header("Authorization"))!);
+      if (job?.schedule.type !== "webhook") return c.json({ error: "That key doesn't open this webhook." }, 401);
+      const call = readCall(job.schedule.filter, (name) => c.req.header(name), bytes);
+      if (call === "unreadable") return c.json({ error: "A call's body is text, such as JSON." }, 400);
+      if (call === "filtered") return c.json({ status: "filtered" });
+      const status = store.addCall(job.id, call.event, call.named, Date.now());
+      if (status === "full") return c.json({ error: "Too many calls wait for this job. Send it again later." }, 429, { "Retry-After": "300" });
+      if (status === "queued") void queue.kick(job.agent_id);
+      return c.json({ status }, status === "queued" ? 202 : 200);
+    },
+  );
 
   app.use(async (c, next) => {
     const key = credential(c.req.header("Authorization"), "Bearer");
@@ -268,11 +301,15 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     return c.json({ text: kept });
   });
 
+  /** What keeps a job from watching the folder a request gives, in words. A schedule that can't be read at all is refused as the job is saved. */
+  const folderProblem = async ({ schedule }: Partial<JobFields>) => (schedule?.type === "folder" && !scheduleProblem(schedule, Date.now()) ? queue.checkFolder(schedule.path) : null);
+
   /** Adds a job to an agent: its title, what it does, its schedule, and whether it runs, which it does unless `enabled` is false. */
   app.post("/agents/:id/jobs", async (c) => {
     const agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent) return c.json({ error: "No such agent." }, 404);
-    const saved = queue.saveJob(agent.id, jobFields(await c.req.json()));
+    const fields = jobFields(await c.req.json());
+    const saved = (await folderProblem(fields)) ?? queue.saveJob(agent.id, fields);
     return typeof saved === "string" ? c.json({ error: saved }, 400) : c.json(saved, 201);
   });
 
@@ -280,8 +317,16 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
   app.patch("/agents/:id/jobs/:job", async (c) => {
     const agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent || !store.job(agent.id, c.req.param("job"))) return c.json({ error: "No such job." }, 404);
-    const saved = queue.saveJob(agent.id, jobFields(await c.req.json()), c.req.param("job"));
+    const fields = jobFields(await c.req.json());
+    const saved = (await folderProblem(fields)) ?? queue.saveJob(agent.id, fields, c.req.param("job"));
     return typeof saved === "string" ? c.json({ error: saved }, 400) : c.json(saved);
+  });
+
+  /** Makes the key to a job's webhook and answers with it, the one time it is told. The key it had stops working. */
+  app.post("/agents/:id/jobs/:job/webhook", (c) => {
+    const agent = ownAgent(c.var.person, c.req.param("id"));
+    const made = agent && store.makeWebhookKey(agent.id, c.req.param("job"));
+    return made ? c.json(made, 201) : c.json({ error: "No such webhook." }, 404);
   });
 
   /** Runs one of an agent's jobs now, beside its schedule. */

@@ -60,6 +60,7 @@ const desktop: Desktop = {
   openExternal: (url) => ask(CHANNELS.openExternal, url),
   openFile: (agentId, path) => ask(CHANNELS.openFile, agentId, path),
   saveFile: (agentId, path, edited) => ask(CHANNELS.saveFile, agentId, path, edited),
+  chooseFolder: () => ask(CHANNELS.chooseFolder),
   notify: (notice) => ipcRenderer.send(CHANNELS.showNotice, notice),
   clearNotices: (unread) => ipcRenderer.send(CHANNELS.clearNotices, unread),
   onOpenChat: (listener) => hear<OpenChat>(CHANNELS.openChat, listener),

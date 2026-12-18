@@ -1427,7 +1427,7 @@ test("a job runs when its time comes, in a session of its own, and only a run wi
   const { queue, call, say } = setup(async (turn) => {
     if (turn.prompt.text === "watch the price") {
       assert.match(turn.scheduleJob({ title: "Watch", what: "Check the price. Stay silent unless it dropped.", every_minutes: 5 }), /^Saved job \w+, "Watch": Every 5 min, next at 2026-11-16T09:05, never run\. It is now 2026-11-16T09:00\.$/);
-      assert.match(turn.scheduleJob({ title: "Watch", what: "x", every_minutes: 5, daily_at: "08:00" }), /^Give exactly one of every_minutes, daily_at, once_at or custom\./);
+      assert.match(turn.scheduleJob({ title: "Watch", what: "x", every_minutes: 5, daily_at: "08:00" }), /^Give exactly one of every_minutes, daily_at, once_at, custom, folder or webhook\./);
       assert.match(turn.scheduleJob({ title: "Watch", what: "x", once_at: "2026-11-16T08:00" }), /^That time has passed/);
       return reply("Watching.");
     }
@@ -3512,7 +3512,7 @@ test("scheduled Gmail checks only start a turn for new matches, manual runs bypa
   assert.equal(queries.length, 7);
 });
 
-test("scheduled meeting checks start a run once for each meeting about to start, and a job waits for mail or for meetings, not both", async () => {
+test("scheduled meeting checks start a run once for each meeting about to start, and a job waits for one thing", async () => {
   let time = Date.now();
   const runs: string[] = [];
   const said: string[] = [];
@@ -3541,7 +3541,7 @@ test("scheduled meeting checks start a run once for each meeting about to start,
   await ask({ title: "Prep", what: "Prepare me.", every_minutes: 20, meeting_minutes: 15 });
   assert.match(said.at(-1)!, /^Check at least every 15 minutes/);
   await ask({ title: "Prep", what: "Prepare me.", every_minutes: 10, meeting_minutes: 15, gmail_query: "from:anna" });
-  assert.match(said.at(-1)!, /^A job waits for new mail or for meetings, not both/);
+  assert.match(said.at(-1)!, /^A job waits for one thing, such as new mail or a meeting\. Clear the others\./);
   await ask({ title: "Prep", what: "Prepare me.", once_at: "2099-01-01T09:00", meeting_minutes: 15 });
   assert.match(said.at(-1)!, /^Prepare for meetings with a repeating job/);
   await ask({ title: "Prep", what: "Prepare me.", every_minutes: 10, meeting_minutes: 15 });

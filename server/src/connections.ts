@@ -84,6 +84,8 @@ class Told extends Error {
 type CallRequest = { method?: string; body?: unknown; rawBody?: BodyInit; headers?: Record<string, string>; text?: true; bytes?: true };
 type Call = <Said>(url: string, request?: CallRequest) => Promise<Said>;
 type Read = { words: string; cut: boolean };
+/** What a job's check found: what to keep of it for the next check, and what is new for a run to read. */
+export type Checked = { check: ConditionCheck; fresh: string[] };
 type Binary = { bytes: Uint8Array; cut: boolean; contentType: string };
 type ToolContext = { agentHome?: string; signal?: AbortSignal; extractPdf?: typeof extractPdfText; checkAllowed?: () => string | null };
 
@@ -219,7 +221,7 @@ type Part = {
   body?: { data?: string; attachmentId?: string; size?: number };
   parts?: Part[];
 };
-type Mail = { id: string; threadId: string; labelIds?: string[]; snippet?: string; payload?: Part };
+type Mail = { id: string; threadId: string; internalDate?: string; labelIds?: string[]; snippet?: string; payload?: Part };
 
 const header = (mail: Mail, name: string) => mail.payload?.headers?.find((each) => each.name.toLowerCase() === name.toLowerCase())?.value ?? "";
 const headers = (mail: Mail, names: string[]) => names.flatMap((name) => (header(mail, name) ? [`${name}: ${header(mail, name)}`] : []));
@@ -258,7 +260,7 @@ function mailWords(mail: Mail): string {
 const byThisClock = (query: string) =>
   query.replace(/\b(after|before|newer|older):(\d{4})[/-](\d{1,2})[/-](\d{1,2})\b/gi, (_, word: string, year: string, month: string, day: string) => `${word}:${Math.floor(new Date(Number(year), Number(month) - 1, Number(day)).getTime() / 1000)}`);
 const searchMail = (call: Call, query: string, most: number) =>
-  call<{ messages?: { id: string }[]; nextPageToken?: string }>(`${GMAIL}/messages?${new URLSearchParams({ q: byThisClock(query), maxResults: String(most) })}`);
+  call<{ messages?: { id: string; threadId: string }[]; nextPageToken?: string }>(`${GMAIL}/messages?${new URLSearchParams({ q: byThisClock(query), maxResults: String(most) })}`);
 const oneLine = (value: string) => value.replace(/[\r\n]+/g, " ").trim();
 const subjectLine = (subject: string) => (/^[\x20-\x7e]*$/.test(oneLine(subject)) ? oneLine(subject) : `=?UTF-8?B?${Buffer.from(oneLine(subject)).toString("base64")}?=`);
 
@@ -366,6 +368,9 @@ function eventTime(start?: Moment, end?: Moment) {
 }
 
 const starts = (event: Event) => Date.parse(event.start?.dateTime ?? `${event.start?.date}T00:00`);
+const declined = (event: Event) => event.attendees?.some((guest) => guest.self && guest.responseStatus === "declined");
+/** The time in a meeting's id as a job's check keeps it: the event's own id, a space, and when it starts or ended. */
+const timeIn = (id: string) => Number(id.slice(id.lastIndexOf(" ") + 1));
 const eventLines = (event: Event, calendar: Calendar, notes = NOTES_CHARS) => {
   const join = event.hangoutLink ?? event.conferenceData?.entryPoints?.find((entry) => entry.entryPointType === "video")?.uri;
   return [
@@ -910,6 +915,10 @@ const FRESH_MS = 2 * 60_000;
 const GRANT_MS = 10_000;
 // The longest a server the person added, and whoever signs people in to it, are given to say how. An app waits ten seconds for Sidebots.
 const DISCOVER_MS = 8_000;
+const DAY_MS = 24 * 60 * 60_000;
+// The furthest back a job's check looks for what came while none ran.
+const CATCH_UP_MS = 7 * DAY_MS;
+const THREADS_AT_ONCE = 20;
 
 export function createConnections(
   store: Store,
@@ -1149,6 +1158,37 @@ export function createConnections(
     return { url: page.href, redirect };
   }
 
+  /**
+   * Starts a job's check on the one account it keeps to, which fails when it
+   * is no longer connected. `before` is what that account's last check found.
+   * `settled`, called once the check has read all it needs, fails when the
+   * agent or the job lost the account meanwhile.
+   */
+  async function pinnedCheck(personId: string, connection: "gmail" | "calendar", trigger: string, last: ConditionCheck | undefined, stop: AbortSignal, checkAllowed?: () => string | null, wait = 15_000) {
+    const { name } = CONNECTIONS[connection];
+    const allowed = () => {
+      const denied = checkAllowed?.();
+      if (denied) throw new Error(denied);
+    };
+    allowed();
+    const connected = store.connectionAccounts(personId, connection);
+    if (!connected.length) throw new Error(`Connect ${name} to check this job.`);
+    const same = (each: { account: string }, account: string) => each.account.toLowerCase() === account.toLowerCase();
+    const pinned = last?.account ? connected.find((each) => same(each, last.account)) : connected[0];
+    if (!pinned) throw new Error(`This job checks ${name} for ${last!.account}, which is no longer connected. Reconnect ${last!.account}, or clear and re-save its ${trigger} to switch accounts.`);
+    const { account } = pinned;
+    return {
+      account,
+      before: last?.at !== undefined && same(last, account) ? last : undefined,
+      at: now(),
+      call: await callFor(personId, connection, AbortSignal.any([stop, AbortSignal.timeout(wait)]), account, checkAllowed),
+      settled() {
+        allowed();
+        if (!store.connectionAccounts(personId, connection).some((each) => same(each, account))) throw new Error(`The ${name} account changed during the check.`);
+      },
+    };
+  }
+
   return {
     list(personId: string): Connected[] {
       return [...(Object.keys(CONNECTIONS) as Connection[]), ...store.servers(personId).map(({ id }) => id)].map((connection) => listed(personId, connection));
@@ -1309,53 +1349,91 @@ export function createConnections(
       };
     },
 
-    async matchingMail(personId: string, query: string, last: ConditionCheck | undefined, stop: AbortSignal, checkAllowed?: () => string | null) {
-      const denied = checkAllowed?.();
-      if (denied) throw new Error(denied);
-      const connected = store.connectionAccounts(personId, "gmail");
-      if (!connected.length) throw new Error("Connect Gmail to check this job.");
-      const pinned = last?.account ? connected.find((each) => each.account.toLowerCase() === last.account.toLowerCase()) : connected[0];
-      if (!pinned) throw new Error(`This job checks Gmail for ${last!.account}, which is no longer connected. Reconnect ${last!.account}, or clear and re-save its Gmail search to switch accounts.`);
-      const account = pinned.account;
-      const before = last?.at !== undefined && last.account.toLowerCase() === account.toLowerCase() ? last : undefined;
-      const at = now();
+    async matchingMail(personId: string, query: string, last: ConditionCheck | undefined, stop: AbortSignal, checkAllowed?: () => string | null): Promise<Checked> {
+      const { account, before, at, call, settled } = await pinnedCheck(personId, "gmail", "Gmail search", last, stop, checkAllowed);
       const search = before ? `(${query}) after:${Math.floor(before.at! / 1000) - 60}` : query;
-      const call = await callFor(personId, "gmail", AbortSignal.any([stop, AbortSignal.timeout(15_000)]), account, checkAllowed);
       const { messages = [], nextPageToken } = await searchMail(call, search, 500);
       if (nextPageToken) throw new Error("More than 500 emails match. Narrow the search or check more often.");
-      const deniedAfter = checkAllowed?.();
-      if (deniedAfter) throw new Error(deniedAfter);
-      if (!store.connectionAccounts(personId, "gmail").some((each) => each.account.toLowerCase() === account.toLowerCase())) {
-        throw new Error("The Gmail account changed during the check.");
-      }
+      settled();
       const ids = messages.map(({ id }) => id);
       const seen = new Set(before?.ids);
       return { check: { account, at, ids }, fresh: ids.filter((id) => !seen.has(id)) };
     },
 
-    async approachingMeetings(personId: string, minutes: number, last: ConditionCheck | undefined, stop: AbortSignal, checkAllowed?: () => string | null) {
-      const denied = checkAllowed?.();
-      if (denied) throw new Error(denied);
-      const connected = store.connectionAccounts(personId, "calendar");
-      if (!connected.length) throw new Error("Connect Google Calendar to check this job.");
-      const pinned = last?.account ? connected.find((each) => each.account.toLowerCase() === last.account.toLowerCase()) : connected[0];
-      if (!pinned) throw new Error(`This job checks Google Calendar for ${last!.account}, which is no longer connected. Reconnect ${last!.account}, or clear and re-save its meeting trigger to switch accounts.`);
-      const account = pinned.account;
-      const before = last?.at !== undefined && last.account.toLowerCase() === account.toLowerCase() ? last : undefined;
-      const at = now();
-      const until = at + minutes * 60_000;
-      const call = await callFor(personId, "calendar", AbortSignal.any([stop, AbortSignal.timeout(15_000)]), account, checkAllowed);
-      const { events, more, failed } = await eventsBetween(call, new Date(at).toISOString(), new Date(until + 1000).toISOString());
-      const deniedAfter = checkAllowed?.();
-      if (deniedAfter) throw new Error(deniedAfter);
-      if (!store.connectionAccounts(personId, "calendar").some((each) => each.account.toLowerCase() === account.toLowerCase())) {
-        throw new Error("The Google Calendar account changed during the check.");
+    /**
+     * The mail the person sent that has had no answer for `days` days: the
+     * last one in its thread, sent to someone else. Each check takes up where
+     * the last stopped, so a thread is told once. The first looks a week
+     * further back. An automatic reply is no answer.
+     */
+    async unansweredMail(personId: string, days: number, last: ConditionCheck | undefined, stop: AbortSignal, checkAllowed?: () => string | null): Promise<Checked> {
+      const { account, before, at, call, settled } = await pinnedCheck(personId, "gmail", "trigger", last, stop, checkAllowed, 60_000);
+      const until = at - days * DAY_MS;
+      const since = Math.max(before?.at ?? 0, until - CATCH_UP_MS);
+      const fresh: string[] = [];
+      if (since < until) {
+        const { messages = [], nextPageToken } = await searchMail(call, `in:sent after:${Math.floor(since / 1000) - 1} before:${Math.ceil(until / 1000) + 1}`, 500);
+        if (nextPageToken) throw new Error("More than 500 sent emails to look through. Check more often.");
+        const threads = [...new Set(messages.map(({ threadId }) => threadId))];
+        const asked = "format=metadata&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Auto-Submitted";
+        for (let from = 0; from < threads.length; from += THREADS_AT_ONCE) {
+          const read = await Promise.all(threads.slice(from, from + THREADS_AT_ONCE).map((id) =>
+            call<{ messages?: Mail[] }>(`${GMAIL}/threads/${encodeURIComponent(id)}?${asked}`).catch((error: unknown) => {
+              if (error instanceof Told && error.status === 404) return { messages: [] };
+              throw error;
+            }),
+          ));
+          for (const { messages: mails = [] } of read) {
+            const mail = mails.filter((each) => !each.labelIds?.some((label) => label === "DRAFT" || label === "TRASH") && !/^auto-/i.test(header(each, "Auto-Submitted"))).at(-1);
+            const sent = Number(mail?.internalDate);
+            const to = mail ? `${header(mail, "To")} ${header(mail, "Cc")}`.match(/[^\s<>,;:"]+@[^\s<>,;:"]+/g) ?? [] : [];
+            if (mail?.labelIds?.includes("SENT") && sent > since && sent <= until && to.some((address) => address.toLowerCase() !== account.toLowerCase())) fresh.push(mail.id);
+          }
+        }
       }
-      const meetings = events.filter(({ event }) => event.start?.dateTime && starts(event) > at && starts(event) <= until && !event.attendees?.some((guest) => guest.self && guest.responseStatus === "declined"));
+      settled();
+      return { check: { account, at: Math.max(since, until), ids: [] }, fresh };
+    },
+
+    async approachingMeetings(personId: string, minutes: number, last: ConditionCheck | undefined, stop: AbortSignal, checkAllowed?: () => string | null): Promise<Checked> {
+      const { account, before, at, call, settled } = await pinnedCheck(personId, "calendar", "meeting trigger", last, stop, checkAllowed);
+      const until = at + minutes * 60_000;
+      const { events, more, failed } = await eventsBetween(call, new Date(at).toISOString(), new Date(until + 1000).toISOString());
+      settled();
+      const meetings = events.filter(({ event }) => event.start?.dateTime && starts(event) > at && starts(event) <= until && !declined(event));
       const ids = meetings.map(({ event }) => `${event.iCalUID ?? event.id} ${starts(event)}`);
       const seen = new Set(before?.ids);
-      const kept = more || failed.length ? [...new Set([...ids, ...Array.from(seen).filter((id) => Number(id.slice(id.lastIndexOf(" ") + 1)) > at)])] : ids;
+      const kept = more || failed.length ? [...new Set([...ids, ...Array.from(seen).filter((id) => timeIn(id) > at)])] : ids;
       return { check: { account, at, ids: kept }, fresh: meetings.flatMap(({ event, on }, index) => (seen.has(ids[index]) ? [] : [`id ${event.id} on calendar ${on.id}`])) };
+    },
+
+    /**
+     * The meetings that ended at least `minutes` minutes ago. Each check takes
+     * up where the last stopped, so a meeting is told once, and the first one
+     * tells none. When a calendar couldn't be read in full, the next check
+     * looks at the same time again, past the ids of the meetings told by then.
+     */
+    async endedMeetings(personId: string, minutes: number, last: ConditionCheck | undefined, stop: AbortSignal, checkAllowed?: () => string | null): Promise<Checked> {
+      const { account, before, at, call, settled } = await pinnedCheck(personId, "calendar", "meeting trigger", last, stop, checkAllowed, 60_000);
+      const until = at - minutes * 60_000;
+      const since = Math.max(before?.at ?? until, until - CATCH_UP_MS);
+      const told = new Set(before?.ids.filter((id) => timeIn(id) > since));
+      const fresh: string[] = [];
+      let whole = true;
+      for (let from = since; from < until; from += DAY_MS) {
+        const to = Math.min(from + DAY_MS, until);
+        const { events, more, failed } = await eventsBetween(call, new Date(from).toISOString(), new Date(to).toISOString());
+        if (more || failed.length) whole = false;
+        for (const { event, on } of events) {
+          const end = Date.parse(event.end?.dateTime ?? "");
+          const id = `${event.iCalUID ?? event.id} ${end}`;
+          if (!(end > from && end <= to) || declined(event) || told.has(id)) continue;
+          told.add(id);
+          fresh.push(`id ${event.id} on calendar ${on.id}`);
+        }
+      }
+      settled();
+      return { check: whole ? { account, at: Math.max(since, until), ids: [] } : { account, at: since, ids: [...told] }, fresh };
     },
 
     async calendarQuestion(personId: string, tool: string, input: EventChanges & { id?: string; calendar?: string; account?: string }, signal: AbortSignal, checkAllowed?: () => string | null): Promise<{ question: Question; account: string }> {

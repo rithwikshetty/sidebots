@@ -557,7 +557,16 @@ export type CustomSchedule = {
   until?: string;
   count?: number;
 };
-export type Schedule = { type: "every"; minutes: number } | { type: "daily"; time: string; weekdays?: number[] } | { type: "once"; at: number } | CustomSchedule;
+/**
+ * What starts a job that keeps no time: a file added to a folder on the
+ * computer, by the folder's path, or a call to the job's own webhook. `filter`
+ * keeps the webhook to calls whose body has the values it names, as
+ * `webhookFilter` reads them.
+ */
+export type EventSchedule = { type: "folder"; path: string } | { type: "webhook"; filter?: string };
+export type Schedule = { type: "every"; minutes: number } | { type: "daily"; time: string; weekdays?: number[] } | { type: "once"; at: number } | CustomSchedule | EventSchedule;
+/** Whether a job starts when something arrives, and not at a time. */
+export const startsOnEvent = (schedule: Schedule): schedule is EventSchedule => schedule.type === "folder" || schedule.type === "webhook";
 /** Where a job's runs stand: it hasn't run, it runs now, or how its last run ended. */
 export type JobRun = "never" | "running" | "succeeded" | "failed";
 /** Where a job's runs stand, in words. */
@@ -566,12 +575,17 @@ export const JOB_RUN: Record<JobRun, string> = { never: "Never run", running: "R
  * Work an agent does by itself. `title` names it, `what` is the agent's own
  * instructions for a run, and a job that isn't `enabled` stays saved but
  * doesn't run. A repeating job can have one condition its scheduled runs
- * wait for: `gmail_query`, new mail that matches a Gmail search, or
- * `meeting_minutes`, a meeting on the person's calendar that starts within
- * that many minutes and that no run has prepared for yet. `next_at` is when
- * it next runs, or null when nothing is to come, as for a job that ran its one
- * time. The rest is its last run: when it started, how it stands, why it
- * failed, and how many runs it has had.
+ * wait for: `gmail_query`, new mail that matches a Gmail search,
+ * `unanswered_days`, mail the person sent that many days ago with no answer
+ * since, `meeting_minutes`, a meeting on the person's calendar that starts
+ * within that many minutes and that no run has prepared for yet, or
+ * `meeting_ended_minutes`, a meeting that ended that many minutes ago.
+ * `next_at` is when it next runs, or null when nothing is to come, as for a
+ * job that ran its one time or one that waits for something to arrive.
+ * `waiting` counts the files or calls that arrived and that no run has
+ * finished with. `webhook_url` is where a job's webhook takes calls, and null
+ * until it has a key. The rest is its last run: when it started, how it
+ * stands, why it failed, and how many runs it has had.
  */
 export type Job = {
   id: string;
@@ -581,8 +595,12 @@ export type Job = {
   schedule: Schedule;
   gmail_query?: string | null;
   meeting_minutes?: number | null;
+  meeting_ended_minutes?: number | null;
+  unanswered_days?: number | null;
   enabled: boolean;
   next_at: number | null;
+  waiting?: number;
+  webhook_url?: string | null;
   created_at: number;
   last_run_at: number | null;
   last_run_status: JobRun;
@@ -591,7 +609,9 @@ export type Job = {
   scheduled_runs?: number;
 };
 /** What the person or the agent sets of a job as they make one or change it. */
-export type JobFields = Pick<Job, "title" | "what" | "schedule" | "gmail_query" | "meeting_minutes" | "enabled">;
+export type JobFields = Pick<Job, "title" | "what" | "schedule" | "gmail_query" | "meeting_minutes" | "meeting_ended_minutes" | "unanswered_days" | "enabled">;
+/** A webhook's address and the key its sender proves itself with. The computer keeps only the key's hash, so this is the one time it is shown. */
+export type WebhookKey = { url: string; key: string };
 /** Something an agent has learned, from its memory folder. */
 export type Memory = { name: string; description: string; body: string };
 /** How many of the suggestions the person started an agent's page lists. */
@@ -653,6 +673,25 @@ function weekdayWords(weekdays: number[]): string {
   return WEEK.filter((day) => weekdays.includes(day)).map((day) => WEEKDAYS[day]).join(", ");
 }
 
+/** A folder's path as a person reads it, with their home folder as `~`. */
+export const folderWords = (path: string) => path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
+
+const FILTER_CHARS = 500;
+/**
+ * What a webhook's filter asks of a call's body: each field by its path, as
+ * `data.status`, and the value it must have. It is written `type=paid
+ * data.status="on hold"`, and every one must match. Null when it can't be read.
+ */
+export function webhookFilter(text: string): [field: string, value: string][] | null {
+  if (text.length > FILTER_CHARS) return null;
+  const wanted: [string, string][] = [];
+  const rest = text.replace(/([\w.-]+)=(?:"([^"]*)"|([^\s"]+))(?=\s|$)/g, (_, field: string, quoted: string | undefined, bare: string) => {
+    wanted.push([field, quoted ?? bare]);
+    return "";
+  });
+  return rest.trim() ? null : wanted;
+}
+
 /** A schedule in words, such as "Every 5 min", "Daily at 08:00", "Weekdays at 08:00" or "Mon, Wed at 08:00". */
 export function scheduleWords(schedule: Schedule): string {
   if (schedule.type === "every") return schedule.minutes === 1 ? "Every minute" : `Every ${schedule.minutes} min`;
@@ -680,6 +719,8 @@ export function scheduleWords(schedule: Schedule): string {
     if (count) words += `, ${count} ${count === 1 ? "run" : "runs"}`;
     return words;
   }
+  if (schedule.type === "folder") return `When a file is added to ${folderWords(schedule.path)}`;
+  if (schedule.type === "webhook") return schedule.filter ? `When its webhook is called with ${schedule.filter}` : "When its webhook is called";
   const at = new Date(schedule.at);
   const two = (value: number) => String(value).padStart(2, "0");
   return `Once, ${at.getDate()} ${at.toLocaleString("en", { month: "short" })} at ${two(at.getHours())}:${two(at.getMinutes())}`;
@@ -749,8 +790,9 @@ function nextCustom(schedule: CustomSchedule, after: number, clock?: ScheduleClo
   return null;
 }
 
-/** When a job next runs after `after`. A job that runs once has no run after its time. */
+/** When a job next runs after `after`. A job that runs once has no run after its time, and one that waits for something to arrive has no time. */
 export function nextRun(schedule: Schedule, after: number, runs = 0, clock?: ScheduleClock): number | null {
+  if (startsOnEvent(schedule)) return null;
   if (schedule.type === "every") return after + schedule.minutes * 60_000;
   if (schedule.type === "once") return schedule.at > after ? schedule.at : null;
   if (schedule.type === "custom" && schedule.count !== undefined && runs >= schedule.count) return null;
@@ -812,6 +854,8 @@ export function scheduleProblem(schedule: Schedule, now: number): string | null 
     return null;
   }
   if (schedule?.type === "once") return Number.isFinite(schedule.at) && schedule.at > now ? null : "That time has passed. Pick a time still to come.";
+  if (schedule?.type === "folder") return typeof schedule.path === "string" && /^(~|~?\/.*)$/.test(schedule.path) && !schedule.path.includes("\0") ? null : "Give the folder's full path, such as ~/Receipts.";
+  if (schedule?.type === "webhook") return schedule.filter === undefined || (typeof schedule.filter === "string" && webhookFilter(schedule.filter)) ? null : "Write the filter as field=value, such as type=invoice.paid, with a space between two.";
   return "Choose how often the job runs or give it a single time.";
 }
 

@@ -97,6 +97,7 @@ function setup({ signedIn = true, keyLogin = false } = {}) {
     stop: new AbortController(),
     searchHistory: (search) => `Found ${search}.`,
     scheduleJob: () => "",
+    checkFolder: async () => null,
     listJobs: () => "",
     cancelJob: () => "",
     runJobNow: () => "",

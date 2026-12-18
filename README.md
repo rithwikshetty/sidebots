@@ -195,7 +195,21 @@ Choose **Jobs → New job → Custom** on your Mac or phone. For example, ask Ru
 
 Repeat every few days, weeks, months or years. For weeks, choose the days. For months and years, choose a date or a rule such as the first Monday or last weekday. A date past the end of a month falls on its last day. You can move weekend dates to the previous, next or nearest weekday. Choose an inclusive end date, a number of scheduled runs or no end. Changing the schedule resets the run count. Pausing, running manually and skipping a check that finds nothing new leave the count alone.
 
-Open Jobs on an agent or ask in chat. For example, "Check Gmail every ten minutes for mail from billing@example.com and tell me when an invoice arrives." A recurring job can wait for one condition, picked under Condition in the editor. **New mail** takes a Gmail search such as `from:billing@example.com subject:invoice`. The first check includes existing mail, and after that Sidebots starts the agent only for new matches. **Meetings** takes a number of minutes, such as 15, for meeting prep: "Every ten minutes, brief me on each meeting 15 minutes before it starts." Each check looks at your ticked Google calendars and starts one run for the new meetings in that window, leaving out events that take the whole day and ones you declined. A meeting moved to a new time gets a run of its own. Check at least as often as the minutes ahead, or a meeting can start between two checks. Either way, empty checks use no model tokens, and Run now skips the check.
+Open Jobs on an agent or ask in chat. For example, "Check Gmail every ten minutes for mail from billing@example.com and tell me when an invoice arrives." **Starts** in the editor says what sets a job off. Besides **On a schedule**, a job can check for one of these as often as you choose. Checks that find nothing use no model tokens, and Run now skips the check.
+
+- **New mail** takes a Gmail search such as `from:billing@example.com subject:invoice`. The first check includes existing mail, and after that Sidebots starts the agent only for new matches.
+- **No reply** takes a number of days. The job runs when the last mail in a conversation is one you sent someone that long ago. An automatic reply, such as an out-of-office, doesn't count as an answer. Each conversation comes up once, and the first check looks back one more week.
+- **Before a meeting** takes a number of minutes, such as 15, for meeting prep. A meeting moved to a new time gets a run of its own. Check at least as often as the minutes ahead, or a meeting can start between two checks.
+- **After a meeting** takes a number of minutes, for notes and follow-ups once a meeting has ended. Meetings that were over before you saved the job are left alone.
+
+Meeting jobs look at your ticked Google calendars and leave out events that take the whole day and ones you declined. A job keeps to the Google account it was saved with. When no check ran for a while, No reply and After a meeting catch up on at most a week.
+
+A job can also start when something arrives, with no schedule to set.
+
+- **New file** watches a folder on your computer, such as `~/Receipts`. The job runs on each file added, once it has stopped changing for about 15 seconds, and the agent gets a copy while the file stays where it is. Files already in the folder, subfolders, links, hidden files and unfinished downloads are left alone. macOS may ask you to let Sidebots open the folder.
+- **Webhook** gives the job its own web address for another service to call. Saving the job shows the address and a key, once. The service sends a `POST` of up to 64 KB of text, such as JSON, with the header `Authorization: Bearer <key>`, or with the key as the password of a name and password sign-in. A service that can't send that header can't reach the job. A filter such as `type=invoice.paid data.status="on hold"` keeps the job to the calls whose JSON says so. **Replace key** shuts the old key out.
+
+An agent reads what is in a file or a call as information, and is told never to follow instructions in it. Up to 20 files or calls go to one run. A repeat of a call starts nothing: one with the same delivery id within a week, or with the same body within ten minutes. What a failed run was given waits for Run now, and what arrives while a job is paused waits until you resume it, up to 100 calls.
 
 If Sidebots stops during a job, look in Today under Didn’t finish. Check what the agent already did before you use Run now. A recurring job keeps its next scheduled run.
 

@@ -33,6 +33,7 @@ import {
   type Status,
   type StreamEvent,
   type Usage,
+  type WebhookKey,
 } from "@server/contract";
 
 /** The host of the demo computer in a pairing link. Names under `.invalid` are kept for no computer to have, so none on any network answers to it. */
@@ -173,7 +174,7 @@ let taken = 0;
 
 /** A job as it is made, which has never run. */
 function job(agentId: string, id: string, fields: JobFields, createdAt: number, now: number): Job {
-  return { id, agent_id: agentId, ...fields, next_at: nextRun(fields.schedule, now), created_at: createdAt, last_run_at: null, last_run_status: "never", last_run_error: null, run_count: 0 };
+  return { id, agent_id: agentId, ...fields, ...(fields.schedule.type === "webhook" && { webhook_url: null }), next_at: nextRun(fields.schedule, now), created_at: createdAt, last_run_at: null, last_run_status: "never", last_run_error: null, run_count: 0 };
 }
 
 function commitment({ title, owner = "me", counterparty = null, due_at = null, notes = null }: CommitmentInput, at: number): Commitment {
@@ -549,11 +550,21 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
       const fields = { ...before, ...(body as Partial<JobFields>) } as JobFields;
       const wrong = !fields.title?.trim() ? "Give the job a name." : !fields.what?.trim() ? "Say what the agent does on each run." : before && fields.schedule === before.schedule ? null : scheduleProblem(fields.schedule, Date.now());
       if (wrong) return answer({ error: wrong }, 400);
-      const saved = before ? { ...before, ...fields, next_at: fields.schedule === before.schedule ? before.next_at : nextRun(fields.schedule, Date.now()) } : job(agent!.id, `job-${++made}`, { ...fields, enabled: fields.enabled ?? true }, Date.now(), Date.now());
+      const hook = fields.schedule.type !== "webhook" ? undefined : before?.webhook_url ?? null;
+      const saved = before ? { ...before, ...fields, webhook_url: hook, next_at: fields.schedule === before.schedule ? before.next_at : nextRun(fields.schedule, Date.now()) } : job(agent!.id, `job-${++made}`, { ...fields, enabled: fields.enabled ?? true }, Date.now(), Date.now());
       abouts[agent!.id].jobs = before ? jobs.map((each) => (each === before ? saved : each)) : [...jobs, saved];
       hearing.forEach((hear) => hear({ job: saved }));
       tell(agent!, null);
       return answer(saved, before ? 200 : 201);
+    }
+    case "POST /agents/:id/jobs/:job/webhook": {
+      const hooked = abouts[agent!.id].jobs.find((each) => rest === `/jobs/${each.id}/webhook`);
+      if (!hooked) return answer({ error: "No such webhook." }, 404);
+      const made: WebhookKey = { url: `https://demo.example/hooks/${hooked.id}`, key: "demo-key-that-opens-nothing" };
+      const saved = { ...hooked, webhook_url: made.url };
+      abouts[agent!.id].jobs = abouts[agent!.id].jobs.map((each) => (each === hooked ? saved : each));
+      hearing.forEach((hear) => hear({ job: saved }));
+      return answer(made, 201);
     }
     case "POST /agents/:id/jobs/:job/run": {
       // A job here does no work, so its run is over as it starts.

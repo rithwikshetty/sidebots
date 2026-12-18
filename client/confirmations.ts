@@ -13,6 +13,9 @@ export function deleteJobConfirmation(job: Job): Confirmation {
   return { title: `Delete "${job.title}"?`, message: "It stops running, and this can't be undone.", action: "Delete", failed: "Couldn't delete it" };
 }
 
+/** Asked before replacing the key to a job's webhook, since whatever sends with the one it has is shut out. */
+export const replaceKeyConfirmation: Confirmation = { title: "Replace the key?", message: "The key it has stops working at once, so give the new one to whatever calls this job.", action: "Replace key", failed: "Couldn't make a key" };
+
 /** Asked before removing a connection, or one account from a multi-account connection. */
 export function removeConnectionConfirmation(connected: Connected, account?: string): Confirmation {
   if (account && connected.accounts.length > 1) {

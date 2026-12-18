@@ -174,6 +174,10 @@ export function answerWindow({ window, host, computers, watch, key, fetch, userD
     writeFileSync(filePath, bytes);
     return true;
   });
+  answer(CHANNELS.chooseFolder, async () => {
+    const { filePaths } = await dialog.showOpenDialog(window, { properties: ["openDirectory", "createDirectory"], buttonLabel: "Choose" });
+    return filePaths[0] ?? null;
+  });
 
   // A notification is kept until it goes, since one nothing holds can't be clicked, with the agent it is about.
   const shown = new Map<Notification, string>();

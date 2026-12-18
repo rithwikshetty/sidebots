@@ -6,7 +6,7 @@ import { AudioLines, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDa
 import { JOB_RUN, USAGE_DAYS, scheduleWords, type About, type AgentWithLatest, type Job, type Logo, type Message } from "@server/contract";
 import { groupFacts } from "@client/commitments";
 import { MAC_ONLY, startingAccess, withAccess } from "@client/connections";
-import { agenda, conditionWords, nextWords } from "@client/jobs";
+import { agenda, conditionWords, nextWords, openWords } from "@client/jobs";
 import { WORK } from "@client/suggestions";
 import { listTime } from "@client/time";
 import { COST_NOTE, KINDS, dollars, usedBy } from "@client/usage";
@@ -419,7 +419,8 @@ function JobRow({ job, timed, first, last, expanded, onPress, disabled, onRun, o
   const schedule = scheduleWords(job.schedule);
   const cadence = job.schedule.type === "once" ? "Once" : schedule.split(" at ")[0];
   const note = failed && job.enabled ? job.last_run_error || JOB_RUN.failed : timed ? cadence : schedule;
-  const condition = conditionWords(job);
+  // What waits for the job shows beside its schedule once the row is open.
+  const condition = conditionWords(job) ?? (expanded ? null : openWords(job));
   const time = timed && job.next_at !== null ? new Date(job.next_at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : null;
   const stacked = fontScale > 1.35 || width / fontScale < 365;
   const timeWidth = stacked ? 0 : Math.ceil(46 * fontScale);

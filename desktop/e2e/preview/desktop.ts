@@ -112,6 +112,10 @@ const desktop: Desktop = {
     record("saveFile", agentId, path, ...(edited === undefined ? [] : [edited]));
     return true;
   },
+  chooseFolder: async () => {
+    record("chooseFolder");
+    return "/Users/tester/Receipts";
+  },
   notify: (notice) => record("notify", notice),
   clearNotices: (unread) => record("clearNotices", unread),
   onOpenChat: (listener) => listen(listeners.openChat, listener),

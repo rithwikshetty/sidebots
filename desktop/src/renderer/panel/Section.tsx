@@ -7,7 +7,7 @@ import { TopBar } from "../shell/TopBar.tsx";
 import { IconButton } from "../ui/Button.tsx";
 import { Spinner } from "../ui/Spinner.tsx";
 
-export function Choices<Id extends string>({ label, options, value, onChange }: { label: string; options: Record<Id, string>; value: Id; onChange: (next: Id) => void }) {
+export function Choices<Id extends string>({ label, options, value, onChange }: { label: string; options: Partial<Record<Id, string>>; value: Id; onChange: (next: Id) => void }) {
   return (
     <RadioGroup aria-label={label} value={value} onValueChange={(next) => onChange(next as Id)} className="flex items-center gap-4 text-sm">
       {(Object.keys(options) as Id[]).map((id) => (
