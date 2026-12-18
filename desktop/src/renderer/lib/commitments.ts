@@ -1,30 +1,13 @@
 import type { AgentWithLatest, Commitment, CommitmentPatch } from "@server/contract.ts";
-import { dueLabel, followUpPrompt, isDueNow, isSnoozedActive, overdueCommitmentCount, snoozeOptions, type SnoozeOption } from "@client/commitments.ts";
-import { listTime, nextTime } from "@client/time.ts";
-import { needsYou, summary, type TodaySection } from "@client/today.ts";
+import { followUpPrompt, helpLabel, helperFor, isSnoozedActive, snoozeOptions, type SnoozeOption } from "@client/commitments.ts";
+import { nextTime } from "@client/time.ts";
+export { commitmentWords, todayLine, helperFor, helpLabel } from "@client/commitments.ts";
 import { AlarmClock, AlarmClockOff, Check, MessageSquareText, PenLine, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { closeToast, showToast } from "../ui/Toast.tsx";
 import type { MenuEntry } from "../ui/Menu.tsx";
 import { confirmDeleteCommitment, problem } from "./alerts.ts";
 import { updateCommitment, updateDraft } from "./store.ts";
 import { openChat } from "./view.ts";
-
-/** What a row says under a commitment: who it is between, when it is due, comes back or was done, and whether that time has passed. */
-export function commitmentWords(commitment: Commitment, now: number): { who: string | null; when: string | null; late: boolean } {
-  const { owner, counterparty, status, due_at, snoozed_until, updated_at } = commitment;
-  const who = owner === "other" ? `Waiting on ${counterparty ?? "someone"}` : counterparty ? `For ${counterparty}` : null;
-  if (status === "done") return { who, when: `Done ${listTime(updated_at, now)}`, late: false };
-  if (isSnoozedActive(commitment, now)) return { who, when: `Back ${nextTime(snoozed_until!, now)}`, late: false };
-  return { who, when: dueLabel(due_at, now), late: isDueNow(commitment, now) };
-}
-
-/** Today in a line, with the commitments that are overdue, which need the person as much as an agent's question does. */
-export function todayLine(sections: TodaySection[], commitments: Commitment[], now: number): string {
-  const late = overdueCommitmentCount(commitments, now);
-  if (!late) return summary(sections);
-  const words = `${late} ${late === 1 ? "commitment" : "commitments"} overdue`;
-  return needsYou(sections) ? `${summary(sections)} · ${words}` : words;
-}
 
 /** Changes where a commitment stands, and says so in a toast that can put it back as it was. Resolves to whether it changed. */
 function move(commitment: Commitment, patch: CommitmentPatch, said: string): Promise<boolean> {
@@ -50,13 +33,6 @@ const snooze = (commitment: Commitment, { at }: SnoozeOption) => void move(commi
 export function reopen(commitment: Commitment): void {
   updateCommitment(commitment.id, { status: "open", snoozed_until: null }).catch((failure) => problem("Couldn't reopen it", failure));
 }
-
-/** The agent a commitment is taken up with: the one that tracked it, or the person's first. */
-export function helperFor(commitment: Commitment, agents: AgentWithLatest[]): AgentWithLatest | undefined {
-  return agents.find((agent) => agent.id === commitment.agent_id) ?? agents.find((agent) => !agent.hidden) ?? agents[0];
-}
-
-export const helpLabel = (commitment: Commitment) => (commitment.owner === "other" ? "Draft a nudge" : "Get help");
 
 /** Opens the agent's chat with a message about the commitment ready to send, after whatever the person had already written there. */
 export function askAbout(commitment: Commitment, agent: AgentWithLatest): void {

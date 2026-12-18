@@ -13,10 +13,16 @@ export function preview(message: Message): string {
 
 /** A found message as one line of the list, starting a little before the words that matched, so they show. */
 export function foundLine(found: Found, search: string): string {
-  const at = found.body.toLowerCase().indexOf(search.toLowerCase());
+  const text = found.body.toLowerCase();
+  const query = search.trim().toLowerCase();
+  let at = text.indexOf(query);
+  if (at < 0) {
+    const matches = query.split(/\s+/).map((word) => text.indexOf(word)).filter((index) => index >= 0);
+    if (matches.length) at = Math.min(...matches);
+  }
   const start = at - SNIPPET_LEAD;
   const space = found.body.indexOf(" ", Math.max(start, 0));
-  const body = start > 0 ? `…${found.body.slice(space < at ? space + 1 : start)}` : found.body;
+  const body = start > 0 ? `…${found.body.slice(space >= 0 && space < at ? space + 1 : start)}` : found.body;
   return found.sender === "person" ? `You: ${body}` : body;
 }
 

@@ -1,4 +1,6 @@
-import type { Commitment, Fact, FactCategory } from "../server/src/contract.ts";
+import { listTime, nextTime } from "./time.ts";
+import { needsYou, summary, type TodaySection } from "./today.ts";
+import type { AgentWithLatest, Commitment, Fact, FactCategory } from "../server/src/contract.ts";
 import { FACT_CATEGORIES } from "../server/src/contract.ts";
 
 export type CommitmentBucket = "overdue" | "waiting" | "upcoming" | "snoozed" | "done";
@@ -120,3 +122,27 @@ export function groupFacts(facts: Fact[]): FactGroup[] {
     return items?.length ? [{ category, title: FACT_CATEGORIES[category], items }] : [];
   });
 }
+
+/** What a row says under a commitment: who it is between, when it is due, comes back or was done, and whether that time has passed. */
+export function commitmentWords(commitment: Commitment, now: number): { who: string | null; when: string | null; late: boolean } {
+  const { owner, counterparty, status, due_at, snoozed_until, updated_at } = commitment;
+  const who = owner === "other" ? `Waiting on ${counterparty ?? "someone"}` : counterparty ? `For ${counterparty}` : null;
+  if (status === "done") return { who, when: `Done ${listTime(updated_at, now)}`, late: false };
+  if (isSnoozedActive(commitment, now)) return { who, when: `Back ${nextTime(snoozed_until!, now)}`, late: false };
+  return { who, when: dueLabel(due_at, now), late: isDueNow(commitment, now) };
+}
+
+/** Today in a line, with the commitments that are overdue, which need the person as much as an agent's question does. */
+export function todayLine(sections: TodaySection[], commitments: Commitment[], now: number): string {
+  const late = overdueCommitmentCount(commitments, now);
+  if (!late) return summary(sections);
+  const words = `${late} ${late === 1 ? "commitment" : "commitments"} overdue`;
+  return needsYou(sections) ? `${summary(sections)} · ${words}` : words;
+}
+
+/** The agent a commitment is taken up with: the one that tracked it, or the person's first. */
+export function helperFor(commitment: Commitment, agents: AgentWithLatest[]): AgentWithLatest | undefined {
+  return agents.find((agent) => agent.id === commitment.agent_id) ?? agents.find((agent) => !agent.hidden) ?? agents[0];
+}
+
+export const helpLabel = (commitment: Commitment) => (commitment.owner === "other" ? "Draft a nudge" : "Get help");

@@ -182,8 +182,9 @@ function commitment({ title, owner = "me", counterparty = null, due_at = null, n
 
 /** Keeps a fact in place of the one with its id, and of any other of its kind that has its name. */
 function keepFact(fact: Fact): Fact {
-  const same = (each: Fact) => each.id === fact.id || (each.category === fact.category && each.key.toLowerCase() === fact.key.toLowerCase());
-  facts = [...facts.filter((each) => !same(each)), fact];
+  const existing = facts.find((each) => each.category === fact.category && each.key.toLowerCase() === fact.key.toLowerCase());
+  if (existing) fact.id = existing.id;
+  facts = [...facts.filter((each) => each.id !== fact.id), fact];
   return fact;
 }
 
@@ -472,7 +473,11 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
     case "PATCH /facts/:id": {
       const before = facts.find((each) => each.id === keptId);
       if (!before) return answer({ error: "No such fact." }, 404);
-      const changed = keepFact({ ...before, ...(body as Partial<Fact>), updated_at: Date.now() });
+      const proposed = { ...before, ...(body as Partial<Fact>), updated_at: Date.now() };
+      if (facts.some((each) => each.id !== keptId && each.category === proposed.category && each.key.toLowerCase() === proposed.key.toLowerCase())) {
+        return answer({ error: "That label is already in use in this category." }, 409);
+      }
+      const changed = keepFact(proposed);
       tellFacts();
       return answer(changed);
     }
@@ -480,6 +485,7 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
       facts = facts.filter((each) => each.id !== keptId);
       tellFacts();
       return answer({});
+    case "DELETE /push-token":
     case "PUT /push-token":
     case "DELETE /device":
       return answer({});

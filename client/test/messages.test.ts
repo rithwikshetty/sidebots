@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Message } from "../../server/src/contract.ts";
 import { missingJobId } from "../jobs.ts";
-import { preview } from "../messages.ts";
+import { foundLine, preview } from "../messages.ts";
 
 const message = (body: string, attachments: string[] = []): Message => ({
   id: "m-1",
@@ -37,4 +37,11 @@ test("job links fetch missing schedules and skip replies to work the person star
   assert.equal(missingJobId("a-1", [work], undefined), undefined);
   assert.equal(missingJobId("a-2", [brief], undefined), undefined);
   assert.equal(missingJobId("a-1", [brief], { jobs: [], memories: [], instructions: "", work: [{ ...message("Offer"), id: "brief" }] }), undefined);
+});
+
+test("a search preview shows the matching passage for separated words", () => {
+  const body = "This opening has nothing to do with the paragraph that follows. ".repeat(5) + "Melbourne rental and visa timeline";
+  const result = foundLine({ ...message(body), agent: "Ruby" }, "visa melb");
+  assert.match(result, /^….*Melbourne rental and visa/);
+  assert.ok(result.length < 70);
 });

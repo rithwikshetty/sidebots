@@ -4,7 +4,7 @@
 // the few things a phone and a desktop do differently.
 
 import { KEEPALIVE_MS, PAGE, WORK_LISTED, SIGN_IN_MS, signInState, signInReply, isSuggestion } from "../server/src/contract.ts";
-import type { About, Agent, AgentWithLatest, AskReply, Avatar, Catalogs, Commitment, CommitmentInput, CommitmentPatch, Connected, Connection, Effort, Fact, FactCategory, Found, Job, JobFields, Message, Model, Plan, Provider, SearchAll, SignIn, StreamEvent, Usage } from "../server/src/contract.ts";
+import type { About, Agent, AgentWithLatest, AskReply, Avatar, Catalogs, Commitment, CommitmentInput, CommitmentPatch, Connected, Connection, Effort, Fact, FactCategory, Job, JobFields, Message, Model, Plan, Provider, SearchAll, SignIn, StreamEvent, Usage } from "../server/src/contract.ts";
 import { ApiError, behind, type Behind } from "./api.ts";
 import { preview } from "./messages.ts";
 
@@ -1050,11 +1050,6 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     changeJobs(agentId, (jobs) => jobs.filter((job) => job.id !== jobId));
   }
 
-  /** Matching messages from the person's chats, ranked by relevance. */
-  function findMessages(text: string): Promise<Found[]> {
-    return request<Found[]>(`/search?text=${encodeURIComponent(text)}`);
-  }
-
   /** Unified FTS5 search across messages, structured facts, and commitments. */
   function searchAll(text: string): Promise<SearchAll> {
     return request<SearchAll>(`/search/all?text=${encodeURIComponent(text)}`);
@@ -1339,7 +1334,6 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     removeJob,
     saveSharedMemory,
     saveInstructions,
-    findMessages,
     searchAll,
     markRead,
     startSync,
