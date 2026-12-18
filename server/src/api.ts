@@ -714,7 +714,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
    * form, with `result` as JSON and any files downloaded.
    */
   app.use("/browser/*", async (c, next) => {
-    if (c.var.device.kind !== "desktop") return c.json({ error: "The shared browser is in the desktop app." }, 403);
+    if (c.var.device.kind !== "desktop" || c.var.device.remote) return c.json({ error: "The shared browser is in the desktop app on the server’s Mac." }, 403);
     await next();
   });
   app.get("/browser/actions", (c) =>
@@ -733,9 +733,15 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
   );
   app.post("/browser/actions/:id", bodyLimit({ maxSize: MESSAGE_BYTES }), async (c) => {
     const form = await c.req.parseBody({ all: true });
-    const result = typeof form.result === "string" ? (JSON.parse(form.result) as BrowserResult) : undefined;
+    let result: BrowserResult;
+    try {
+      result = JSON.parse(String(form.result));
+      if (!result || !["done", "changed", "private", "interrupted", "beyond", "download", "handed", "failed"].includes(result.outcome)) throw new Error();
+    } catch {
+      return c.json({ error: "Invalid browser response." }, 400);
+    }
     const files = await Promise.all([form.files].flat().filter((file) => file instanceof File).map(async (file) => ({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) })));
-    if (!result || !queue.browser.answered(c.var.person.id, c.req.param("id"), result, files)) return c.json({ error: "Nobody waits for that." }, 409);
+    if (!queue.browser.answered(c.var.person.id, c.req.param("id"), result, files)) return c.json({ error: "Nobody waits for that." }, 409);
     return c.json({});
   });
 

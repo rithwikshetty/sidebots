@@ -226,6 +226,12 @@ test("a signer that reads Sidebots' file is given it, one that gives no client i
   await dynamic.connections.signInServer(dynamic.person.id, server);
   assert.equal(dynamic.sent.filter(({ url }) => url.endsWith("/register")).length, 1);
 
+  const retry = await dynamic.connections.signInServer(dynamic.person.id, server);
+  const old = new URL(retry.url).searchParams.get("state");
+  await assert.rejects(dynamic.connections.finish(dynamic.person.id, server, `${retry.redirect}?error=invalid_client&state=${old}&iss=${SIGNER}`), /didn't sign you in/);
+  await dynamic.connections.signInServer(dynamic.person.id, server);
+  assert.equal(dynamic.sent.filter(({ url }) => url.endsWith("/register")).length, 2);
+
   const closed = setup(t, signer({ registration_endpoint: undefined }));
   await assert.rejects(closed.connections.signInServer(closed.person.id, await closed.add()), /only signs in apps it already knows/);
   const secretive = setup(t, { [`${SIGNER}/register`]: { client_id: "x", client_secret: "y", token_endpoint_auth_method: "client_secret_basic" } });

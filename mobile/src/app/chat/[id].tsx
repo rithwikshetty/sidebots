@@ -7,7 +7,7 @@ import Animated, { FadeOut, useSharedValue } from "react-native-reanimated";
 import { ChevronRight, Ellipsis, Pin, Reply, X } from "lucide-react-native";
 import { asksPerson, avatarStateOf, betweenAgents, exchanges, isSuggestion, type AgentWithLatest, type Ask, type AskReply, type Job, type Message, type Question } from "@server/contract";
 import { standingOf } from "@client/exchanges";
-import { fileName, fitsInMessage, isImage, isPage, MAX_FILES, SIZE_LIMIT_NOTICE } from "@client/files";
+import { fileName, fitsInMessage, isImage, isPage, MAX_FILES, SIZE_LIMIT_NOTICE, voiceNote } from "@client/files";
 import { missingJobId } from "@client/jobs";
 import { askOutcome, preview } from "@client/messages";
 import { stacksIn, workBeside, type Stacked } from "@client/suggestions";
@@ -263,10 +263,11 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
   /** Sends a voice note as it is. With something already in the field, it joins that for the person to look over. */
   function onNote(words: string, sound: Picked) {
     let alone = false;
-    updateDraft(agent.id, ({ text, files }) => {
-      alone = !text.trim() && !files.length;
-      const next = [...files, sound].slice(0, MAX_FILES);
-      return { text: text.trim() ? `${text.trimEnd()} ${words}` : words, files: fitsInMessage(next) ? next : files };
+    updateDraft(agent.id, (current) => {
+      const note = voiceNote(current, words, sound);
+      alone = note.alone;
+      if (note.refused) problem("Can't add that", new Error(note.refused));
+      return note.draft;
     });
     if (alone && online) void onSend();
   }

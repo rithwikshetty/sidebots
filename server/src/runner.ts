@@ -1471,14 +1471,22 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       const passOn = (each: Message): boolean => {
         const to = each.sender === "person" && !each.reply_to && !store.requestOf(each.id) ? namedIn(each).filter(({ leads }) => leads) : [];
         if (!to.length) return false;
-        const handed = each.attachments.map((path) => store.fileToSend(agent.id, path, MESSAGE_BYTES, true)).filter((file) => typeof file === "object");
-        store.markSeen([each.id]);
-        store.setStatus(each.id, "done");
-        for (const { name } of to) {
-          const other = others().find((one) => one.name === name)!;
-          store.addMessage(agent.id, "agent", each.body, "queued", { peerId: other.id, requestId: each.id, files: handed.map((file) => ({ ...file, name: file.name.replace(/^[0-9a-f]{8}-/, "") })) });
-          void kick(other.id);
+        const recipients = to.map(({ name }) => others().find((one) => one.name === name)!.id);
+        try {
+          let room = MESSAGE_BYTES;
+          const handed = each.attachments.map((path) => {
+            const file = store.fileToSend(agent.id, path, room, true);
+            if (!file || file === "too big") throw new Error("An attachment is missing or too large.");
+            room -= file.bytes.byteLength;
+            return { ...file, name: file.name.replace(/^[0-9a-f]{8}-/, "") };
+          });
+          store.forward(each, recipients, handed);
+        } catch (error) {
+          store.setStatus(each.id, "failed");
+          store.addMessage(agent.id, "sidebots", `Sidebots couldn't pass this message on. ${reason(error)}`, "failed", { requestId: each.id });
+          return true;
         }
+        for (const id of recipients) void kick(id);
         return true;
       };
       const passedOn = (asked: Message | undefined): boolean => {

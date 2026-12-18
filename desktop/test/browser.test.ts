@@ -79,6 +79,10 @@ beforeEach(() => {
     fetch: async (url, init) => {
       asked.push({ url, init });
       if (init.method !== "POST") return new Response(new ReadableStream({ start: (controller) => void (stream = controller) }));
+      if (rejectPost) {
+        rejectPost = false;
+        return new Response(null, { status: 413 });
+      }
       const form = init.body as FormData;
       const files = await Promise.all((form.getAll("files") as File[]).map(async (file) => ({ name: file.name, text: await file.text() })));
       answers.push({ id: url.split("/").pop()!, result: JSON.parse(form.get("result") as string), files });
@@ -94,6 +98,7 @@ afterEach(() => {
 });
 
 let count = 0;
+let rejectPost = false;
 /** Sends the app an agent's action as the server does. */
 const tell = (action: BrowserAction, sites = ["example.com"]): string => {
   const id = `action-${++count}`;
@@ -162,7 +167,7 @@ test("no request goes to this computer or its network, by address or by a name t
 
 test("an agent's page stays on the sites the person allowed, and says where it would have gone", async () => {
   const { result } = await act({ do: "open", url: "https://example.com/" });
-  expect(result).toEqual({ outcome: "done", page: { url: "https://example.com/", title: "A page", text: "Hello", elements: [] } });
+  expect(result).toEqual({ outcome: "done", page: { revision: 0, url: "https://example.com/", title: "A page", text: "Hello", elements: [] } });
   expect(moves("https://www.example.com/next")).toBe(true);
   expect(moves("https://other.example/")).toBe(false);
   expect((await act({ do: "read" })).result).toEqual({ outcome: "beyond", url: "https://other.example/" });
@@ -172,8 +177,8 @@ test("an agent's page stays on the sites the person allowed, and says where it w
   // A page the person left on another site isn't read either.
   contents().url = "https://bank.example/";
   contents().sent = [];
-  expect((await act({ do: "press", element: { ref: "e1", role: "button", name: "Pay" } })).result).toMatchObject({ outcome: "beyond", url: expect.stringContaining("example") });
-  expect((await act({ do: "press", element: { ref: "e1", role: "button", name: "Pay" } })).result).toEqual({ outcome: "beyond", url: "https://bank.example/" });
+  expect((await act({ do: "press", revision: 0, element: { ref: "e1", role: "button", name: "Pay" } })).result).toMatchObject({ outcome: "beyond", url: expect.stringContaining("example") });
+  expect((await act({ do: "press", revision: 0, element: { ref: "e1", role: "button", name: "Pay" } })).result).toEqual({ outcome: "beyond", url: "https://bank.example/" });
   expect(contents().sent).toEqual([]);
 });
 
@@ -192,7 +197,7 @@ test("the person takes the page over, and the agent's next press waits for it an
   expect(click()).toBe(true);
   expect(moves("https://login.example/")).toBe(true);
   contents().sent = [];
-  const press = tell({ do: "press", element: { ref: "e1", role: "button", name: "Next" } });
+  const press = tell({ do: "press", revision: 0, element: { ref: "e1", role: "button", name: "Next" } });
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(answers.some(({ id }) => id === press)).toBe(false);
   await browser.move("hand-back");
@@ -202,9 +207,12 @@ test("the person takes the page over, and the agent's next press waits for it an
 
 test("what the person downloads while they have the page goes to the agent as they hand it back, without what they dropped", async () => {
   await act({ do: "open", url: "https://example.com/" });
-  await act({ do: "handOver", reason: "Sign in and download the bill." });
+  contents().sent = [];
+  expect((await act({ do: "handOver", reason: "Sign in and download the bill." })).result).toEqual({ outcome: "handed" });
+  expect(contents().sent).toEqual([]);
   expect(browser.state()).toMatchObject({ mine: true, reason: "Sign in and download the bill." });
-  download("Bill.pdf", "the bill").item.resume();
+  download("Bill.pdf", "the bill", 50 * 1024 * 1024).item.resume();
+  expect(download("Too much.pdf", "", 50 * 1024 * 1024).refused()).toBe(true);
   download("Other.pdf", "not this").item.resume();
   await vi.waitFor(() => expect(browser.state().files.map(({ name, saved }) => [name, saved])).toEqual([["Bill.pdf", true], ["Other.pdf", true]]));
   await browser.move({ drop: browser.state().files[1]!.id });
@@ -244,4 +252,46 @@ test("what the person types as an address goes to a page on the web over https, 
   expect(typedAddress(" example.com/a ")).toBe("https://example.com/a");
   expect(typedAddress("http://example.com")).toBe("http://example.com");
   for (const typed of ["", "two words", "localhost:4317", "192.168.0.1", "file:///etc/passwd", "javascript:alert(1)"]) expect(typedAddress(typed)).toBeUndefined();
+});
+
+test("an approval from before takeover or navigation cannot change the page after handback", async () => {
+  await act({ do: "open", url: "https://example.com/" });
+  await browser.move("take-over");
+  await browser.move("hand-back");
+  const element = { ref: "e1", role: "button" as const, name: "Save" };
+  expect((await act({ do: "press", revision: 0, element })).result.outcome).toBe("interrupted");
+  contents().emit("did-start-navigation", { isMainFrame: true });
+  expect((await act({ do: "press", revision: 1, element })).result.outcome).toBe("changed");
+  expect(contents().sent.every((code: string) => code.endsWith('"do":"read","from":0})'))).toBe(true);
+});
+
+test("a read in progress is discarded when the person takes over", async () => {
+  await act({ do: "open", url: "https://example.com/" });
+  const reading = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<unknown>();
+  vi.spyOn(contents(), "executeJavaScriptInIsolatedWorld").mockImplementationOnce(() => {
+    reading.resolve();
+    return finish.promise;
+  });
+  const id = tell({ do: "read" });
+  await reading.promise;
+  await browser.move("take-over");
+  finish.resolve({ outcome: "done", page: { text: "private", elements: [] } });
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(answers.find((answer) => answer.id === id)).toBeUndefined();
+  await browser.move("hand-back");
+  expect((await answer(id)).result).toMatchObject({ page: { text: "Hello" } });
+});
+
+test("a link opens its approved address without invoking page handlers and a refused upload gets an answer", async () => {
+  await act({ do: "open", url: "https://example.com/" });
+  contents().sent = [];
+  const to = "https://example.com/report";
+  await act({ do: "press", revision: 0, element: { ref: "e1", role: "link", name: "Report", to } });
+  expect(contents().getURL()).toBe(to);
+  expect(contents().sent).toHaveLength(1);
+  expect(contents().sent[0]).toContain('"do":"read"');
+  download("Report.csv", "x");
+  rejectPost = true;
+  expect(await act({ do: "keep", allowed: true })).toMatchObject({ result: { outcome: "failed" }, files: [] });
 });

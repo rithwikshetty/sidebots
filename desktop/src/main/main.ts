@@ -50,7 +50,7 @@ async function start(): Promise<void> {
   const browser = createBrowser({ window, port: target, key: pairing.key, fetch, userData: app.getPath("sessionData"), changed: (state) => tell(window, CHANNELS.changeBrowser, state) });
   const watch = watchConnection(host, pairing, (connection) => {
     tell(window, CHANNELS.changeConnection, connection);
-    browser.follow(connection.phase === "ready");
+    browser.follow(!remote && connection.phase === "ready");
   }, remote);
   // The menu bar app opens this one with `SIDEBOTS_WELCOME` as it finishes setting someone new up.
   answerWindow({ window, host, computers, watch, browser, key: pairing.key, fetch, userData, welcome: !remote && process.env.SIDEBOTS_WELCOME === "1" });

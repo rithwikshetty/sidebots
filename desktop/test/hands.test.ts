@@ -82,6 +82,7 @@ test("a page reads as its words, and each thing that can be used with a ref that
   ]);
   elements.reverse();
   expect(read().elements.find((element) => element.name === "Terms")!.ref).toBe("e1");
+  expect(run({ do: "press", element: page.elements[0]! }).outcome).toBe("changed");
   expect(link.clicks).toBe(0);
 });
 

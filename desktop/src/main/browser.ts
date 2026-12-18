@@ -68,6 +68,8 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
   let agentId: string | null = null;
   let sites: string[] = [];
   let mine = false;
+  let revision = 0;
+  let takeover = -1;
   let reason: string | null = null;
   let handedBack = Promise.withResolvers<void>();
   // What an agent's last action ran into: a site it isn't allowed, and a download that waits for the person's yes.
@@ -113,12 +115,13 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
   web.on("will-download", (event, item) => {
     // With no agent at work the file is the person's alone, and the system asks them where it goes.
     if (agentId === null) return;
-    if (held || item.getTotalBytes() > FILE_BYTES) return event.preventDefault();
+    const otherBytes = () => files.reduce((sum, file) => file.item === item ? sum : sum + Math.max(file.item.getTotalBytes(), file.item.getReceivedBytes()), 0);
+    if (held || otherBytes() + item.getTotalBytes() > FILE_BYTES) return event.preventDefault();
     mkdirSync(folder, { recursive: true });
     const id = randomUUID();
     const path = join(folder, id);
     item.setSavePath(path);
-    item.on("updated", () => void (item.getReceivedBytes() > FILE_BYTES && item.cancel()));
+    item.on("updated", () => void (otherBytes() + item.getReceivedBytes() > FILE_BYTES && item.cancel()));
     const download: Download = { id, name: item.getFilename(), path, item, saved: false, done: new Promise((resolve) => item.once("done", (_event, ended) => resolve(ended === "completed"))) };
     if (driving()) {
       item.pause();
@@ -168,7 +171,9 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
       } else if (driving() && !input.meta) event.preventDefault();
     });
     at.on("did-start-navigation", (event) => {
-      if (event.isMainFrame && !event.isSameDocument) failed = null;
+      if (!event.isMainFrame) return;
+      revision++;
+      if (!event.isSameDocument) failed = null;
     });
     at.on("did-fail-load", (_event, code, name, _url, isMainFrame) => {
       // A load that another took the place of, or that became a download, didn't fail.
@@ -200,6 +205,9 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
 
   /** What an agent sees now: what its action ran into, or the page as it stands. */
   async function look(outcome: "done" | "private" | "changed" | "interrupted" = "done", from = 0): Promise<BrowserResult> {
+    while (mine) await handedBack.promise;
+    if (!agentId) return refused("Stopped.");
+    const observed = revision;
     if (held) return { outcome: "download", name: held.name };
     if (beyond) {
       const url = beyond;
@@ -211,17 +219,21 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
     if (!url) return refused(NO_PAGE);
     if (!sites.includes(siteOf(url)!)) return { outcome: "beyond", url };
     const did = await ask({ do: "read", from });
+    if (observed < takeover) return look(outcome, from);
+    if (observed !== revision || !agentId) return refused("The page changed. Read it again.");
     if (!did?.page) return refused("The page isn't answering. It may be showing a message only the person can close, so hand it over.");
     if (url !== address()) return refused("The page changed. Read it again.");
-    return { outcome, page: { url, title: contents()!.getTitle(), ...did.page } };
+    return { outcome, page: { ...did.page, revision, url, title: contents()!.getTitle() } };
   }
 
   async function act(action: Exclude<BrowserAction, { do: "release" }>): Promise<Answer> {
+    if (reason !== null && action.do !== "resume") return { result: refused("Wait for the person to hand the browser back.") };
     if (action.do === "handOver") {
       mine = true;
+      takeover = ++revision;
       reason = action.reason;
       tell();
-      return { result: await look() };
+      return { result: { outcome: "handed" } };
     }
     if (action.do === "resume") {
       const taken = files;
@@ -234,14 +246,10 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
       const saved = await Promise.all(taken.map(({ done }) => done));
       return { result: await look(), files: taken.filter((_, index) => saved[index]) };
     }
-    if (mine) {
-      await handedBack.promise;
-      if (agentId === null) return { result: refused("Stopped.") };
-      const taken = files;
-      files = [];
-      const saved = await Promise.all(taken.map(({ done }) => done));
-      const changes = action.do === "press" || action.do === "fill" || action.do === "keep";
-      if (changes || taken.length) return { result: await look("interrupted"), files: taken.filter((_, index) => saved[index]) };
+    while (mine) await handedBack.promise;
+    if (!agentId) return { result: refused("Stopped.") };
+    if ((action.do === "press" || action.do === "fill") && action.revision !== revision) {
+      return { result: await look(action.revision < takeover ? "interrupted" : "changed") };
     }
     if (action.do === "keep") {
       const download = held;
@@ -256,10 +264,12 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
     }
     if (action.do === "read") return { result: await look("done", action.from) };
     beyond = undefined;
-    if (action.do === "open") {
+    if (action.do === "open" || (action.do === "press" && action.element.role === "link")) {
+      const url = action.do === "open" ? action.url : action.element.to;
+      if (!url || !isWeb(url)) return { result: refused("That isn't a web address.") };
       failed = null;
-      if (!mayGo(action.url)) return { result: await look() };
-      void page().webContents.loadURL(action.url).catch(() => undefined);
+      if (!mayGo(url)) return { result: await look() };
+      void page().webContents.loadURL(url).catch(() => undefined);
     } else {
       if (!address() || !sites.includes(siteOf(address())!)) return { result: await look() };
       const did = await ask(action);
@@ -283,6 +293,7 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
   /** Ends an agent's use of the browser, and drops what it left waiting. The page stays. */
   function release(): void {
     generation++;
+    revision++;
     agentId = null;
     sites = [];
     beyond = undefined;
@@ -296,7 +307,7 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
 
   // An agent's actions run one at a time, in the order they came.
   let line: Promise<unknown> = Promise.resolve();
-  function take({ id, agent_id, sites: allowed, action }: BrowserCommand): void {
+  function take({ id, agent_id, sites: allowed, action }: BrowserCommand, connection: AbortController): void {
     if (action.do === "release") return release();
     const started = generation;
     line = line.then(async () => {
@@ -306,13 +317,29 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
       tell();
       const { result, files: sent = [] } = await act(action).catch((failure): Answer => ({ result: refused(failure instanceof Error ? failure.message : String(failure)) }));
       if (started !== generation) return;
-      try {
+      if (!mine && files.length) {
+        const taken = files;
+        files = [];
+        tell();
+        const saved = await Promise.all(taken.map(({ done }) => done));
+        sent.push(...taken.filter((_, index) => saved[index]));
+      }
+      const post = async (answer: BrowserResult, downloads: Download[]) => {
         const form = new FormData();
-        form.append("result", JSON.stringify(result));
-        for (const { name, path } of sent) form.append("files", await openAsBlob(path), name);
-        await call(`/browser/actions/${id}`, { method: "POST", body: form });
-      } catch {
-        // The turn ended or the server went away, and nobody waits for the answer.
+        form.append("result", JSON.stringify(answer));
+        let size = 0;
+        for (const { name, path } of downloads) {
+          const file = await openAsBlob(path);
+          size += file.size;
+          if (size > FILE_BYTES) return false;
+          form.append("files", file, name);
+        }
+        if (started !== generation) return true;
+        const response = await call(`/browser/actions/${id}`, { method: "POST", body: form, signal: AbortSignal.timeout(60_000) });
+        return response.ok || response.status === 409;
+      };
+      if (!await post(result, sent).catch(() => false)) {
+        if (!await post(refused("The browser couldn't send the result or files. Try again."), []).catch(() => false)) connection.abort();
       }
       for (const { path } of sent) rmSync(path, { force: true });
     });
@@ -324,7 +351,8 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
   async function listen(signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
       try {
-        const answer = await call("/browser/actions", { signal });
+        const connection = new AbortController();
+        const answer = await call("/browser/actions", { signal: AbortSignal.any([signal, connection.signal]) });
         const reader = answer.ok ? answer.body?.getReader() : undefined;
         const decoder = new TextDecoder();
         let buffer = "";
@@ -334,7 +362,7 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
           buffer = events.pop()!;
           for (const event of events) {
             const data = event.split("\n").find((row) => row.startsWith("data: {"));
-            if (data) take(JSON.parse(data.slice(6)) as BrowserCommand);
+            if (data) take(JSON.parse(data.slice(6)) as BrowserCommand, connection);
           }
         }
       } catch {
@@ -381,7 +409,12 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
         return tell();
       }
       if (move === "take-over") {
-        mine = agentId !== null;
+        if (agentId === null || mine) return;
+        takeover = ++revision;
+        mine = true;
+        beyond = undefined;
+        held?.item.cancel();
+        held = undefined;
         return tell();
       }
       if (move === "hand-back") return giveBack();
@@ -393,6 +426,7 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
         return void page().webContents.loadURL(url).catch(() => undefined);
       }
       if (move === "forget") {
+        revision++;
         await web.clearStorageData();
         await web.clearCache();
         await web.clearAuthCache();

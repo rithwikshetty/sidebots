@@ -16,7 +16,9 @@ export type Account = { person_id: string; provider: Provider; config_dir: strin
 /** What a paired device is: a phone, or the desktop app on the computer the server runs on. */
 export type DeviceKind = "phone" | "desktop";
 /** A device that has paired with this server, and the person whose agents it reaches. */
-export type Device = { id: string; person_id: string; name: string; kind: DeviceKind; paired_at: number };
+export type Device = { id: string; person_id: string; name: string; kind: DeviceKind; paired_at: number; remote?: true };
+type DeviceRow = Omit<Device, "remote"> & { remote: number };
+const toDevice = ({ remote, ...device }: DeviceRow): Device => remote ? { ...device, remote: true } : device;
 /** Where Apple delivers a phone's notifications, and the key, in base64, that only that phone can read them with. */
 export type PushTarget = PushToken & { notificationKey: string };
 /** What Sidebots keeps of a connection a person made: the account they signed in to the app with, and the token the app gave for acting as them from then on. */
@@ -637,12 +639,16 @@ export function openStore(home: string, key?: Key) {
   /** Makes a job due when something waits for it, unless its run goes on, and tells the listeners how it stands. */
   const jobDue = (jobId: string) => jobChanged(db.prepare(`update jobs set next_at = ${ARRIVED} where id = ? returning *`).get(jobId) as JobRow | undefined);
   /** Writes files into the `attachments/` folder of each of these agents, at the same path in each, and answers with the paths. */
-  const keepFiles = (agentIds: string[], files: Upload[]) =>
+  const keepFiles = (agentIds: string[], files: Upload[], written?: string[]) =>
     files.map((file) => {
       // A name keeps its letters, digits, dots and dashes. Anything else becomes a dash, as does a %20 the phone wrote for a space.
       const safe = basename(file.name).replace(/(?:%[0-9a-f]{2}|[^\w.-])+/gi, "-");
       const name = `${randomUUID().slice(0, 8)}-${safe.length > 246 ? safe.slice(0, 214) + safe.slice(-32) : safe}`;
-      for (const agentId of agentIds) writeFileSync(join(agentHome(agentId), "attachments", name), file.bytes);
+      for (const agentId of agentIds) {
+        const path = join(agentHome(agentId), "attachments", name);
+        writeFileSync(path, file.bytes, { flag: "wx" });
+        written?.push(path);
+      }
       return `attachments/${name}`;
     });
   // The suggestions the person started that haven't ended, the one whose run began first, then the ones that wait for it.
@@ -1377,6 +1383,26 @@ export function openStore(home: string, key?: Key) {
       return one(`select ${MESSAGE} from messages where agent_id = ? and send_id = ?`, agentId, sendId);
     },
 
+    forward(source: Message, recipients: string[], files: Upload[]): void {
+      const written: string[] = [];
+      const messages: Message[] = [];
+      db.exec("begin immediate");
+      try {
+        const attachments = keepFiles([source.agent_id, ...recipients], files, written);
+        for (const peerId of recipients) {
+          this.addMessage(source.agent_id, "agent", source.body, "queued", { peerId, requestId: source.id }, { attachments, messages });
+        }
+        db.prepare("update messages set status = 'done', seen_at = ? where id = ?").run(Date.now(), source.id);
+        db.exec("commit");
+      } catch (error) {
+        db.exec("rollback");
+        for (const path of written) rmSync(path, { force: true });
+        throw error;
+      }
+      messageChanged(this.message(source.agent_id, source.id)!);
+      for (const message of messages) messageChanged(message);
+    },
+
     /**
      * Saves a message, with any files sent with it written into the agent's
      * `attachments/` folder, and into the other agent's too when the message
@@ -1385,8 +1411,8 @@ export function openStore(home: string, key?: Key) {
      * muted. An update while the agent works doesn't, and neither does what it
      * says to another agent.
      */
-    addMessage(agentId: string, sender: Sender, body: string, status: Status, { sendId, requestId, files = [], replyTo, jobId, interim = false, ask, question, peerId, switched }: Extras = {}): Message {
-      const attachments = keepFiles(peerId ? [agentId, peerId] : [agentId], files);
+    addMessage(agentId: string, sender: Sender, body: string, status: Status, { sendId, requestId, files = [], replyTo, jobId, interim = false, ask, question, peerId, switched }: Extras = {}, batch?: { attachments: string[]; messages: Message[] }): Message {
+      const attachments = batch?.attachments ?? keepFiles(peerId ? [agentId, peerId] : [agentId], files);
       const said: Omit<Message, "order"> = {
         id: randomUUID(),
         agent_id: agentId,
@@ -1427,7 +1453,8 @@ export function openStore(home: string, key?: Key) {
       if ((sender === "agent" && !interim && !betweenAgents(message)) || (sender === "sidebots" && status === "failed")) {
         db.prepare("update agents set hidden = 0 where id = ? and muted = 0").run(agentId);
       }
-      messageChanged(message);
+      if (batch) batch.messages.push(message);
+      else messageChanged(message);
       return message;
     },
 
@@ -1813,9 +1840,8 @@ export function openStore(home: string, key?: Key) {
     },
 
     /** Every paired device, the first to pair first. */
-    devices(): (Device & { remote?: true })[] {
-      const rows = db.prepare("select id, person_id, name, kind, paired_at, remote from devices order by rowid").all() as (Device & { remote: number })[];
-      return rows.map(({ remote, ...device }) => remote ? { ...device, remote: true as const } : device);
+    devices(): Device[] {
+      return (db.prepare("select id, person_id, name, kind, paired_at, remote from devices order by rowid").all() as DeviceRow[]).map(toDevice);
     },
 
     isPaired(device: Device): boolean {
@@ -1829,7 +1855,8 @@ export function openStore(home: string, key?: Key) {
 
     /** The paired device that holds this key. */
     deviceByKey(key: string): Device | undefined {
-      return db.prepare("select id, person_id, name, kind, paired_at from devices where key_hash = ?").get(hashOf(key)) as Device | undefined;
+      const row = db.prepare("select id, person_id, name, kind, paired_at, remote from devices where key_hash = ?").get(hashOf(key)) as DeviceRow | undefined;
+      return row && toDevice(row);
     },
 
     /** Remembers where Apple delivers a phone's notifications. A token another paired phone held becomes this one's. */

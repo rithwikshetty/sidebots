@@ -5,7 +5,7 @@ import { askOutcome } from "@client/messages.ts";
 import type { Stacked } from "@client/suggestions.ts";
 import { problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
-import { useActiveName } from "../lib/computers.ts";
+import { useActiveComputer, useActiveName } from "../lib/computers.ts";
 import { answerAsk, connect, useAgent, useConnections } from "../lib/store.ts";
 import { openPanel } from "../lib/view.ts";
 import { Avatar } from "../ui/Avatar.tsx";
@@ -104,6 +104,7 @@ export function AskCard({ question, from, place }: { question: Question; from?: 
  * Skip.
  */
 export function AskAnswer({ message, ask }: { message: Message; ask: Ask }) {
+  const computer = useActiveComputer();
   const [sending, setSending] = useState(false);
   const { question } = message;
   const connection = question?.connection;
@@ -144,10 +145,12 @@ export function AskAnswer({ message, ask }: { message: Message; ask: Ask }) {
   if (question?.takeover) {
     return (
       <div className="mt-2 flex flex-wrap gap-2" data-testid="ask-answers">
-        <Button size="lg" onClick={() => openPanel({ kind: "browser", agentId: message.agent_id })} className="bg-field shadow-none hover:bg-hover">
-          <Globe aria-hidden className="size-4" />
-          Open browser
-        </Button>
+        {computer?.host ? null : (
+          <Button size="lg" onClick={() => openPanel({ kind: "browser", agentId: message.agent_id })} className="bg-field shadow-none hover:bg-hover">
+            <Globe aria-hidden className="size-4" />
+            Open browser
+          </Button>
+        )}
         <Button size="lg" variant="primary" onClick={() => answer(true)} disabled={sending} className="bg-chat">
           Hand back
         </Button>

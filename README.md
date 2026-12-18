@@ -204,7 +204,7 @@ Open **Skills** beside the + on a Mac, or from the + menu on a phone, for the sk
 
 Ask an agent to do something on a website, or press the globe in a chat on the Mac to open the browser beside it. It runs in the desktop app, so the window has to be open on the server's computer. You watch the page as the agent works.
 
-- The agent asks before it goes to a new site, presses a button, sends a form or downloads a file.
+- The agent asks before it opens a page, follows a link, presses a button, fills in a form or downloads a file.
 - Passwords, codes, card details and file uploads are yours alone. The agent can't read or fill them in, and hands you the page with what it needs. Do that part, then choose **Hand back**. Files you download meanwhile go to the agent, unless you take them off the list.
 - **Take over** stops the agent at any point until you hand the page back.
 - **Clear website data** in the browser's menu signs you out of everything there.

@@ -1281,11 +1281,22 @@ export function createConnections(
       pending.verifier = "";
       let granted: Granted | Refused;
       try {
+        const forgetRejectedClient = (error: string | null) => {
+          if (!isServer(connection) || error !== "invalid_client") return;
+          const server = serverOf(personId, connection);
+          if (server?.registration?.issuer === issuer && server.registration.client === client) {
+            store.setServer(personId, { ...server, registration: undefined });
+          }
+        };
+        forgetRejectedClient(back.get("error"));
         const code = back.get("code");
         if (!code) throw new Error(`${name} didn't sign you in.`);
         granted = await grant(granter, { client_id: client, grant_type: "authorization_code", code, redirect_uri: pending.redirect, code_verifier: verifier });
         if (signIns.get(id) !== pending || pending.until <= now()) throw new Error(expired);
-        if ("error" in granted) throw new Error(`${name} couldn't complete sign-in. Please try again.`);
+        if ("error" in granted) {
+          forgetRejectedClient(granted.error);
+          throw new Error(`${name} couldn't complete sign-in. Please try again.`);
+        }
       } finally {
         if (signIns.get(id) === pending) signIns.delete(id);
       }

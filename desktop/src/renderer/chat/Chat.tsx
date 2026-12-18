@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { FilePlus2 } from "lucide-react";
 import type { AgentWithLatest, Message } from "@server/contract.ts";
-import { MAX_FILES } from "@client/files.ts";
+import { MAX_FILES, voiceNote } from "@client/files.ts";
 import { workBeside } from "@client/suggestions.ts";
 import { changeOrSay, problem } from "../lib/alerts.ts";
 import { markRead, send, stop, updateDraft, useAgent, useDraft, useMessages, useOnline, useOutgoing } from "../lib/store.ts";
@@ -58,8 +58,13 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
 
   /** Sends a voice note as it is. With something already in the field, it joins that for the person to look over. */
   function onNote(said: string, sound: File) {
-    const alone = !text.trim() && !files.length;
-    updateDraft(agent.id, (draft) => ({ text: draft.text.trim() ? `${draft.text.trimEnd()} ${said}` : said, files: withAdded(draft.files, [sound]).files }));
+    let alone = false;
+    updateDraft(agent.id, (current) => {
+      const note = voiceNote(current, said, sound);
+      alone = note.alone;
+      if (note.refused) problem("Can't add that", new Error(note.refused));
+      return note.draft;
+    });
     if (alone && online) onSend();
     else field.current?.focus();
   }

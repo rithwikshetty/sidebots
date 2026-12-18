@@ -1,6 +1,7 @@
 import { BellOff, CalendarClock, ChevronDown, Ellipsis, Globe, Pin, Sparkles } from "lucide-react";
 import { avatarStateOf, type AgentWithLatest } from "@server/contract.ts";
 import { problem } from "../lib/alerts.ts";
+import { useActiveComputer } from "../lib/computers.ts";
 import { cn } from "../lib/cn.ts";
 import { freshStart, useOnline } from "../lib/store.ts";
 import { closePanel, openPanel, usePanel } from "../lib/view.ts";
@@ -19,6 +20,7 @@ import { CallControls } from "./CallControls.tsx";
  */
 export function ChatBar({ agent }: { agent: AgentWithLatest }) {
   const online = useOnline();
+  const computer = useActiveComputer();
   const state = avatarStateOf(agent);
   const panel = usePanel();
   const jobs = panel?.kind === "agent" && panel.agentId === agent.id && panel.tab === "jobs";
@@ -41,14 +43,16 @@ export function ChatBar({ agent }: { agent: AgentWithLatest }) {
       </button>
       <div className="flex-1" />
       <CallControls agent={agent} online={online} />
-      <IconButton
-        icon={Globe}
-        label="Browser"
-        aria-expanded={browser}
-        onClick={() => (browser ? closePanel() : openPanel({ kind: "browser", agentId: agent.id }))}
-        className={cn(browser && "text-tint-ink")}
-        data-testid="chat-browser"
-      />
+      {computer?.host ? null : (
+        <IconButton
+          icon={Globe}
+          label="Browser"
+          aria-expanded={browser}
+          onClick={() => (browser ? closePanel() : openPanel({ kind: "browser", agentId: agent.id }))}
+          className={cn(browser && "text-tint-ink")}
+          data-testid="chat-browser"
+        />
+      )}
       <Button
         variant="ghost"
         aria-expanded={jobs}

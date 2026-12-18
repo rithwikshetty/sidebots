@@ -9,7 +9,7 @@ export type Doing =
   | { do: "read"; from: number }
   | { do: "press"; element: BrowserElement }
   | { do: "fill"; fields: { element: BrowserElement; value: string }[]; submit: boolean };
-export type Did = { outcome: "done" | "private" | "changed"; page?: Omit<BrowserPage, "url" | "title"> };
+export type Did = { outcome: "done" | "private" | "changed"; page?: Omit<BrowserPage, "url" | "title" | "revision"> };
 
 export function hands(doing: Doing): Did {
   const TEXT = 20_000;
@@ -88,7 +88,7 @@ export function hands(doing: Doing): Did {
 
   if (doing.do === "press") {
     const el = same(doing.element);
-    if (!el) return { outcome: "changed" };
+    if (!el || doing.element.role === "link") return { outcome: "changed" };
     if (describe(el).private) return { outcome: "private" };
     point(el);
     el.click();

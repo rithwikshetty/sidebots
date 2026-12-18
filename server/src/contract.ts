@@ -681,7 +681,7 @@ export type Usage = { used: Used[]; days: Day[]; accounts: Plan[] };
  */
 export type BrowserElement = { ref: string; role: "link" | "button" | "field" | "choice" | "switch"; name: string; to?: string; value?: string; options?: string[]; private?: true };
 /** A page in the shared browser as an agent reads it. `more` is where the rest of a long page's text starts. */
-export type BrowserPage = { url: string; title: string; text: string; more?: number; elements: BrowserElement[] };
+export type BrowserPage = { revision: number; url: string; title: string; text: string; more?: number; elements: BrowserElement[] };
 /**
  * What an agent does in the shared browser. An element goes with the name it
  * had when the person allowed it, so nothing else is pressed in its place.
@@ -692,8 +692,8 @@ export type BrowserPage = { url: string; title: string; text: string; more?: num
 export type BrowserAction =
   | { do: "open"; url: string }
   | { do: "read"; from?: number }
-  | { do: "press"; element: BrowserElement }
-  | { do: "fill"; fields: { element: BrowserElement; value: string }[]; submit: boolean }
+  | { do: "press"; revision: number; element: BrowserElement }
+  | { do: "fill"; revision: number; fields: { element: BrowserElement; value: string }[]; submit: boolean }
   | { do: "keep"; allowed: boolean }
   | { do: "handOver"; reason: string }
   | { do: "resume"; allowed: boolean }
@@ -707,6 +707,7 @@ export type BrowserCommand = { id: string; agent_id: string; sites: string[]; ac
  * `interrupted` a page the person took over and handed back meanwhile.
  */
 export type BrowserResult =
+  | { outcome: "handed" }
   | { outcome: "done" | "private" | "changed" | "interrupted"; page: BrowserPage }
   | { outcome: "beyond"; url: string }
   | { outcome: "download"; name: string }

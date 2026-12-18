@@ -18,6 +18,16 @@ export function fitsInMessage(files: { size: number | null }[]): boolean {
   return remainingBytes(files) >= 0;
 }
 
+export function voiceNote<Picked extends { size: number | null }>({ text, files, replyTo }: { text: string; files: Picked[]; replyTo: unknown }, words: string, sound: Picked) {
+  const next = [...files, sound];
+  const refused = next.length > MAX_FILES ? FILE_LIMIT_NOTICE : !fitsInMessage(next) ? SIZE_LIMIT_NOTICE : undefined;
+  return {
+    alone: !text.trim() && !files.length && !replyTo && !refused,
+    refused,
+    draft: { text: text.trim() ? `${text.trimEnd()} ${words}` : words, files: refused ? files : next },
+  };
+}
+
 const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif)$/i;
 
 /** Whether a file is a picture the app can show, going by its name. */

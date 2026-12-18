@@ -3,7 +3,7 @@ import type { spawn } from "node:child_process";
 import { createDecipheriv, createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StatementSync } from "node:sqlite";
@@ -2815,6 +2815,22 @@ test("a message that starts with another agent's name goes straight to it with i
       ["agent", "Cog makes it £85.", null, "done", false],
     ],
   );
+});
+
+test("a missing attachment or unavailable recipient fails a mention without dispatching to any agent", async () => {
+  const { queue, store, mochi, cog, chat, call } = await twoAgents(async () => assert.fail("No message should be delivered"));
+  const third = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json as { id: string };
+  for (const unavailable of [third, mochi]) {
+    const source = store.addMessage(mochi.id, "person", "@Cog and @Ruby sum these", "queued", { files: [{ name: "notes.txt", bytes: new Uint8Array([1]) }] });
+    const folder = join(store.agentHome(unavailable.id), "attachments");
+    renameSync(folder, folder + ".away");
+    await queue.kick(mochi.id);
+    renameSync(folder + ".away", folder);
+    assert.equal(store.message(mochi.id, source.id)?.status, "failed");
+    assert.match((await chat(mochi.id)).at(-1)!.body, /couldn't pass this message on/);
+    assert.deepEqual(await chat(cog.id), []);
+    assert.deepEqual(readdirSync(join(store.agentHome(cog.id), "attachments")), []);
+  }
 });
 
 test("an agent named further on is the chat's own agent's to bring in, and so is one named in a reply", async () => {
