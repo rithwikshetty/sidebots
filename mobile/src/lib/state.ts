@@ -97,6 +97,7 @@ export const {
   deleteFact,
   loadPinned,
   togglePin,
+  addServer,
   connect,
   removeConnection,
   setLocalConnection,

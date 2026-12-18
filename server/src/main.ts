@@ -17,6 +17,7 @@ import { parseArgs } from "node:util";
 import { serve } from "@hono/node-server";
 import qrcode from "qrcode-terminal";
 import { openStore, type Person } from "./store.ts";
+import { keychainKey } from "./secrets.ts";
 import { CONTRACT_HEADER, GOOGLE_CLIENT, PROVIDERS, avatarStateOf, type Provider } from "./contract.ts";
 import { createConnections } from "./connections.ts";
 import { addFirstAgent, createQueue, timeWords } from "./runner.ts";
@@ -31,7 +32,8 @@ import { keepMacAwake } from "./awake.ts";
 
 const home = process.env.SIDEBOTS_HOME ?? join(homedir(), ".sidebots");
 const port = Number(process.env.PORT ?? 4317);
-const store = openStore(home);
+// On a Mac, what signs people in is sealed with a key in the login Keychain. A Mac nobody logs in to, whose Keychain stays locked, turns that off.
+const store = openStore(home, process.platform === "darwin" && process.env.SIDEBOTS_KEYCHAIN !== "off" ? keychainKey(home) : undefined);
 const { values: options, positionals } = parseArgs({
   args: process.argv.slice(3),
   options: { host: { type: "string" }, days: { type: "string" }, brief: { type: "string" }, remove: { type: "boolean" }, json: { type: "boolean" } },
@@ -280,8 +282,14 @@ if (process.argv[2] === "status") {
   process.exit(0);
 }
 
+try {
+  store.secureSecrets();
+} catch (error) {
+  console.error((error as Error).message);
+  process.exit(1);
+}
 store.installStarterAvatars(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "avatars"));
-// The client id a person's sign-in names. To a Google app it is the one Google gave the Sidebots app on the App Store, or the one a build of your own names. To Notion it is the address of the file on Sidebots' site that says what Sidebots is.
+// The client id a person's sign-in names. To a Google app it is the one Google gave the Sidebots app on the App Store, or the one a build of your own names. To Notion, and to a server a person added that reads such a file, it is the address of the file on Sidebots' site that says what Sidebots is.
 const connections = createConnections(store, {
   googleMac: process.env.SIDEBOTS_GOOGLE_MAC_CLIENT,
   google: process.env.SIDEBOTS_GOOGLE_CLIENT ?? GOOGLE_CLIENT,

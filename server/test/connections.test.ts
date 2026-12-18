@@ -279,7 +279,7 @@ test("a connection whose sign-in allows less than it needs is forgotten, so that
   assert.deepEqual([sent, account()], [[], null]);
 });
 
-test("a turn is handed Notion's own server with a token, once the person has signed in with the file that says what Sidebots is", async () => {
+test("a turn reaches Notion's own server through the gateway and never holds its token, once the person has signed in with the file that says what Sidebots is", async (t) => {
   const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-test-")));
   const person = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
   // Gmail is connected too, and has no server: its tools are Sidebots' own.
@@ -288,6 +288,8 @@ test("a turn is handed Notion's own server with a token, once the person has sig
   let lasting = 0;
   let time = 0;
   let reached = true;
+  // What Notion's tool server was asked as.
+  const askedAs: unknown[] = [];
   // Notion ends the token that lasts as it answers with the next.
   const connections = createConnections(
     store,
@@ -301,8 +303,22 @@ test("a turn is handed Notion's own server with a token, once the person has sig
       return Response.json({ access_token: `access-${++lasting}`, expires_in: 3600, refresh_token: `lasting-${lasting}`, workspace_name: "Home" });
     },
     () => time,
+    {
+      reach: async (url, { headers }) => {
+        askedAs.push([url, headers?.authorization]);
+        return Response.json({});
+      },
+    },
   );
-  assert.deepEqual(await connections.servers(person.id), {});
+  const turn = connections.serve(person.id);
+  t.after(turn.close);
+  /** Uses Notion as a turn's provider does, and answers what Notion was asked as. */
+  const use = async () => {
+    const { notion } = await turn.servers();
+    await fetch(notion.url, { method: "POST", headers: { Authorization: `Bearer ${notion.token}` }, body: "{}" });
+    return askedAs.at(-1);
+  };
+  assert.deepEqual(await turn.servers(), {});
 
   // Notion's page is asked for tokens for its tool server, and comes back to the address the file lists.
   const signIn = connections.signIn(person.id, "notion");
@@ -318,21 +334,23 @@ test("a turn is handed Notion's own server with a token, once the person has sig
   assert.deepEqual([connected.account, stored?.account, stored?.token], ["Home", "Home", "lasting-1"]);
   assert.ok(stored?.grant);
   assert.deepEqual(["code", "client_id", "resource"].map((name) => swaps[0].get(name)), ["one-time", "https://sidebots.example/oauth-client.json", "https://mcp.notion.com/mcp"]);
-  assert.deepEqual(await connections.servers(person.id), { notion: { url: "https://mcp.notion.com/mcp", token: "access-1" } });
+  const given = (await turn.servers()).notion;
+  assert.match(given.url, /^http:\/\/127\.0\.0\.1:\d+\/notion\/[0-9a-f]{16}$/);
+  assert.ok(!JSON.stringify(given).includes("access-1"));
+  assert.deepEqual(await use(), ["https://mcp.notion.com/mcp", "Bearer access-1"]);
 
-  // A token with less than half an hour left wouldn't last a turn. Turns that start at once ask for one new token between them, and the new token that lasts is kept.
-  time = 1_800_000;
-  const [one, other] = await Promise.all([connections.servers(person.id), connections.servers(person.id)]);
-  assert.deepEqual([one.notion?.token, other.notion?.token], ["access-2", "access-2"]);
+  // A token about to run out is replaced first. Requests at once ask for one new token between them, and the new token that lasts is kept.
+  time = 3_500_000;
+  assert.deepEqual(await Promise.all([use(), use()]), [["https://mcp.notion.com/mcp", "Bearer access-2"], ["https://mcp.notion.com/mcp", "Bearer access-2"]]);
   assert.deepEqual([swaps.length, swaps[1].get("refresh_token"), store.connection(person.id, "notion")?.token], [2, "lasting-1", "lasting-2"]);
 
   // A Notion that can't be reached leaves its server out of the turn and the connection be. One that has ended the sign-in has the connection forgotten.
-  time = 3_600_000;
+  time = 7_100_000;
   reached = false;
-  assert.deepEqual([await connections.servers(person.id), connections.account(person.id, "notion")], [{}, "Home"]);
+  assert.deepEqual([await turn.servers(), connections.account(person.id, "notion")], [{}, "Home"]);
   reached = true;
   lasting = 9;
-  assert.deepEqual([await connections.servers(person.id), connections.account(person.id, "notion")], [{}, null]);
+  assert.deepEqual([await turn.servers(), connections.account(person.id, "notion")], [{}, null]);
 });
 
 test("removing an account during exchange discards the reply and a Mac login refreshes with the same client", async () => {

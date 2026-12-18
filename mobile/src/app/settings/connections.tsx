@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
-import { Stack, useNavigation } from "expo-router";
+import { Stack, useNavigation, useRouter } from "expo-router";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
 import type { Connected } from "@server/contract";
-import { ACCOUNTS_NOTE, MAC_ONLY, connectionGroups, takesAccounts } from "@client/connections";
+import { ACCOUNTS_NOTE, MAC_ONLY, SERVERS_NOTE, connectedAs, connectionGroups, takesAccounts } from "@client/connections";
 import { BrandLogo } from "@/components/BrandLogo";
 import { FadingText } from "@/components/FadingText";
 import { Rule, Section } from "@/components/Section";
@@ -20,11 +20,13 @@ import { useTheme } from "@/lib/theme";
  * Today opens as a sheet of its own with Done. An app they sign in to has
  * what connecting it lets the agents do, or the accounts it is connected as,
  * and buttons that connect it through the app's own sign-in, add an account
- * or remove one. An app of the Mac's own has a switch. It opens on what the
- * phone last had, and what the computer then says fades in.
+ * or remove one. An app of the Mac's own has a switch. A tool server is one
+ * the person adds by its address on a page of its own, signs in to when it
+ * asks, and removes. It opens on what the phone last had, and what the computer then says fades in.
  */
 export default function ConnectionsPage() {
   const theme = useTheme();
+  const router = useRouter();
   const first = useNavigation().getState()?.index === 0;
   const connections = useConnections();
   const groups = connections ? connectionGroups(connections) : null;
@@ -50,6 +52,12 @@ export default function ConnectionsPage() {
               <Section title="On this Mac">
                 <Rows connections={groups.local} />
               </Section>
+              <Section title="Tool servers" note={SERVERS_NOTE}>
+                <Rows connections={groups.servers} />
+                <Animated.View layout={MOVE} style={styles.add}>
+                  <Action label="Add server" spoken="Add server" onPress={() => router.push("/settings/server")} />
+                </Animated.View>
+              </Section>
             </Animated.View>
           ) : failure ? (
             <FadingText style={[styles.failure, { color: theme.ink2 }]}>{failure}</FadingText>
@@ -69,10 +77,10 @@ function Rows({ connections }: { connections: Connected[] }) {
   ));
 }
 
-/** An app the person signs in to, with each account it is connected as under its name. */
+/** An app or a server the person signs in to, with each account it is connected as under its name. */
 function AccountsRow({ connected }: { connected: Connected }) {
   const theme = useTheme();
-  const { connection, name, allows, accounts } = connected;
+  const { connection, name, allows, accounts, kind } = connected;
   const active = useSignIn();
   const waiting = active?.connection === connection ? active : null;
   const start = () => void connect(connection).catch((reason) => problem("Couldn't connect", reason));
@@ -82,17 +90,17 @@ function AccountsRow({ connected }: { connected: Connected }) {
         {waiting ? (
           <Action label="Cancel" spoken={`Cancel signing in to ${name}`} disabled={!waiting.cancel} onPress={() => waiting.cancel?.()} />
         ) : !accounts.length ? (
-          <Action label="Connect" spoken={`Connect ${name}`} disabled={!!active} onPress={start} />
+          <Action label={kind === "server" ? "Sign in" : "Connect"} spoken={kind === "server" ? `Sign in to ${name}` : `Connect ${name}`} disabled={!!active} onPress={start} />
         ) : takesAccounts(connected) ? (
           <Action label="Add account" spoken={`Add account to ${name}`} disabled={!!active} onPress={start} />
         ) : null}
       </AppName>
-      {accounts.map(({ account }, index) => (
-        <Animated.View key={account} entering={SHOW} exiting={HIDE} layout={MOVE} style={styles.account}>
+      {connectedAs(connected).map(({ account, words, remove }) => (
+        <Animated.View key={account ?? connection} entering={SHOW} exiting={HIDE} layout={MOVE} style={styles.account}>
           <FadingText numberOfLines={1} ellipsizeMode="middle" style={[styles.note, styles.accountName, { color: theme.ink2 }]}>
-            {accounts.length > 1 ? (index === 0 ? `${account} · Default` : account) : `Connected as ${account}`}
+            {words}
           </FadingText>
-          <Action label="Remove" spoken={accounts.length > 1 ? `Remove ${account} from ${name}` : `Remove ${name}`} color={theme.danger} onPress={() => confirmRemoveConnection(connected, account)} />
+          <Action label="Remove" spoken={remove} color={theme.danger} disabled={waiting !== null} onPress={() => confirmRemoveConnection(connected, account)} />
         </Animated.View>
       ))}
     </View>
@@ -161,6 +169,7 @@ const styles = StyleSheet.create({
   page: { width: "100%", maxWidth: 680, alignSelf: "center", paddingHorizontal: 16, paddingBottom: 32 },
   failure: { fontSize: 15, lineHeight: 20, marginTop: 24, paddingHorizontal: 4 },
   row: { gap: 4, paddingHorizontal: 4, paddingVertical: 14 },
+  add: { alignItems: "flex-start", paddingHorizontal: 4, paddingVertical: 14 },
   app: { flexDirection: "row", alignItems: "center", gap: GAP },
   account: { flexDirection: "row", alignItems: "center", gap: GAP, minHeight: 36, paddingLeft: LOGO + GAP },
   accountName: { flex: 1 },

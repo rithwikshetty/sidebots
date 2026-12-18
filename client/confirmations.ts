@@ -18,5 +18,8 @@ export function removeConnectionConfirmation(connected: Connected, account?: str
   if (account && connected.accounts.length > 1) {
     return { title: `Remove ${account}?`, message: `Your agents will no longer use ${account} in ${connected.name}.`, action: "Remove", failed: "Couldn't remove it" };
   }
+  if (connected.kind === "server") {
+    return { title: `Remove ${connected.name}?`, message: "None of your agents can use its tools, and Sidebots forgets its address and your sign-in.", action: "Remove", failed: "Couldn't remove it" };
+  }
   return { title: `Remove ${connected.name}?`, message: "None of your agents can use it until you connect it again.", action: "Remove", failed: "Couldn't remove it" };
 }

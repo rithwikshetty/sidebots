@@ -95,7 +95,8 @@ export type Started = {
 
 /** The environment a child program gets: this one's, without the hooks a test runner puts into Node. */
 export function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  const env = { ...process.env, ...extra };
+  // No test or preview touches the Keychain of whoever runs it.
+  const env: NodeJS.ProcessEnv = { ...process.env, SIDEBOTS_KEYCHAIN: "off", ...extra };
   delete env.NODE_OPTIONS;
   return env;
 }

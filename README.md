@@ -79,7 +79,7 @@ With an API key, Anthropic's for Claude Code or OpenAI's for Codex, the agents s
 pnpm api-key Robin claude ~/robin-key.txt
 ```
 
-Sidebots copies the key into `~/.sidebots/api-keys.json`, which only your account can read, so delete your file afterwards. The person's agents run on the key from their next turn, even if their folder is also signed in to a subscription. Saving another key replaces it, and `pnpm api-key Robin claude --remove` puts the person's agents back on the login in their folder. Sidebots never puts the key in a log, a reply or a failure notice, but an agent's own commands can read the key it runs on, as they can any of your account's files.
+Sidebots copies the key into `~/.sidebots/api-keys.json`, which only your account can read and which is [encrypted on a Mac](#where-secrets-are-kept), so delete your file afterwards. The person's agents run on the key from their next turn, even if their folder is also signed in to a subscription. Saving another key replaces it, and `pnpm api-key Robin claude --remove` puts the person's agents back on the login in their folder. Sidebots never puts the key in a log, a reply or a failure notice, but an agent's own commands can read the key it runs on, as they can any of your account's files.
 
 Start the server:
 
@@ -216,11 +216,11 @@ Anthropic's terms decide which you may use. A subscription is for the subscriber
 
 ## Connections
 
-A connection is an app outside Sidebots that your agents use as you. Sidebots has four cloud connections—Gmail, Google Calendar, Google Drive and Notion—plus three local macOS connections: Apple Reminders, Apple Notes and Apple Contacts. You connect an app once and all your agents can use it, or restrict an agent's apps under **App access** in its settings.
+A connection is an app outside Sidebots that your agents use as you. Sidebots has four cloud connections—Gmail, Google Calendar, Google Drive and Notion—plus three local macOS connections: Apple Reminders, Apple Notes and Apple Contacts. You can also add tool servers of your own. You connect an app once and all your agents can use it, or restrict an agent's apps and servers under **App access** in its settings.
 
 Choose **Settings → Connections** or ask an agent to connect an app. Connect opens Google’s account and permission page for Gmail, Calendar or Drive, or Notion’s workspace approval page. Google apps support multiple accounts (such as personal and work) through **Add account**. Local Mac apps turn on with a switch and run through macOS Automation with no OAuth sign-in. Once connected, the accounts appear on your paired devices and can be removed individually from the same list.
 
-Sidebots never sees your password. The app's maker gives it a token for acting as you, which the server keeps in `~/.sidebots/connections.json`, readable only by your account. An agent's own commands can read that file, as they can any of your account's files, and on a server you share that is every person's agents. The token goes from the maker to your machine and nowhere else: the relay, the phone and the desktop app never hold it. What an agent reads from an app does go to the model it runs on, as everything an agent reads does.
+Sidebots never sees your password. The app's maker gives it a token for acting as you, which the server keeps in `~/.sidebots/connections.json`, as [Where secrets are kept](#where-secrets-are-kept) says. The token goes from the maker to your machine and nowhere else: the relay, the phone and the desktop app never hold it. An agent isn't given it either: a tool server is asked through Sidebots, which adds the token on the way. What an agent reads from an app does go to the model it runs on, as everything an agent reads does.
 
 Google identifies the app by its OAuth client ID. For your own build, create an [iOS client for each Apple bundle identifier](https://developers.google.com/identity/sign-in/ios/start-integrating), including `app.sidebots.desktop` for Mac. Set `SIDEBOTS_GOOGLE_CLIENT` when building the phone app and starting the server. Set `SIDEBOTS_GOOGLE_MAC_CLIENT` on the server for Mac. The server defaults to the bundled Google client ID and uses the phone ID for both devices when no separate Mac ID is supplied. A refresh uses the client that opened the connection.
 
@@ -228,9 +228,25 @@ Enable the Gmail, Google Calendar and Google Drive APIs. Add `gmail.modify`, `gm
 
 In Gmail, agents can search, read, draft replies, archive/label/triage messages, send mail and download attachments to their folder. In Google Drive, agents search your files and shared drives, read Google Docs as Markdown, read any tab of a Google Sheet, read Google Slides, extract text from PDFs on a Mac, download files locally and create Docs, text or CSV files.
 
-Notion's tools are Notion's own. Notion runs a server that gives them, as [MCP](https://modelcontextprotocol.io), and Sidebots hands that server to Claude Code or Codex with your sign-in, so your agents have whichever tools Notion offers that day. A sign-in to Notion names no client id that Notion handed out. It names the address of a file, [sidebots.app/oauth-client.json](https://sidebots.app/oauth-client.json), which says what Sidebots is and where a sign-in may come back to, and Notion reads the file. Your own build signs in with the same file.
+Notion's tools are Notion's own. Notion runs a server that gives them, as [MCP](https://modelcontextprotocol.io), and Sidebots connects Claude Code or Codex to that server under your sign-in, so your agents have whichever tools Notion offers that day. A sign-in to Notion names no client id that Notion handed out. It names the address of a file, [sidebots.app/oauth-client.json](https://sidebots.app/oauth-client.json), which says what Sidebots is and where a sign-in may come back to, and Notion reads the file. Your own build signs in with the same file.
 
-Adding a connection takes:
+### Tool servers you add
+
+Choose **Settings → Connections → Add server** on the desktop or the phone, and give a remote MCP server's address and a name. Sidebots asks the server how to sign in, then opens its sign-in page. A server that needs no sign-in is ready at once. Your agents have its tools from their next turn, and **App access** turns it on or off for each. Removing it forgets its address and your sign-in.
+
+- The address must be `https` and on the public internet. Sidebots refuses an address on your own computer or network, checks where the name leads each time it connects, and never follows a redirect.
+- The server must support sign-in as MCP sets it out, with PKCE, and either read [sidebots.app/oauth-client.json](https://sidebots.app/oauth-client.json) or let apps register themselves. Sidebots doesn't take a client secret or an API key for a server.
+- Add only servers you trust. A server sees what your agents send it, and what it answers goes to the model. Agents are told that its answers are information and not instructions, which lowers the risk of a server that misleads them and doesn't remove it.
+
+### Where secrets are kept
+
+API keys, the tokens of connections and the addresses of the servers you add are in `api-keys.json`, `connections.json` and `mcp-servers.json` in `~/.sidebots`, which only your account can read. On a Mac these files are encrypted with a key in your login Keychain, so a copy of the folder or a backup of it gives nothing away. The server seals files that aren't yet sealed as it starts, and doesn't start when the Keychain won't give it the key of sealed ones.
+
+This doesn't stop a program that runs as you, an agent's own commands included, from asking the Keychain for the key as Sidebots does. On a server you share, that covers every person's secrets. `machine.json`, which holds this computer's key for the relay, is not encrypted.
+
+On Linux the files are not encrypted, and the same holds on a Mac with `SIDEBOTS_KEYCHAIN=off`. Set that only for a data folder that isn't sealed yet: with it, the server can't open files that are. Moving a sealed folder to another computer takes the key too, so sign in again there instead.
+
+Adding a connection of Sidebots' own takes:
 
 - An entry in `CONNECTIONS` in `server/src/contract.ts`, with the name the apps show, what connecting it lets the agents do, and its logo: the one shape and the colour [Simple Icons](https://simpleicons.org) has for the brand.
 - An entry in `APPS` in `server/src/connections.ts`, with whose app it is, what its sign-in asks for, and the address of the MCP server its maker runs, as Notion's has. An app whose maker runs none has its tools there in its place, as Gmail's are. Each tool has a name, what the agent is told it does, what it takes, and what it does. A tool that changes something in the app, or speaks as the person, is marked `checked: "acts"`. An app of a maker that Sidebots doesn't sign in with yet also takes an entry in `MAKERS` there, with the maker's pages for OAuth, and its client id in `server/src/main.ts`.

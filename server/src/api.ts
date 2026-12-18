@@ -7,8 +7,8 @@ import { z } from "zod";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
-import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, FACT_CATEGORIES, INSTRUCTIONS_CHARS, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, SHARED_MEMORY_CHARS, avatarStateOf, catalogFor, effortMoved } from "./contract.ts";
-import type { Connection, Effort, FactCategory, JobFields, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
+import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, FACT_CATEGORIES, INSTRUCTIONS_CHARS, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, SHARED_MEMORY_CHARS, avatarStateOf, catalogFor, effortMoved, isServer } from "./contract.ts";
+import type { ConnectionId, Effort, FactCategory, JobFields, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
 import type { Connections } from "./connections.ts";
 import type { AgentChanges, Device, Person, Store } from "./store.ts";
 import { relatedWords } from "./apple.ts";
@@ -99,6 +99,9 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     await next();
   });
 
+  /** The connection a request names: one Sidebots has by that id, or a server the person asking added. */
+  const connectionNamed = (person: Person, id: string) => (Object.hasOwn(CONNECTIONS, id) || store.servers(person.id).some((each) => each.id === id) ? (id as ConnectionId) : undefined);
+
   /** The agent, if it belongs to the person asking. */
   const ownAgent = (person: Person, id: string) => {
     const agent = store.agent(id);
@@ -167,7 +170,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
       muted?: boolean;
       hidden?: boolean;
       color?: string | null;
-      allowed_connections?: Connection[] | null;
+      allowed_connections?: ConnectionId[] | null;
     }>();
     let agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent) return c.json({ error: "No such agent." }, 404);
@@ -210,7 +213,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     }
     if (allowed_connections !== undefined) {
       if (allowed_connections !== null) {
-        if (!Array.isArray(allowed_connections) || allowed_connections.some((each) => typeof each !== "string" || !Object.hasOwn(CONNECTIONS, each))) {
+        if (!Array.isArray(allowed_connections) || allowed_connections.some((each) => typeof each !== "string" || !connectionNamed(c.var.person, each))) {
           return c.json({ error: "Allowed connections must be a list of known connections, or null for all." }, 400);
         }
         changes.allowed_connections = [...new Set(allowed_connections)];
@@ -406,26 +409,35 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     return c.json(store.message(agent.id, c.req.param("message")));
   });
 
-  /** The connection a request names, when Sidebots has one by that id. */
-  const connectionNamed = (id: string) => (Object.hasOwn(CONNECTIONS, id) ? (id as Connection) : undefined);
   const said = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 
   /** The apps the person's agents can use as them, each with the account it is connected as. */
   app.get("/connections", (c) => c.json(connections.list(c.var.person.id)));
 
+  /** Adds a tool server of the person's own by its address, for their agents to use once they have signed in to it, or at once when it needs no sign-in. */
+  app.post("/connections", async (c) => {
+    const { name, url } = (await c.req.json<{ name?: unknown; url?: unknown }>().catch(() => null)) ?? {};
+    if (typeof name !== "string" || typeof url !== "string") return c.json({ error: "A server needs a name and an address." }, 400);
+    try {
+      return c.json(await connections.addServer(c.var.person.id, { name, url }), 201);
+    } catch (failure) {
+      return c.json({ error: said(failure) }, 400);
+    }
+  });
+
   /** Starts the person's sign-in to a connection, and answers where the phone opens it. */
-  app.post("/connections/:id/sign-in", (c) => {
-    const connection = connectionNamed(c.req.param("id"));
+  app.post("/connections/:id/sign-in", async (c) => {
+    const connection = connectionNamed(c.var.person, c.req.param("id"));
     if (!connection) return c.json({ error: "No such connection." }, 404);
     try {
-      return c.json(connections.signIn(c.var.person.id, connection, c.var.device), 201);
+      return c.json(isServer(connection) ? await connections.signInServer(c.var.person.id, connection, c.var.device) : connections.signIn(c.var.person.id, connection, c.var.device), 201);
     } catch (failure) {
       return c.json({ error: said(failure) }, 501);
     }
   });
 
   app.delete("/connections/:id/sign-in", async (c) => {
-    const connection = connectionNamed(c.req.param("id"));
+    const connection = connectionNamed(c.var.person, c.req.param("id"));
     if (!connection) return c.json({ error: "No such connection." }, 404);
     const { state } = await c.req.json<{ state: string }>();
     connections.cancel(c.var.person.id, connection, c.var.device.id, state);
@@ -438,13 +450,13 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
    * wait for the connection go on.
    */
   app.put("/connections/:id", async (c) => {
-    const connection = connectionNamed(c.req.param("id"));
+    const connection = connectionNamed(c.var.person, c.req.param("id"));
     if (!connection) return c.json({ error: "No such connection." }, 404);
     const { url } = await c.req.json<{ url?: string }>();
     if (typeof url !== "string") return c.json({ error: "A connection is made from the address its sign-in ended on." }, 400);
     try {
       const connected = await connections.finish(c.var.person.id, connection, url, c.var.device.id);
-      queue.connected(c.var.person.id, connection);
+      if (!isServer(connection)) queue.connected(c.var.person.id, connection);
       return c.json(connected);
     } catch (failure) {
       return c.json({ error: said(failure) }, 400);
@@ -453,8 +465,8 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
 
   /** Enables or disables a local macOS connection (Apple Reminders, Notes or Contacts). */
   app.put("/connections/:id/local", async (c) => {
-    const connection = connectionNamed(c.req.param("id"));
-    if (!connection) return c.json({ error: "No such connection." }, 404);
+    const connection = connectionNamed(c.var.person, c.req.param("id"));
+    if (!connection || isServer(connection)) return c.json({ error: "No such connection." }, 404);
     const body = (await c.req.json<{ enabled?: unknown }>().catch(() => null)) ?? {};
     if (typeof body.enabled !== "boolean") return c.json({ error: "Say whether to turn this connection on or off." }, 400);
     try {
@@ -466,10 +478,14 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     }
   });
 
-  /** Forgets a connection (or one specific account when `?account=` is given). */
+  /** Forgets a connection (or one specific account when `?account=` is given). A server the person added goes altogether. */
   app.delete("/connections/:id", (c) => {
-    const connection = connectionNamed(c.req.param("id"));
+    const connection = connectionNamed(c.var.person, c.req.param("id"));
     if (!connection) return c.json({ error: "No such connection." }, 404);
+    if (isServer(connection)) {
+      connections.removeServer(c.var.person.id, connection);
+      return c.json({});
+    }
     const rawAccount = c.req.query("account");
     if (rawAccount !== undefined && !rawAccount.trim()) return c.json({ error: "Account cannot be empty." }, 400);
     const account = rawAccount?.trim() || undefined;

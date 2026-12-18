@@ -241,16 +241,29 @@ export const CONNECTIONS = {
   },
 } as const;
 export type Connection = keyof typeof CONNECTIONS;
-export type ConnectionKind = (typeof CONNECTIONS)[Connection]["kind"];
+/**
+ * The id of a connection a person added themselves: a remote tool server, as
+ * MCP has them, that Sidebots knows only by its address.
+ */
+export type ServerId = `mcp-${string}`;
+export type ConnectionId = Connection | ServerId;
+export const isServer = (id: string): id is ServerId => id.startsWith("mcp-");
+/** The longest name a person gives a server, in characters. */
+export const SERVER_NAME_CHARS = 40;
+/** The mark of a server a person added, a plug in the colour of the text around it. */
+export const SERVER_LOGO: Logo = { color: null, path: "M8 2a1 1 0 0 1 1 1v4h6V3a1 1 0 1 1 2 0v4h1a1 1 0 0 1 1 1v3a7 7 0 0 1-6 6.93V21a1 1 0 1 1-2 0v-3.07A7 7 0 0 1 5 11V8a1 1 0 0 1 1-1h1V3a1 1 0 0 1 1-1z" };
+export type ConnectionKind = (typeof CONNECTIONS)[Connection]["kind"] | "server";
 export type ConnectedAccount = { account: string };
 /**
  * A connection as the app lists it, with its name, its logo and what it
  * allows, so an app lists one it has never heard of. `account` is the primary
  * account the person connected it as, or null while it isn't connected.
- * `accounts` holds all connected accounts for multi-account OAuth apps.
+ * `accounts` holds all connected accounts for multi-account OAuth apps. A
+ * server the person added has the host it is at as its account, once the
+ * person has signed in or when it needs no sign-in.
  */
 export type Connected = {
-  connection: Connection;
+  connection: ConnectionId;
   name: string;
   allows: string;
   logo: Logo;
@@ -262,6 +275,8 @@ export type Connected = {
 export type SignIn = { url: string; redirect: string };
 export const GOOGLE_CLIENT = "161867342001-s22m1k5cbkf1vg7s9qhsb66cqhs12ehh.apps.googleusercontent.com";
 export const SIGN_IN_MS = 10 * 60_000;
+/** Where a sign-in comes back to with an app that has no address of its own for Sidebots. Every build of either app takes it. */
+export const SIGN_IN_REDIRECT = "app.sidebots:/oauth2redirect";
 export const SIGN_IN = {
   google: {
     authorize: "https://accounts.google.com/o/oauth2/v2/auth",
@@ -270,21 +285,27 @@ export const SIGN_IN = {
   },
   notion: {
     authorize: "https://mcp.notion.com/authorize",
-    redirect: () => "app.sidebots:/oauth2redirect",
+    redirect: () => SIGN_IN_REDIRECT,
     issuer: "https://mcp.notion.com",
   },
 };
 
-export function signInState({ url, redirect }: SignIn, connection?: Connection): string {
+/**
+ * Checks a sign-in's page before an app opens it, and answers its state. The
+ * page of an app of `CONNECTIONS` is that app's maker's own. The page of a
+ * server the person added can be any https one. Without a `connection` the
+ * page may be any of these.
+ */
+export function signInState({ url, redirect }: SignIn, connection?: ConnectionId): string {
   const page = new URL(url);
-  const notion = url.startsWith(`${SIGN_IN.notion.authorize}?`);
-  const provider = notion ? SIGN_IN.notion : SIGN_IN.google;
+  const google = connection === undefined ? url.startsWith(`${SIGN_IN.google.authorize}?`) : connection !== "notion" && !isServer(connection);
+  const at = google ? SIGN_IN.google.authorize : connection === "notion" ? SIGN_IN.notion.authorize : `https://${page.host}${page.pathname}`;
   const one = (name: string) => page.searchParams.getAll(name).length === 1 ? page.searchParams.get(name) : null;
   const client = one("client_id");
   const state = one("state");
-  if (!url.startsWith(`${provider.authorize}?`) || (connection && (connection === "notion") !== notion) || page.hash ||
-      !client || (!notion && !/^[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(client)) ||
-      redirect !== provider.redirect(client) || one("redirect_uri") !== redirect || !state ||
+  if (!url.startsWith(`${at}?`) || page.hash ||
+      !client || (google && !/^[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(client)) ||
+      redirect !== (google ? SIGN_IN.google.redirect(client) : SIGN_IN_REDIRECT) || one("redirect_uri") !== redirect || !state ||
       one("response_type") !== "code" || one("code_challenge_method") !== "S256" || !one("code_challenge")) {
     throw new Error("Sidebots couldn't verify the sign-in page. Start again.");
   }
@@ -325,7 +346,7 @@ export type Agent = {
   muted: boolean;
   hidden: boolean;
   color: string | null;
-  allowed_connections: Connection[] | null;
+  allowed_connections: ConnectionId[] | null;
   session_id: string | null;
   read_at: number;
   chat_changes: number;

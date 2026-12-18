@@ -3,8 +3,8 @@
 // instantly and can be read offline. Each app makes one store, and gives it
 // the few things a phone and a desktop do differently.
 
-import { KEEPALIVE_MS, PAGE, WORK_LISTED, SIGN_IN_MS, signInState, signInReply, isSuggestion } from "../server/src/contract.ts";
-import type { About, Agent, AgentWithLatest, AskReply, Avatar, Catalogs, Commitment, CommitmentInput, CommitmentPatch, Connected, Connection, Effort, Fact, FactCategory, Job, JobFields, Message, Model, Plan, Provider, SearchAll, SignIn, StreamEvent, Usage } from "../server/src/contract.ts";
+import { KEEPALIVE_MS, PAGE, WORK_LISTED, SIGN_IN_MS, isServer, signInState, signInReply, isSuggestion } from "../server/src/contract.ts";
+import type { About, Agent, AgentWithLatest, AskReply, Avatar, Catalogs, Commitment, CommitmentInput, CommitmentPatch, Connected, ConnectionId, Effort, Fact, FactCategory, Job, JobFields, Message, Model, Plan, Provider, SearchAll, SignIn, StreamEvent, Usage } from "../server/src/contract.ts";
 import { ApiError, behind, type Behind } from "./api.ts";
 import { preview } from "./messages.ts";
 
@@ -55,7 +55,7 @@ type State = {
 };
 
 /** What the person can change about an agent. */
-export type AgentChanges = { name?: string; avatarId?: string; provider?: Provider; model?: Model; effort?: Effort; fast?: boolean; muted?: boolean; hidden?: boolean; color?: string | null; allowed_connections?: Connection[] | null };
+export type AgentChanges = { name?: string; avatarId?: string; provider?: Provider; model?: Model; effort?: Effort; fast?: boolean; muted?: boolean; hidden?: boolean; color?: string | null; allowed_connections?: ConnectionId[] | null };
 
 /** What a store needs of the app that makes it. `Picked` is a file as that app's pickers give it. */
 export type Platform<Picked> = {
@@ -925,7 +925,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   let connectionsVersion = 0;
   let commitmentsVersion = 0;
   let factsVersion = 0;
-  let signingIn: { connection: Connection; status: string; cancel?: () => void } | null = null;
+  let signingIn: { connection: ConnectionId; status: string; cancel?: () => void } | null = null;
 
   function signing(next: typeof signingIn) {
     signingIn = next;
@@ -949,12 +949,20 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     if (state.connections) set({ connections: state.connections.map((each) => (each.connection === now.connection ? now : each)) });
   }
 
+  /** Adds a remote tool server for all the person's agents, and answers with it as it stands. One that isn't connected yet asks for a sign-in, which `connect` opens. */
+  async function addServer(name: string, url: string): Promise<Connected> {
+    const added = await request<Connected>("/connections", { method: "POST", body: { name, url } });
+    connectionsVersion++;
+    if (state.connections) set({ connections: [...state.connections.filter((each) => each.connection !== added.connection), added] });
+    return added;
+  }
+
   /**
    * Connects one of the person's apps for all their agents. The app's own
    * sign-in opens, and the computer makes the connection from the address the
    * sign-in ends on. A person who closes the sign-in has connected nothing.
    */
-  async function connect(connection: Connection): Promise<void> {
+  async function connect(connection: ConnectionId): Promise<void> {
     if (signingIn) throw new Error("Finish the open sign-in before starting another.");
     const path = `/connections/${connection}`;
     const start = `${path}/sign-in`;
@@ -972,7 +980,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
           resolve(null);
           platform.cancelSignIn();
         };
-        signing({ connection, status: `Finish signing in to ${connection === "notion" ? "Notion" : "Google"}…`, cancel });
+        signing({ connection, status: `Finish signing in to ${isServer(connection) ? (state.connections?.find((each) => each.connection === connection)?.name ?? "the server") : connection === "notion" ? "Notion" : "Google"}…`, cancel });
         timer = setTimeout(() => {
           reject(new Error("Sign-in timed out. Try again."));
           platform.cancelSignIn();
@@ -994,14 +1002,20 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     }
   }
 
-  /** Removes a connection, or one specific account from a multi-account connection. */
+  /** Removes a connection, or one specific account from a multi-account connection. A server the person added goes from the list. */
   async function removeConnection(connected: Connected, account?: string): Promise<void> {
+    if (connected.kind === "server") {
+      await request(`/connections/${connected.connection}`, { method: "DELETE" });
+      connectionsVersion++;
+      if (state.connections) set({ connections: state.connections.filter((each) => each.connection !== connected.connection) });
+      return;
+    }
     const query = account ? `?account=${encodeURIComponent(account)}` : "";
     keepConnection(await request<Connected>(`/connections/${connected.connection}${query}`, { method: "DELETE" }));
   }
 
   /** Enables or disables a local macOS connection (Apple Reminders, Notes or Contacts). */
-  async function setLocalConnection(connection: Connection, enabled: boolean): Promise<void> {
+  async function setLocalConnection(connection: ConnectionId, enabled: boolean): Promise<void> {
     keepConnection(await request<Connected>(`/connections/${connection}/local`, { method: "PUT", body: { enabled } }));
   }
 
@@ -1326,6 +1340,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     deleteFact,
     loadPinned,
     togglePin,
+    addServer,
     connect,
     removeConnection,
     setLocalConnection,

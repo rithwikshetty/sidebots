@@ -7,7 +7,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
 import { COLOR, PAGE, PROVIDERS, RUN, USAGE_DAYS, WORK_LISTED, betweenAgents, nextRun, plainText, readableColor, selectionOf } from "./contract.ts";
-import type { About, Agent, AgentWithLatest, Ask, Avatar, Commitment, CommitmentInput, CommitmentOwner, CommitmentPatch, CommitmentStatus, Connection, Day, Diagnostics, Fact, FactCategory, Found, Job, JobFields, Limit, Memory, Message, Plan, Provider, PushToken, Question, Schedule, SearchAll, Selection, Sender, Status, Switched, TurnKind, Usage, Used } from "./contract.ts";
+import type { About, Agent, AgentWithLatest, Ask, Avatar, Commitment, CommitmentInput, CommitmentOwner, CommitmentPatch, CommitmentStatus, ConnectionId, Day, Diagnostics, Fact, FactCategory, Found, Job, JobFields, Limit, Memory, Message, Plan, Provider, PushToken, Question, Schedule, SearchAll, Selection, Sender, ServerId, Status, Switched, TurnKind, Usage, Used } from "./contract.ts";
+import { secretFile, swapIn, type Key } from "./secrets.ts";
 
 export type Person = { id: string; name: string };
 /** How a person's agents sign in to a provider: the provider's config folder of the person's own, which holds their login, rules, skills and sessions. */
@@ -19,7 +20,18 @@ export type Device = { id: string; person_id: string; name: string; kind: Device
 /** Where Apple delivers a phone's notifications, and the key, in base64, that only that phone can read them with. */
 export type PushTarget = PushToken & { notificationKey: string };
 /** What Sidebots keeps of a connection a person made: the account they signed in to the app with, and the token the app gave for acting as them from then on. */
-export type Kept = { account: string; token: string; client?: string; grant?: string };
+export type Kept = {
+  account: string;
+  token: string;
+  client?: string;
+  grant?: string;
+  /** Where the token is renewed and what it is for, for a server the person added. */
+  auth?: { token: string; resource: string };
+  /** There when the app gave no token that outlasts the one it is asked with: `token` is that one, good until this time, or until the app refuses it when null. */
+  expires?: number | null;
+};
+/** A tool server a person added: what they call it, its address, and whether it is open to anyone, with no sign-in. */
+export type McpServer = { id: ServerId; name: string; url: string; open: boolean };
 /** A file as it arrives with a message. */
 export type Upload = { name: string; bytes: Uint8Array };
 /** What a message can carry besides its text: files, the message it answers, the job that sent it, when it is an ask, where the ask stands and what it asks, the other agent when it is between two, and the change it tells of when it is a notice of one. */
@@ -393,7 +405,7 @@ const toAgent = (row: AgentRow): Agent => ({
   muted: row.muted === 1,
   hidden: row.hidden === 1,
   ran_on: row.ran_on === null ? null : (JSON.parse(row.ran_on) as Selection),
-  allowed_connections: row.allowed_connections === null ? null : (JSON.parse(row.allowed_connections) as Connection[]),
+  allowed_connections: row.allowed_connections === null ? null : (JSON.parse(row.allowed_connections) as ConnectionId[]),
 });
 export const jobRunId = (job: Job) => `${job.id}/${job.run_count}`;
 
@@ -456,7 +468,7 @@ function summarizeInstructions(agentName: string, text: string): string {
   return first.length > SUMMARY_CHARS ? `${first.slice(0, SUMMARY_CHARS - 1).trimEnd()}…` : first;
 }
 
-export function openStore(home: string) {
+export function openStore(home: string, key?: Key) {
   mkdirSync(join(home, "agents"), { recursive: true });
   // The server and its commands open the database at once, as the Mac app runs them, so each waits its turn for a lock.
   const db = new DatabaseSync(join(home, "sidebots.sqlite"), { timeout: 5000 });
@@ -492,27 +504,20 @@ export function openStore(home: string) {
   const avatarsHome = join(home, "avatars");
   const machinePath = join(home, "machine.json");
   const privateFiles = join(home, ".turn-secrets");
-  const apiKeysPath = join(home, "api-keys.json");
+  const apiKeysFile = secretFile<Record<string, string | Partial<Record<Provider | "voice", string>>>>(home, "api-keys.json", key);
   /**
    * Each person's API keys, by the person's id and then by provider, for the
    * people who have one. A key saved on its own, as Sidebots 1.0.2 saved one,
    * is a Claude Code key.
    */
   const apiKeys = (): Record<string, Partial<Record<Provider | "voice", string>>> => {
-    if (!existsSync(apiKeysPath)) return {};
-    const saved = JSON.parse(readFileSync(apiKeysPath, "utf8")) as Record<string, string | Partial<Record<Provider | "voice", string>>>;
-    return Object.fromEntries(Object.entries(saved).map(([personId, keys]) => [personId, typeof keys === "string" ? { claude: keys } : keys]));
+    return Object.fromEntries(Object.entries(apiKeysFile.read()).map(([personId, keys]) => [personId, typeof keys === "string" ? { claude: keys } : keys]));
   };
-  const connectionsPath = join(home, "connections.json");
   /** Each person's connections, by the person's id and then by connection, supporting both legacy single-entry and multi-account arrays. */
-  const rawConnections = (): Record<string, Partial<Record<Connection, Kept | Kept[]>>> => (existsSync(connectionsPath) ? JSON.parse(readFileSync(connectionsPath, "utf8")) : {});
+  const connectionsFile = secretFile<Record<string, Partial<Record<ConnectionId, Kept | Kept[]>>>>(home, "connections.json", key);
+  /** The servers each person added, by the person's id. An address can carry a key of its own, so it is kept as a secret. */
+  const serversFile = secretFile<Record<string, McpServer[]>>(home, "mcp-servers.json", key);
   const listKept = (entry: Kept | Kept[] | undefined): Kept[] => (!entry ? [] : Array.isArray(entry) ? entry : [entry]);
-  /** Saves a file only this account can read. The file is swapped in whole, since the server reads it for a turn that may start while it is being saved. */
-  const swapIn = (path: string, contents: unknown) => {
-    const written = `${path}.new`;
-    writeFileSync(written, JSON.stringify(contents), { mode: 0o600 });
-    renameSync(written, path);
-  };
   type Listener = (change: Change, paired: ReadonlySet<string>) => void;
   const listeners = new Set<Listener>();
   const deviceIds = db.prepare("select id from devices");
@@ -716,7 +721,7 @@ export function openStore(home: string) {
       if (key === null) delete theirs[provider];
       else theirs[provider] = key;
       keys[personId] = theirs;
-      swapIn(apiKeysPath, keys);
+      apiKeysFile.write(keys);
     },
 
     /** The API key the person's agents on a provider run on. Without one, they use the login in the person's config folder. */
@@ -739,8 +744,8 @@ export function openStore(home: string) {
     },
 
     /** Keeps a connection account the person made (upserting by account, or replacing all when `replace` is true), or forgets one account or all of them. */
-    setConnection(personId: string, connection: Connection, kept: Kept | null, account?: string, replace = false): void {
-      const all = rawConnections();
+    setConnection(personId: string, connection: ConnectionId, kept: Kept | null, account?: string, replace = false): void {
+      const all = connectionsFile.read();
       const theirs = { ...all[personId] };
       const existing = listKept(theirs[connection]);
       const before = existing.map((each) => `${each.account}\0${each.grant ?? ""}`).join("\n");
@@ -756,21 +761,51 @@ export function openStore(home: string) {
       if (next.length === 0) delete theirs[connection];
       else theirs[connection] = next.length === 1 ? next[0] : next;
       all[personId] = theirs;
-      swapIn(connectionsPath, all);
+      connectionsFile.write(all);
       const after = next.map((each) => `${each.account}\0${each.grant ?? ""}`).join("\n");
       if (after !== before) changed({ person_id: personId, connections: true });
     },
 
     /** All accounts Sidebots keeps for a connection the person made. */
-    connectionAccounts(personId: string, connection: Connection): Kept[] {
-      return listKept(rawConnections()[personId]?.[connection]);
+    connectionAccounts(personId: string, connection: ConnectionId): Kept[] {
+      return listKept(connectionsFile.read()[personId]?.[connection]);
     },
 
     /** What Sidebots keeps of a connection the person made, optionally selecting one account by email/name. */
-    connection(personId: string, connection: Connection, account?: string): Kept | undefined {
-      const accounts = listKept(rawConnections()[personId]?.[connection]);
+    connection(personId: string, connection: ConnectionId, account?: string): Kept | undefined {
+      const accounts = listKept(connectionsFile.read()[personId]?.[connection]);
       if (!account) return accounts[0];
       return accounts.find((each) => each.account.toLowerCase() === account.trim().toLowerCase());
+    },
+
+    /** The servers the person added, in the order they added them. */
+    servers(personId: string): McpServer[] {
+      return serversFile.read()[personId] ?? [];
+    },
+
+    /** Keeps a server the person added, in place of what is kept under its id. */
+    setServer(personId: string, server: McpServer): void {
+      const all = serversFile.read();
+      const theirs = all[personId] ?? [];
+      const known = theirs.some((each) => each.id === server.id);
+      serversFile.write({ ...all, [personId]: known ? theirs.map((each) => (each.id === server.id ? server : each)) : [...theirs, server] });
+      changed({ person_id: personId, connections: true });
+    },
+
+    /** Forgets a server the person added, with its sign-in and every agent's access to it. */
+    removeServer(personId: string, id: ServerId): void {
+      const all = serversFile.read();
+      serversFile.write({ ...all, [personId]: (all[personId] ?? []).filter((each) => each.id !== id) });
+      for (const agent of this.agentsFor(personId)) {
+        if (agent.allowed_connections?.includes(id)) this.updateAgent(agent, { allowed_connections: agent.allowed_connections.filter((each) => each !== id) });
+      }
+      this.setConnection(personId, id, null);
+      changed({ person_id: personId, connections: true });
+    },
+
+    /** Seals what signs people in when the store has a key, files from before it had one included. It fails when the key can't be had. */
+    secureSecrets(): void {
+      for (const file of [apiKeysFile, connectionsFile, serversFile]) file.secure();
     },
 
     /** Adds an agent that runs on a provider, on the model and effort a new agent starts on there. One made for something starts with that `purpose` in its instructions. */

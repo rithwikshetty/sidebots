@@ -145,7 +145,7 @@ test("sign-in opens the provider's own session, accepts only its reply and dismi
   let reply!: (address: string | null) => void;
   const start = vi.spyOn(session, "start").mockImplementation((_, __, done) => { reply = done; });
   vi.spyOn(session, "cancel").mockImplementation(() => reply(null));
-  for (const bad of [url.replace("https:", "http:"), url.replace("notion.com", "notion.com.example"), url.replace("state=", "other=")]) {
+  for (const bad of [url.replace("https:", "http:"), url.replace("mcp.", "me@mcp."), url.replace("state=", "other=")]) {
     await expect(ask(CHANNELS.signIn, bad, redirect)).rejects.toThrow(/sign-in page/);
   }
   expect(start).not.toHaveBeenCalled();

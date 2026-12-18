@@ -1090,6 +1090,25 @@ test("a dismissed session makes no connection and a successful one survives an o
   assert.deepEqual(store.useConnections(), [{ ...gmail, account: "me@example.com" }]);
 });
 
+test("a tool server is listed once it is added, signed in to on its own page, and gone once it is removed", async (t) => {
+  const { store, calls, answers, heard } = app(t, { connections: [gmail] });
+  const server: Connected = { ...gmail, connection: "mcp-linear-1a2b3c", name: "Linear", kind: "server" };
+  const redirect = "app.sidebots:/oauth2redirect";
+  const page = new URLSearchParams({ client_id: "c", redirect_uri: redirect, response_type: "code", state: "one", code_challenge: "x", code_challenge_method: "S256" });
+  answers["POST /connections"] = () => server;
+  assert.deepEqual(await store.addServer("Linear", "https://mcp.linear.app/mcp"), server);
+  assert.deepEqual(calls.at(-1), { method: "POST", path: "/connections", body: { name: "Linear", url: "https://mcp.linear.app/mcp" } });
+  assert.deepEqual(store.useConnections(), [gmail, server]);
+  answers["POST /connections/mcp-linear-1a2b3c/sign-in"] = () => ({ url: `https://linear.app/oauth/authorize?${page}`, redirect });
+  answers["PUT /connections/mcp-linear-1a2b3c"] = () => ({ ...server, account: "mcp.linear.app" });
+  heard.signIn = `${redirect}?code=two&state=one`;
+  await store.connect("mcp-linear-1a2b3c");
+  assert.equal(store.useConnections()?.[1].account, "mcp.linear.app");
+  answers["DELETE /connections/mcp-linear-1a2b3c"] = () => ({});
+  await store.removeConnection(store.useConnections()![1]);
+  assert.deepEqual(store.useConnections(), [gmail]);
+});
+
 test("removing one account keeps the others connected, and removing the last disconnects the app", async (t) => {
   const both: Connected = { ...gmail, account: "me@example.com", accounts: [{ account: "me@example.com" }, { account: "work+mail@example.com" }] };
   const left: Connected = { ...gmail, account: "me@example.com", accounts: [{ account: "me@example.com" }] };

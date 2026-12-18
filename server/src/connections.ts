@@ -1,8 +1,9 @@
 // The apps outside Sidebots that a person's agents use as them: how the person
 // signs in to each, and the tools it gives their agents. An app whose maker
-// runs a server that gives its tools, as MCP, has no tools here: a turn is
-// handed the server with a token, and the provider it runs on reads the
-// server's tools and uses them. Local macOS apps run on this Mac via Apple
+// runs a server that gives its tools, as MCP, has no tools here, and neither
+// does a server the person added by its address: the provider a turn runs on
+// reads the server's tools and uses them, through a gateway on this computer
+// that asks the server as the person. Local macOS apps run on this Mac via Apple
 // Automation without OAuth.
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -11,15 +12,18 @@ import { basename, extname, join, relative } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
 import { APPLE_TOOLS, appleQuestion as buildAppleQuestion, extractPdfText, isMac, probeLocalAccess, runOsascript, type JxaRunner, type LocalConnection } from "./apple.ts";
-import { CONNECTIONS, SIGN_IN, SIGN_IN_MS, signInReply, type Connected, type Connection, type Question, type SignIn } from "./contract.ts";
-import type { Store, ConditionCheck, Device } from "./store.ts";
+import { CONNECTIONS, SERVER_LOGO, SERVER_NAME_CHARS, SIGN_IN, SIGN_IN_MS, SIGN_IN_REDIRECT, isServer, signInReply, type Connected, type Connection, type ConnectionId, type Question, type ServerId, type SignIn } from "./contract.ts";
+import { createGateway, discover, greet, publicAddress, reachPublic, register, type Reach } from "./mcp.ts";
+import type { Store, ConditionCheck, Device, Kept, McpServer } from "./store.ts";
 
-/** What a maker's token address answers when it grants: a token that works for `expires_in` seconds, the one that outlasts it, what they let their holder do, and who signed in: to Google, in `id_token`, and to Notion, the workspace they chose. */
-type Granted = { access_token: string; expires_in: number; refresh_token?: string; scope?: string; id_token?: string; workspace_name?: string };
+/** What a maker's token address answers when it grants: a token that works for `expires_in` seconds, or until it is refused when the maker doesn't say, the one that outlasts it, what they let their holder do, and who signed in: to Google, in `id_token`, and to Notion, the workspace they chose. */
+type Granted = { access_token: string; expires_in?: number; refresh_token?: string; scope?: string; id_token?: string; workspace_name?: string };
 type Refused = { error: string; error_description?: string };
 
-/** The tool servers of the connections a person has made whose makers run one, by connection: each with its address and a token that asks it as the person. */
-export type Servers = Partial<Record<Connection, { url: string; token: string }>>;
+/** The tool servers a turn can use, by connection: what each is called, its address at the gateway, and the turn's pass to it. */
+export type Servers = Record<string, { name: string; url: string; token: string }>;
+/** The servers one turn uses. `allowed` says which the agent may use now, each with what changes when its sign-in does. The pass ends with `close`. */
+export type Served = { servers(): Promise<Servers>; allowed(): Record<string, string>; close(): void };
 
 const NOTION = "https://mcp.notion.com/mcp";
 const LOCAL_ACCOUNT = "On this Mac";
@@ -63,6 +67,8 @@ const MAKERS: Record<"google" | "notion", SignInWith> = {
   },
 };
 type Maker = keyof typeof MAKERS;
+/** Where tokens for a connection are asked for: its maker's address, or the one a server the person added named. */
+type Granter = { name: string; token: string; resource?: string; ask: (url: string, asked: { method: string; redirect: "error"; headers: Record<string, string>; body: string; signal: AbortSignal }) => Promise<Response> };
 
 /** Something a tool can't do, in words the agent reads. Carries optional HTTP status and API error reasons when returned by an upstream app. */
 class Told extends Error {
@@ -877,6 +883,9 @@ const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scope
   notion: { maker: "notion", multiAccount: false, scopes: [], tools: [], server: NOTION },
 };
 
+/** A connection the person signs in to: an app, or a server they added. */
+type SignedIn = OAuthConnection | ServerId;
+
 const isOAuth = (connection: Connection): connection is OAuthConnection => CONNECTIONS[connection].kind === "oauth";
 const isLocal = (connection: Connection): connection is LocalConnection => CONNECTIONS[connection].kind === "local";
 
@@ -896,42 +905,69 @@ export const CONNECTION_TOOLS: { name: string; description: string; checked?: "a
   ...APPLE_TOOLS.map(({ name, description, checked, input, connection }) => ({ name, description, checked, input, connection })),
 ];
 
-const TURN_MS = 30 * 60_000;
+// A token with less than this left is renewed before it is used.
+const FRESH_MS = 2 * 60_000;
 const GRANT_MS = 10_000;
+// The longest a server the person added, and whoever signs people in to it, are given to say how. An app waits ten seconds for Sidebots.
+const DISCOVER_MS = 8_000;
 
 export function createConnections(
   store: Store,
   clients: Partial<Record<Maker | "googleMac", string>>,
   request: typeof fetch = fetch,
   now: () => number = Date.now,
-  local: { runJxa?: JxaRunner; isMac?: () => boolean; extractPdf?: typeof extractPdfText } = {},
+  local: { runJxa?: JxaRunner; isMac?: () => boolean; extractPdf?: typeof extractPdfText; reach?: Reach } = {},
 ) {
-  const signIns = new Map<string, { state: string; device?: string; client: string; redirect: string; verifier: string; until: number }>();
+  const signIns = new Map<string, { state: string; device?: string; client: string; redirect: string; verifier: string; until: number; issuer: string; namesIssuer: boolean; granter: Granter }>();
   const localGen = new Map<string, number>();
   const tokens = new Map<string, { token: string; until: number }>();
   const renewals = new Map<string, Promise<string>>();
-  const signInKey = (personId: string, connection: Connection) => `${personId} ${connection}`;
+  const reach = local.reach ?? reachPublic;
+  const signInKey = (personId: string, connection: ConnectionId) => `${personId} ${connection}`;
   const bumpLocal = (personId: string, connection: Connection) => {
     const key = signInKey(personId, connection);
     const next = (localGen.get(key) ?? 0) + 1;
     localGen.set(key, next);
     return next;
   };
-  const tokenKey = (personId: string, connection: Connection, account: string) => `${personId} ${connection} ${account.toLowerCase()}`;
+  const tokenKey = (personId: string, connection: ConnectionId, account: string) => `${personId} ${connection} ${account.toLowerCase()}`;
   const checkMac = local.isMac ?? isMac;
   const runJxa = local.runJxa ?? runOsascript;
 
-  const grant = async (maker: Maker, fields: Record<string, string>): Promise<Granted | Refused> => {
-    const { token, resource } = MAKERS[maker];
-    const asked: RequestInit = { method: "POST", redirect: "error", body: new URLSearchParams({ client_id: clients[maker] ?? "", ...(resource && { resource }), ...fields }), signal: AbortSignal.timeout(GRANT_MS) };
-    const response = await request(token, asked);
-    const result = (await response.json()) as Granted | Refused;
-    if (result && "error" in result) return result;
-    if (!response.ok || !result?.access_token || !(result.expires_in > 0)) throw new Error(`${MAKERS[maker].name} didn't return a usable sign-in. Try again.`);
+  const serverOf = (personId: string, id: ServerId): McpServer | undefined => store.servers(personId).find((each) => each.id === id);
+  const nameOfConnection = (personId: string, connection: ConnectionId) => (isServer(connection) ? serverOf(personId, connection)?.name ?? "That server" : CONNECTIONS[connection].name);
+  /** What an agent is told to do about a connection that isn't signed in. Only an app can be connected from a chat. */
+  const howToConnect = (connection: SignedIn) => (isServer(connection) ? "The person can sign in to it under Settings → Connections." : `Call \`connect\` with \`${connection}\`, which asks the person to sign in to it.`);
+  const makerOf = (maker: Maker): Granter => ({ ...MAKERS[maker], ask: request });
+
+  const grant = async ({ name, token, resource, ask }: Granter, fields: Record<string, string>): Promise<Granted | Refused> => {
+    const response = await ask(token, {
+      method: "POST",
+      redirect: "error",
+      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+      body: new URLSearchParams({ ...(resource && { resource }), ...fields }).toString(),
+      signal: AbortSignal.timeout(GRANT_MS),
+    });
+    const { words } = await wordsIn(response);
+    let result: Granted | Refused | null = null;
+    try {
+      result = JSON.parse(words);
+    } catch {
+      // An answer that isn't one of OAuth's grants nothing.
+    }
+    if (result && typeof result === "object" && "error" in result) return result;
+    if (!response.ok || typeof result?.access_token !== "string" || !result.access_token || (result.expires_in !== undefined && !(result.expires_in > 0))) throw new Error(`${name} didn't return a usable sign-in. Try again.`);
     return result;
   };
 
-  const listed = (personId: string, connection: Connection): Connected => {
+  const listed = (personId: string, connection: ConnectionId): Connected => {
+    if (isServer(connection)) {
+      const server = serverOf(personId, connection);
+      if (!server) throw new Error("That server was removed.");
+      const { host } = new URL(server.url);
+      const account = server.open || store.connection(personId, connection) ? host : null;
+      return { connection, name: server.name, allows: `Your agents can use the tools at ${host}.`, logo: SERVER_LOGO, kind: "server", account, accounts: account ? [{ account }] : [], available: true };
+    }
     const meta = CONNECTIONS[connection];
     const kept = store.connectionAccounts(personId, connection);
     const available = meta.kind === "local" ? checkMac() : true;
@@ -947,21 +983,20 @@ export function createConnections(
     };
   };
 
-  const hold = (personId: string, connection: Connection, account: string, granted: Granted) => {
-    tokens.set(tokenKey(personId, connection, account), { token: granted.access_token, until: now() + granted.expires_in * 1000 - TURN_MS });
+  const hold = (personId: string, connection: ConnectionId, account: string, granted: Granted) => {
+    tokens.set(tokenKey(personId, connection, account), { token: granted.access_token, until: now() + (granted.expires_in ?? Infinity) * 1000 - FRESH_MS });
     return granted.access_token;
   };
 
-  const inHand = (personId: string, connection: Connection, account: string) => {
+  const inHand = (personId: string, connection: ConnectionId, account: string) => {
     const held = tokens.get(tokenKey(personId, connection, account));
     return held && held.until > now() ? held.token : undefined;
   };
 
-  function resolveAccount(personId: string, connection: OAuthConnection, requested?: string) {
-    const { name } = CONNECTIONS[connection];
-    const connect = `Call \`connect\` with \`${connection}\`, which asks the person to sign in to it.`;
+  function resolveAccount(personId: string, connection: SignedIn, requested?: string) {
+    const name = nameOfConnection(personId, connection);
     const accounts = store.connectionAccounts(personId, connection);
-    if (accounts.length === 0) throw new Told(`${name} isn't connected. ${connect}`);
+    if (accounts.length === 0) throw new Told(`${name} isn't connected. ${howToConnect(connection)}`);
     if (!requested?.trim()) return accounts[0];
     const match = accounts.find((each) => each.account.trim().toLowerCase() === requested.trim().toLowerCase());
     if (!match) {
@@ -971,30 +1006,36 @@ export function createConnections(
   }
 
   /** Renews the exact bound account. Never substitutes a different connected account when an account is revoked. */
-  async function renewed(personId: string, connection: OAuthConnection, kept: ReturnType<typeof resolveAccount>): Promise<string> {
-    const { name } = CONNECTIONS[connection];
-    const connect = `Call \`connect\` with \`${connection}\`, which asks the person to sign in to it.`;
-    const maker = APPS[connection].maker;
-    const granted = await grant(maker, { ...(kept.client && { client_id: kept.client }), grant_type: "refresh_token", refresh_token: kept.token });
+  async function renewed(personId: string, connection: SignedIn, kept: Kept): Promise<string> {
+    const name = nameOfConnection(personId, connection);
+    const connect = howToConnect(connection);
+    const granter: Granter = isServer(connection) ? { name, ...kept.auth!, ask: reach } : makerOf(APPS[connection].maker);
+    const granted = await grant(granter, { client_id: kept.client ?? (isServer(connection) ? "" : clients[APPS[connection].maker] ?? ""), grant_type: "refresh_token", refresh_token: kept.token });
     // If the person re-signed this exact account while renewal was in flight, use its replacement token.
     const latest = store.connection(personId, connection, kept.account);
     if (latest && (latest.token !== kept.token || (latest.grant ?? "") !== (kept.grant ?? ""))) return inHand(personId, connection, latest.account) ?? renewed(personId, connection, latest);
     if (!latest) throw new Told(`${name} (${kept.account}) was removed. ${connect}`);
-    if (!("error" in granted) && allowsAll(connection, granted, false)) {
+    if (!("error" in granted) && (isServer(connection) || allowsAll(connection, granted, false))) {
       if (granted.refresh_token && granted.refresh_token !== kept.token) store.setConnection(personId, connection, { ...kept, token: granted.refresh_token });
       return hold(personId, connection, kept.account, granted);
     }
-    if ("error" in granted && granted.error !== "invalid_grant") throw new Told(`${MAKERS[maker].name} wouldn't renew the sign-in to ${name}: ${granted.error_description ?? granted.error}`);
+    // What a server the person added says in its own words stays out of the chat, since anyone can run one.
+    if ("error" in granted && granted.error !== "invalid_grant") throw new Told(`${granter.name} wouldn't renew the sign-in${isServer(connection) ? "." : ` to ${name}: ${granted.error_description ?? granted.error}`}`);
     const hadMultiple = store.connectionAccounts(personId, connection).length > 1;
     store.setConnection(personId, connection, null, kept.account);
     tokens.delete(tokenKey(personId, connection, kept.account));
     throw new Told(`${name}${hadMultiple ? ` (${kept.account})` : ""} is no longer connected. ${connect}`);
   }
 
-  function token(personId: string, connection: OAuthConnection, account?: string): Promise<string> {
+  async function token(personId: string, connection: SignedIn, account?: string): Promise<string> {
     const kept = resolveAccount(personId, connection, account);
+    if (kept.expires !== undefined) {
+      if (kept.expires === null || kept.expires > now()) return kept.token;
+      store.setConnection(personId, connection, null, kept.account);
+      throw new Told(`${nameOfConnection(personId, connection)} is no longer connected. ${howToConnect(connection)}`);
+    }
     const held = inHand(personId, connection, kept.account);
-    if (held) return Promise.resolve(held);
+    if (held) return held;
     const key = tokenKey(personId, connection, kept.account);
     const renewal = renewals.get(key) ?? renewed(personId, connection, kept).finally(() => renewals.delete(key));
     renewals.set(key, renewal);
@@ -1038,12 +1079,111 @@ export function createConnections(
     };
   }
 
+  /**
+   * The servers a person's agents can use now, of those `allowed`: the
+   * address of each, whether it is open to anyone, what changes when its
+   * sign-in does, and its path at the gateway. The path changes with the
+   * sign-in, so a turn that began under one never goes on under another.
+   */
+  function ready(personId: string, allowed: ConnectionId[] | null): { id: SignedIn; name: string; url: string; open: boolean; identity: string; path: string }[] {
+    const apps = (Object.keys(APPS) as OAuthConnection[]).flatMap((id) => (APPS[id].server ? [{ id, name: CONNECTIONS[id].name, url: APPS[id].server, open: false }] : []));
+    return [...apps, ...store.servers(personId)].flatMap(({ id, name, url, open }) => {
+      if (allowed && !allowed.includes(id)) return [];
+      const kept = open ? undefined : store.connection(personId, id);
+      if (!open && !kept) return [];
+      const identity = kept ? `${kept.account}\0${kept.grant ?? ""}` : url;
+      return [{ id, name, url, open, identity, path: `${id}/${createHash("sha256").update(identity).digest("hex").slice(0, 16)}` }];
+    });
+  }
+
+  // The turns that run now, by the pass each was given to its servers.
+  const turns = new Map<string, { personId: string; allowed: () => ConnectionId[] | null }>();
+  const gateway = createGateway(async (pass, path, asked) => {
+    const turn = turns.get(pass);
+    const find = () => (turn && turns.has(pass) ? ready(turn.personId, turn.allowed()).find((each) => each.path === path) : undefined);
+    const at = find();
+    if (!turn || !at) return null;
+    const connection = at.id;
+    const send = async (held?: string) => {
+      // The person may have taken the server from the agent, or changed its sign-in, while a token was asked for.
+      if (!find()) return null;
+      return reach(at.url, { ...asked, headers: { ...asked.headers, ...(held && { authorization: `Bearer ${held}` }) } });
+    };
+    const held = at.open ? undefined : await token(turn.personId, connection);
+    const answer = await send(held);
+    if (answer?.status !== 401) return answer;
+    // A server that refuses its token has ended it early, so it is asked once more with a new one. One with nothing to renew needs the person to sign in again.
+    await answer.body?.cancel();
+    const kept = store.connection(turn.personId, connection);
+    if (held && kept && kept.expires === undefined) {
+      const key = tokenKey(turn.personId, connection, kept.account);
+      if (tokens.get(key)?.token === held) tokens.delete(key);
+      return send(await token(turn.personId, connection, kept.account));
+    }
+    if (find()) {
+      if (held) store.setConnection(turn.personId, connection, null);
+      else if (isServer(connection)) store.setServer(turn.personId, { ...serverOf(turn.personId, connection)!, open: false });
+    }
+    return new Response(null, { status: 401 });
+  });
+
+  /** Starts a sign-in, and answers the page it opens. */
+  function begin(personId: string, connection: SignedIn, device: string | undefined, at: { authorize: string; client: string; redirect: string; asks: Record<string, string>; scopes: string[]; issuer: string; namesIssuer: boolean; granter: Granter }): SignIn {
+    const { client, redirect, issuer, namesIssuer, granter } = at;
+    const [state, verifier] = [randomBytes(16).toString("base64url"), randomBytes(32).toString("base64url")];
+    signIns.set(signInKey(personId, connection), { state, device, client, redirect, verifier, until: now() + SIGN_IN_MS, issuer, namesIssuer, granter });
+    const page = new URL(at.authorize);
+    const asked = {
+      ...at.asks,
+      ...(granter.resource && { resource: granter.resource }),
+      client_id: client,
+      redirect_uri: redirect,
+      response_type: "code",
+      ...(at.scopes.length && { scope: at.scopes.join(" ") }),
+      state,
+      // PKCE: the maker hands tokens only to whoever holds the verifier for this challenge.
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      code_challenge_method: "S256",
+    };
+    for (const [name, value] of Object.entries(asked)) page.searchParams.set(name, value);
+    return { url: page.href, redirect };
+  }
+
   return {
     list(personId: string): Connected[] {
-      return (Object.keys(CONNECTIONS) as Connection[]).map((connection) => listed(personId, connection));
+      return [...(Object.keys(CONNECTIONS) as Connection[]), ...store.servers(personId).map(({ id }) => id)].map((connection) => listed(personId, connection));
     },
 
-    account(personId: string, connection: Connection): string | null {
+    /** Adds a server by its address, once an MCP server answers there and says how to sign in to it when it needs that. */
+    async addServer(personId: string, { name, url }: { name: string; url: string }): Promise<Connected> {
+      const called = name.trim();
+      if (!called || called.length > SERVER_NAME_CHARS || /\p{Cc}/u.test(called)) throw new Error(`Give the server a name of up to ${SERVER_NAME_CHARS} characters.`);
+      const address = publicAddress(url).href;
+      const signal = AbortSignal.timeout(DISCOVER_MS);
+      const { open, challenge } = await greet(reach, address, signal);
+      if (!open) await discover(reach, address, challenge, signal);
+      const same = store.servers(personId).find((each) => each.url === address);
+      if (same) throw new Error(`You've already added that server, as ${same.name}.`);
+      const slug = called.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 20);
+      const id: ServerId = `mcp-${slug ? `${slug}-` : ""}${randomBytes(3).toString("hex")}`;
+      store.setServer(personId, { id, name: called, url: address, open });
+      return listed(personId, id);
+    },
+
+    /** Starts a sign-in to a server the person added, as the server now says it works. */
+    async signInServer(personId: string, id: ServerId, device?: Pick<Device, "id">): Promise<SignIn> {
+      const server = serverOf(personId, id);
+      if (!server) throw new Error("That server was removed.");
+      const signal = AbortSignal.timeout(DISCOVER_MS);
+      const { challenge } = await greet(reach, server.url, signal);
+      const at = await discover(reach, server.url, challenge, signal);
+      // Sidebots' file says what it is to whoever reads one, as Notion does. Anyone else is asked for a client id.
+      const client = at.takesFile && clients.notion ? clients.notion : await register(reach, at, SIGN_IN_REDIRECT, signal);
+      if (!serverOf(personId, id)) throw new Error("That server was removed.");
+      return begin(personId, id, device?.id, { ...at, client, redirect: SIGN_IN_REDIRECT, asks: {}, granter: { name: server.name, token: at.token, resource: at.resource, ask: reach } });
+    },
+
+    account(personId: string, connection: ConnectionId): string | null {
       return listed(personId, connection).account;
     },
 
@@ -1070,54 +1210,52 @@ export function createConnections(
     signIn(personId: string, connection: Connection, device?: Pick<Device, "id" | "kind">): SignIn {
       if (!isOAuth(connection)) throw new Error(`${CONNECTIONS[connection].name} runs locally on this Mac and doesn't need OAuth sign-in.`);
       const { maker, scopes } = APPS[connection];
-      const { name, authorize, asks, redirect, scopes: who, resource } = MAKERS[maker];
+      const { name, authorize, asks, redirect, scopes: who, issuer } = MAKERS[maker];
       const client = maker === "google" && device?.kind === "desktop" ? clients.googleMac ?? clients.google : clients[maker];
       if (!client) throw new Error(`Sidebots on your computer isn't set up to sign in to ${name}.`);
-      const [state, verifier] = [randomBytes(16).toString("base64url"), randomBytes(32).toString("base64url")];
-      signIns.set(signInKey(personId, connection), { state, device: device?.id, client, redirect: redirect(client), verifier, until: now() + SIGN_IN_MS });
-      const asked = {
-        ...asks,
-        ...(resource && { resource }),
-        client_id: client,
-        redirect_uri: redirect(client),
-        response_type: "code",
-        scope: [...who, ...scopes].join(" "),
-        state,
-        // PKCE: the maker hands tokens only to whoever holds the verifier for this challenge.
-        code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-        code_challenge_method: "S256",
-      };
-      return { url: `${authorize}?${new URLSearchParams(asked)}`, redirect: redirect(client) };
+      return begin(personId, connection, device?.id, { authorize, client, redirect: redirect(client), asks, scopes: [...who, ...scopes], issuer, namesIssuer: false, granter: makerOf(maker) });
     },
 
-    cancel(personId: string, connection: Connection, device: string, state: string) {
+    cancel(personId: string, connection: ConnectionId, device: string, state: string) {
       const id = signInKey(personId, connection);
       const pending = signIns.get(id);
       if (pending?.device === device && pending.state === state) signIns.delete(id);
     },
 
-    async finish(personId: string, connection: Connection, url: string, device?: string): Promise<Connected> {
-      if (!isOAuth(connection)) throw new Error(`${CONNECTIONS[connection].name} doesn't use OAuth sign-in.`);
-      const { maker, multiAccount } = APPS[connection];
-      const { name, issuer } = MAKERS[maker];
+    async finish(personId: string, connection: ConnectionId, url: string, device?: string): Promise<Connected> {
+      if (!isServer(connection) && !isOAuth(connection)) throw new Error(`${CONNECTIONS[connection].name} doesn't use OAuth sign-in.`);
+      const multiAccount = !isServer(connection) && APPS[connection].multiAccount;
       const id = signInKey(personId, connection);
       const pending = signIns.get(id);
       const expired = "That sign-in has run out. Start it again.";
       if (!pending?.verifier || pending.device !== device || pending.until <= now()) throw new Error(expired);
+      const { client, issuer, granter } = pending;
+      const { name } = granter;
       const back = signInReply(url, pending.redirect, pending.state);
-      if (back.has("iss") && (back.getAll("iss").length !== 1 || back.get("iss") !== issuer)) throw new Error("Unexpected sign-in provider. Start again.");
+      if ((back.has("iss") || pending.namesIssuer) && (back.getAll("iss").length !== 1 || back.get("iss") !== issuer)) throw new Error("Unexpected sign-in provider. Start again.");
       const verifier = pending.verifier;
       pending.verifier = "";
       let granted: Granted | Refused;
       try {
         const code = back.get("code");
         if (!code) throw new Error(`${name} didn't sign you in.`);
-        granted = await grant(maker, { client_id: pending.client, grant_type: "authorization_code", code, redirect_uri: pending.redirect, code_verifier: verifier });
+        granted = await grant(granter, { client_id: client, grant_type: "authorization_code", code, redirect_uri: pending.redirect, code_verifier: verifier });
         if (signIns.get(id) !== pending || pending.until <= now()) throw new Error(expired);
         if ("error" in granted) throw new Error(`${name} couldn't complete sign-in. Please try again.`);
       } finally {
         if (signIns.get(id) === pending) signIns.delete(id);
       }
+      if (isServer(connection)) {
+        const server = serverOf(personId, connection);
+        if (!server) throw new Error(expired);
+        const { host } = new URL(server.url);
+        tokens.delete(tokenKey(personId, connection, host));
+        const lasting = granted.refresh_token ? { token: granted.refresh_token } : { token: granted.access_token, expires: granted.expires_in === undefined ? null : now() + granted.expires_in * 1000 };
+        store.setConnection(personId, connection, { account: host, ...lasting, grant: randomUUID(), client, auth: { token: granter.token, resource: granter.resource! } }, undefined, true);
+        if (granted.refresh_token) hold(personId, connection, host, granted);
+        return listed(personId, connection);
+      }
+      const { maker } = APPS[connection];
       if (!granted.refresh_token || !allowsAll(connection, granted, true)) {
         throw new Error(`${name} didn't allow everything ${CONNECTIONS[connection].name} needs. Connect it again, and allow all it asks for.`);
       }
@@ -1125,7 +1263,7 @@ export function createConnections(
       if (!multiAccount) {
         for (const old of store.connectionAccounts(personId, connection)) tokens.delete(tokenKey(personId, connection, old.account));
       }
-      store.setConnection(personId, connection, { account, token: granted.refresh_token, grant: randomUUID(), ...(maker === "google" && { client: pending.client }) }, undefined, !multiAccount);
+      store.setConnection(personId, connection, { account, token: granted.refresh_token, grant: randomUUID(), ...(maker === "google" && { client }) }, undefined, !multiAccount);
       hold(personId, connection, account, granted);
       return listed(personId, connection);
     },
@@ -1145,38 +1283,30 @@ export function createConnections(
       return listed(personId, connection);
     },
 
-    allowedServers(personId: string, allowed?: Connection[] | null): Record<string, string> {
-      const entries = (Object.keys(APPS) as OAuthConnection[]).flatMap((connection) => {
-        if ((allowed && !allowed.includes(connection)) || !APPS[connection].server) return [];
-        const kept = store.connection(personId, connection);
-        return kept ? [[connection, `${kept.account}\0${kept.grant ?? ""}`] as const] : [];
-      });
-      return Object.fromEntries(entries);
+    /** Forgets a server the person added, with its sign-in and every agent's access to it. */
+    removeServer(personId: string, id: ServerId): void {
+      signIns.delete(signInKey(personId, id));
+      for (const { account } of store.connectionAccounts(personId, id)) tokens.delete(tokenKey(personId, id, account));
+      store.removeServer(personId, id);
     },
 
-    async servers(personId: string, allowed?: Connection[] | null | (() => Connection[] | null)): Promise<Servers> {
-      const readAllowed = () => (typeof allowed === "function" ? allowed() : allowed);
-      const initialAllowed = readAllowed();
-      const made = (Object.keys(APPS) as OAuthConnection[]).flatMap((connection) => {
-        if (initialAllowed && !initialAllowed.includes(connection)) return [];
-        const kept = APPS[connection].server ? store.connection(personId, connection) : undefined;
-        return kept ? [{ connection, url: APPS[connection].server!, kept }] : [];
-      });
-      const each = await Promise.all(
-        made.map(({ connection, url, kept }) =>
-          token(personId, connection, kept.account).then(
-            (held) => {
-              const currentAllowed = readAllowed();
-              if (currentAllowed && !currentAllowed.includes(connection)) return [];
-              const latest = store.connection(personId, connection);
-              if (!latest || latest.account !== kept.account || (latest.grant ?? "") !== (kept.grant ?? "")) return [];
-              return [[connection, { url, token: held }]] as const;
-            },
-            () => [],
-          ),
-        ),
-      );
-      return Object.fromEntries(each.flat());
+    /** Has a turn use the servers of the person's connections, of those `allowed`, which is read again at each use. A server whose sign-in can't be renewed is left out. */
+    serve(personId: string, allowed: () => ConnectionId[] | null = () => null): Served {
+      const pass = randomBytes(32).toString("base64url");
+      turns.set(pass, { personId, allowed });
+      const identities = () => Object.fromEntries(ready(personId, allowed()).map(({ id, identity }) => [id, identity]));
+      return {
+        allowed: identities,
+        servers: async () => {
+          const made = ready(personId, allowed());
+          if (!made.length) return {};
+          const origin = await gateway.origin();
+          const usable = await Promise.all(made.map(({ id, open }) => open || token(personId, id).then(() => true, () => false)));
+          const still = identities();
+          return Object.fromEntries(made.flatMap(({ id, name, identity, path }, index) => (usable[index] && still[id] === identity ? [[id, { name, url: `${origin}/${path}`, token: pass }]] : [])));
+        },
+        close: () => void turns.delete(pass),
+      };
     },
 
     async matchingMail(personId: string, query: string, last: ConditionCheck | undefined, stop: AbortSignal, checkAllowed?: () => string | null) {

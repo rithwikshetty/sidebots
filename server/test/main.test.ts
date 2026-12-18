@@ -43,7 +43,7 @@ function startServer(t: TestContext, port: number, args: string[] = []) {
   const cloudflared = join(home, "cloudflared");
   writeFileSync(cloudflared, "#!/bin/sh\nwhile :; do sleep 1; done\n", { mode: 0o755 });
   const child = spawn(process.execPath, [MAIN, ...args], {
-    env: { ...process.env, SIDEBOTS_HOME: home, PORT: String(port), SIDEBOTS_RELAY: "http://127.0.0.1:1", SIDEBOTS_CLOUDFLARED: cloudflared },
+    env: { ...process.env, SIDEBOTS_HOME: home, SIDEBOTS_KEYCHAIN: "off", PORT: String(port), SIDEBOTS_RELAY: "http://127.0.0.1:1", SIDEBOTS_CLOUDFLARED: cloudflared },
     stdio: ["pipe", "pipe", "pipe"],
   });
   let printed = "";
@@ -109,7 +109,7 @@ test("status --json reads the server without asking at the machine's address", a
   store.setMachine({ privateKey: generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString(), id: "abc", address: `127.0.0.1:${silent}`, tunnelToken: "token" });
   store.close();
   const { stdout } = await promisify(execFile)(process.execPath, [MAIN, "status", "--json"], {
-    env: { ...process.env, SIDEBOTS_HOME: home, PORT: String((local.address() as { port: number }).port) },
+    env: { ...process.env, SIDEBOTS_HOME: home, SIDEBOTS_KEYCHAIN: "off", PORT: String((local.address() as { port: number }).port) },
   });
   assert.equal(JSON.parse(stdout).running, true);
   assert.equal(asked, 0);
@@ -117,7 +117,7 @@ test("status --json reads the server without asking at the machine's address", a
 
 test("add-person gives the person the agent they start with, on the provider they were set up on", async () => {
   const home = mkdtempSync(join(tmpdir(), "sidebots-main-test-"));
-  const { stdout } = await promisify(execFile)(process.execPath, [MAIN, "add-person", "Alex", "codex", "/config/alex"], { env: { ...process.env, SIDEBOTS_HOME: home } });
+  const { stdout } = await promisify(execFile)(process.execPath, [MAIN, "add-person", "Alex", "codex", "/config/alex"], { env: { ...process.env, SIDEBOTS_HOME: home, SIDEBOTS_KEYCHAIN: "off" } });
   assert.match(stdout, /^Added Alex, whose agents run on Codex\. They start with Ruby, who briefs them every morning at 8\.\n$/);
   const store = openStore(home);
   const [ruby, ...others] = store.agentsFor(store.personByName("Alex")!.id);
