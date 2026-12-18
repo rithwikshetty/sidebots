@@ -6,8 +6,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { CONNECTIONS, JOB_RUN, MESSAGE_BYTES, PROVIDERS, fenced, isSuggestion, nextRun, sameSelection, scheduleProblem, scheduleWords, selectionOf, selectionWords } from "./contract.ts";
-import type { Agent, Ask, AskReply, Catalog, Catalogs, Connected, Connection, CustomSchedule, Diagnostics, Effort, Found, Job, JobFields, Limit, Message, Model, Provider, Question, Schedule, Selection, Switched, TurnKind } from "./contract.ts";
+import { CONNECTIONS, FACT_CATEGORIES, JOB_RUN, MESSAGE_BYTES, PROVIDERS, fenced, isSuggestion, nextRun, sameSelection, scheduleProblem, scheduleWords, selectionOf, selectionWords } from "./contract.ts";
+import type { Agent, Ask, AskReply, Catalog, Catalogs, Commitment, CommitmentOwner, CommitmentStatus, Connected, Connection, CustomSchedule, Diagnostics, Effort, Fact, FactCategory, Found, Job, JobFields, Limit, Message, Model, Provider, Question, Schedule, Selection, Switched, TurnKind } from "./contract.ts";
 import { CONNECTION_TOOLS, type Connections, type Servers } from "./connections.ts";
 import { resolveKey } from "./programs.ts";
 import { jobRunId, nextScheduledRun, type Person, type Store, type Upload } from "./store.ts";
@@ -63,6 +63,14 @@ export type Turn = {
   stop: AbortController;
   /** Finds messages in any of the person's chats, for the agent's `search_history` tool. */
   searchHistory: (text: string) => string;
+  /** Tracks, lists, and updates open commitments/follow-ups for the person. */
+  trackCommitment?: (input: { title: string; owner?: CommitmentOwner; counterparty?: string; due_at?: string; notes?: string }) => string;
+  listCommitments?: (filter?: { status?: CommitmentStatus | "all" }) => string;
+  updateCommitment?: (input: { id: string; title?: string; owner?: CommitmentOwner; counterparty?: string | null; due_at?: string | null; status?: CommitmentStatus; snoozed_until?: string | null; notes?: string | null }) => string;
+  /** Saves, removes, and lists structured durable facts about the person. */
+  rememberFact?: (input: { category?: FactCategory; key: string; value: string }) => string;
+  forgetFact?: (idOrKey: string) => string;
+  listFacts?: (filter?: { category?: FactCategory; query?: string }) => string;
   /** The agent's tools for its jobs. Each answers in words the agent reads. */
   scheduleJob: (request: JobRequest) => string;
   listJobs: () => string;
@@ -185,7 +193,12 @@ export function allowsConnection(agent: Pick<Agent, "allowed_connections">, conn
 }
 
 /** Sidebots-wide instructions appended to every provider's prompt on every turn, so existing and new agents alike follow chat style, proactive habits, and current app connections. */
-export function runtimeInstructions(agent: Pick<Agent, "name"> & Partial<Pick<Agent, "allowed_connections">>, person: Pick<Person, "name">, connected: Connected[]): string {
+export function runtimeInstructions(
+  agent: Pick<Agent, "name"> & Partial<Pick<Agent, "allowed_connections">>,
+  person: Pick<Person, "name">,
+  connected: Connected[],
+  context?: { facts?: Fact[]; commitments?: Commitment[]; now?: number },
+): string {
   const allowed = agent.allowed_connections ?? null;
   const visible = connected.filter((each) => (allowed === null || allowed.includes(each.connection)) && each.available !== false);
   const label = (each: Connected) => (each.accounts.length > 1 ? `${each.name} (${each.accounts.map((a) => a.account).join(", ")})` : each.name);
@@ -200,14 +213,35 @@ export function runtimeInstructions(agent: Pick<Agent, "name"> & Partial<Pick<Ag
   ]
     .filter(Boolean)
     .join(" ");
+  const nowMs = context?.now ?? Date.now();
+  const facts = (context?.facts ?? []).slice(0, 40);
+  const factsBlock = facts.length
+    ? `Key facts about ${person.name}:\n${facts.map((f) => `- [${f.category}] ${f.key}: ${f.value}`).join("\n")}`
+    : "";
+  const activeCommitments = (context?.commitments ?? [])
+    .filter((c) => c.status === "open" || (c.status === "snoozed" && c.snoozed_until !== null && c.snoozed_until <= nowMs))
+    .slice(0, 15);
+  const commitmentsBlock = activeCommitments.length
+    ? `Open commitments & follow-ups:\n${activeCommitments
+        .map((c) => {
+          const who = c.owner === "other" ? `waiting on ${c.counterparty || "someone"}` : c.counterparty ? `for ${c.counterparty}` : "yours";
+          const due = c.due_at ? (c.due_at < nowMs ? `, overdue (due ${clock(c.due_at)})` : `, due ${clock(c.due_at)}`) : "";
+          return `- (${c.id}) ${c.title} [${who}${due}]`;
+        })
+        .join("\n")}`
+    : "";
   return [
     `You are ${agent.name}, one of ${person.name}'s agents in Sidebots. Sidebots runs ${person.name}'s agents on their own computer, and each agent is one chat in it, on their phone and computer.`,
     `${person.name} only sees your final reply, as a text message. They never see your tool calls or working steps. Write the way a capable person texts: short, plain sentences, no headings or tables unless they ask for them.`,
     `Your home folder is where you run. Files ${person.name} sends you are in \`attachments/\`. To send ${person.name} a file, use \`send_files\`.`,
     SHOW,
-    `Be proactive without nagging. When what you find leaves concrete follow-up work you could take off ${person.name}'s hands, such as drafting a reply, comparing options, or running a check, offer it with \`suggest\` instead of asking in words whether you should. When ${person.name} mentions something recurring, time-sensitive, or worth watching (a regular check, incoming Gmail matching a search, or prep before meetings), offer to set up a job with \`schedule_job\`, or save it directly when they asked you to keep an eye on it. Use \`list_agents\` when another of ${person.name}'s agents might own or know part of a request, and hand work off with \`ask_agent\` when it fits.`,
+    `Be proactive without nagging. When what you find leaves concrete follow-up work you could take off ${person.name}'s hands, such as drafting a reply, comparing options, or running a check, offer it with \`suggest\` instead of asking in words whether you should. When ${person.name} makes a promise, commits to a follow-up, or is waiting on someone else, track it with \`track_commitment\` so it surfaces in Today. Save durable personal preferences, key people, and ongoing projects with \`remember_fact\`. When ${person.name} mentions something recurring, time-sensitive, or worth watching (a regular check, incoming Gmail matching a search, or prep before meetings), offer to set up a job with \`schedule_job\`, or save it directly when they asked you to keep an eye on it. Use \`list_agents\` when another of ${person.name}'s agents might own or know part of a request, and hand work off with \`ask_agent\` when it fits.`,
     apps,
-  ].join("\n\n");
+    factsBlock,
+    commitmentsBlock,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /** The agent's tools for a turn, which a driver hands to its provider. `send_update` is there only for a turn the person is waiting on. */
@@ -239,6 +273,68 @@ export function toolsFor(turn: Turn): Tool[] {
         "Search the messages in every chat this person has in Sidebots, with this agent and their other agents. Use it for things said before this session or to another agent.",
       input: { text: z.string().describe("A word or phrase the messages contain") },
       run: (search) => turn.searchHistory(search.text),
+    }),
+    define({
+      name: "track_commitment",
+      description:
+        "Track a promise, follow-up, or waiting-on item so it stays visible in Today until done. Use owner='me' when the person promised to do something, or owner='other' when waiting on someone else.",
+      input: {
+        title: z.string().trim().min(1).max(200).describe("Short plain description of the commitment or follow-up"),
+        owner: z.enum(["me", "other"]).optional().describe("'me' (default) for something the person owes, 'other' when waiting on someone else"),
+        counterparty: z.string().trim().max(120).optional().describe("Person or organization involved, such as 'Alex' or 'Landlord'"),
+        due_at: z.string().optional().describe("Optional due date/time as YYYY-MM-DD or YYYY-MM-DDTHH:MM by this machine's clock"),
+        notes: z.string().trim().max(500).optional().describe("Optional short context or link"),
+      },
+      run: (input) => turn.trackCommitment?.(input) ?? "Commitments aren't available in this session.",
+    }),
+    define({
+      name: "list_commitments",
+      description: "List the person's tracked commitments and open follow-ups, with their ids, status, owner and due dates.",
+      input: {
+        status: z.enum(["open", "snoozed", "done", "all"]).optional().describe("Filter by status; defaults to open and snoozed"),
+      },
+      run: (input) => turn.listCommitments?.(input) ?? "Commitments aren't available in this session.",
+    }),
+    define({
+      name: "update_commitment",
+      description: "Mark a tracked commitment done, snooze it until a later date/time, reopen it, or edit its details.",
+      input: {
+        id: z.string().trim().min(1).describe("The commitment id, as list_commitments gives it"),
+        status: z.enum(["open", "snoozed", "done"]).optional().describe("New status"),
+        snoozed_until: z.string().nullable().optional().describe("When snoozing, ISO date/time such as YYYY-MM-DDTHH:MM"),
+        title: z.string().trim().min(1).max(200).optional().describe("Updated title"),
+        owner: z.enum(["me", "other"]).optional().describe("Updated owner"),
+        counterparty: z.string().trim().max(120).nullable().optional().describe("Updated counterparty, or null to clear"),
+        due_at: z.string().nullable().optional().describe("Updated due date/time, or null to clear"),
+        notes: z.string().trim().max(500).nullable().optional().describe("Updated notes, or null to clear"),
+      },
+      run: (input) => turn.updateCommitment?.(input) ?? "Commitments aren't available in this session.",
+    }),
+    define({
+      name: "remember_fact",
+      description:
+        "Save or update a durable structured fact about the person (shared across all their agents): preferences, key people, ongoing projects, routines, or other details worth remembering.",
+      input: {
+        category: z.enum(Object.keys(FACT_CATEGORIES) as [FactCategory, ...FactCategory[]]).optional().describe("Category: preference, person, project, routine, or other"),
+        key: z.string().trim().min(1).max(120).describe("Short label for the fact, such as 'Airline preference' or 'Partner'"),
+        value: z.string().trim().min(1).max(500).describe("The fact value"),
+      },
+      run: (input) => turn.rememberFact?.(input) ?? "Fact memory isn't available in this session.",
+    }),
+    define({
+      name: "forget_fact",
+      description: "Delete a saved structured fact by its id or key.",
+      input: { id_or_key: z.string().trim().min(1).describe("The fact's id or exact key") },
+      run: ({ id_or_key }) => turn.forgetFact?.(id_or_key) ?? "Fact memory isn't available in this session.",
+    }),
+    define({
+      name: "list_facts",
+      description: "List durable structured facts remembered about the person.",
+      input: {
+        category: z.enum(Object.keys(FACT_CATEGORIES) as [FactCategory, ...FactCategory[]]).optional().describe("Filter by category"),
+        query: z.string().optional().describe("Optional filter words"),
+      },
+      run: (input) => turn.listFacts?.(input) ?? "Fact memory isn't available in this session.",
     }),
     define({
       name: "schedule_job",
@@ -930,9 +1026,18 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           if (!pinned || (typeof raw.account === "string" && raw.account.trim())) return raw;
           return { ...raw, account: pinned };
         };
+        const parseLocalTime = (raw: string): number | null => {
+          const trimmed = raw.trim();
+          const parsed = new Date(/^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed}T09:00` : trimmed);
+          return Number.isNaN(parsed.getTime()) ? null : parsed.getTime();
+        };
         const result = await driver.runTurn({
           prompt,
-          instructions: runtimeInstructions(store.agent(agent.id) ?? agent, person, connections.list(person.id)),
+          instructions: runtimeInstructions(store.agent(agent.id) ?? agent, person, connections.list(person.id), {
+            facts: store.facts(person.id),
+            commitments: store.commitments(person.id),
+            now: now(),
+          }),
           followUps: rest.followUps,
           seen: rest.seen,
           replied: (text, ids) => rest.replied(redact(text), ids),
@@ -1010,6 +1115,91 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           keepSession: rest.kind !== "job",
           stop,
           searchHistory: (search) => found(store.searchMessages(person.id, search)),
+          trackCommitment: (input) => {
+            if (secrets.size && [input.title, input.counterparty, input.notes].some((v) => typeof v === "string" && redact(v) !== v)) {
+              return "Keep private values out of commitments.";
+            }
+            let dueAt: number | null = null;
+            if (input.due_at) {
+              dueAt = parseLocalTime(input.due_at);
+              if (dueAt === null) return "due_at must be a valid date or time such as 2026-12-20 or 2026-12-20T14:00.";
+            }
+            const created = store.addCommitment(person.id, {
+              title: input.title,
+              owner: input.owner,
+              counterparty: input.counterparty ?? null,
+              due_at: dueAt,
+              notes: input.notes ?? null,
+              agent_id: agent.id,
+              source_message_id: message?.id ?? null,
+            });
+            return `Tracked commitment ${created.id}: "${created.title}"${created.due_at ? ` (due ${clock(created.due_at)})` : ""}. It is now ${clock(now())}.`;
+          },
+          listCommitments: (filter) => {
+            const items = store.commitments(person.id).filter((c) => {
+              if (filter?.status === "all") return true;
+              if (filter?.status) return c.status === filter.status;
+              return c.status !== "done";
+            });
+            if (!items.length) return `No matching commitments. It is now ${clock(now())}.`;
+            const nowMs = now();
+            return `${items
+              .map((c) => {
+                const who = c.owner === "other" ? `waiting on ${c.counterparty || "someone"}` : c.counterparty ? `for ${c.counterparty}` : "mine";
+                const due = c.due_at ? (c.due_at < nowMs && c.status !== "done" ? ` · OVERDUE (${clock(c.due_at)})` : ` · due ${clock(c.due_at)}`) : "";
+                const snooze = c.status === "snoozed" && c.snoozed_until ? ` · snoozed until ${clock(c.snoozed_until)}` : "";
+                return `${c.id} [${c.status}] ${c.title} (${who}${due}${snooze})${c.notes ? `\n  ${c.notes}` : ""}`;
+              })
+              .join("\n")}\n\nIt is now ${clock(nowMs)}.`;
+          },
+          updateCommitment: (input) => {
+            if (secrets.size && [input.title, input.counterparty, input.notes].some((v) => typeof v === "string" && redact(v) !== v)) {
+              return "Keep private values out of commitments.";
+            }
+            let dueAt: number | null | undefined;
+            if (input.due_at === null) dueAt = null;
+            else if (input.due_at !== undefined) {
+              dueAt = parseLocalTime(input.due_at);
+              if (dueAt === null) return "due_at must be a valid date or time such as 2026-12-20 or 2026-12-20T14:00.";
+            }
+            let snoozedUntil: number | null | undefined;
+            if (input.snoozed_until === null) snoozedUntil = null;
+            else if (input.snoozed_until !== undefined) {
+              snoozedUntil = parseLocalTime(input.snoozed_until);
+              if (snoozedUntil === null) return "snoozed_until must be a valid date or time such as 2026-12-21T09:00.";
+            }
+            if (input.status === "snoozed" && snoozedUntil === undefined) {
+              snoozedUntil = now() + 24 * 60 * 60_000;
+            }
+            const updated = store.updateCommitment(person.id, input.id, {
+              ...(input.title !== undefined && { title: input.title }),
+              ...(input.owner !== undefined && { owner: input.owner }),
+              ...(input.counterparty !== undefined && { counterparty: input.counterparty }),
+              ...(dueAt !== undefined && { due_at: dueAt }),
+              ...(input.status !== undefined && { status: input.status }),
+              ...(snoozedUntil !== undefined && { snoozed_until: snoozedUntil }),
+              ...(input.notes !== undefined && { notes: input.notes }),
+            });
+            if (!updated) return "No commitment with that id.";
+            return `Updated commitment ${updated.id} ("${updated.title}"): ${updated.status}${updated.due_at ? `, due ${clock(updated.due_at)}` : ""}.`;
+          },
+          rememberFact: (input) => {
+            if (secrets.size && [input.key, input.value].some((v) => redact(v) !== v)) {
+              return "Keep private values out of saved facts.";
+            }
+            const saved = store.setFact(person.id, { ...input, source_agent_id: agent.id });
+            return `Remembered [${saved.category}] ${saved.key}: ${saved.value} (id ${saved.id}).`;
+          },
+          forgetFact: (idOrKey) => (store.deleteFact(person.id, idOrKey) ? "Forgot that fact." : "No matching fact found."),
+          listFacts: (filter) => {
+            const q = filter?.query?.trim().toLowerCase() ?? "";
+            const rows = store.facts(person.id).filter((f) => {
+              if (filter?.category && f.category !== filter.category) return false;
+              if (q && !f.key.toLowerCase().includes(q) && !f.value.toLowerCase().includes(q)) return false;
+              return true;
+            });
+            return rows.map((f) => `${f.id} [${f.category}] ${f.key}: ${f.value}`).join("\n") || "No matching facts.";
+          },
           scheduleJob: (request) => {
             if (secrets.size && Object.values(request).some((value) => typeof value === "string" && redact(value) !== value)) return "Keep private values out of jobs.";
             const schedule = toSchedule(request);

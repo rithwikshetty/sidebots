@@ -8,7 +8,7 @@
  * its own. The app sends its own in the same header, and the server refuses
  * to pair an app on another version.
  */
-export const CONTRACT_VERSION = 12;
+export const CONTRACT_VERSION = 13;
 export const CONTRACT_HEADER = "Sidebots-Contract";
 export const KEY_TIMEOUT_MS = 30_000;
 
@@ -109,6 +109,8 @@ export type Message = {
    * Null for every other message.
    */
   switched: Switched | null;
+  /** Whether the person pinned this message for quick reference. */
+  pinned?: boolean;
   /** Its place among the messages on the computer. A message made later has a higher one, whatever the clock said when each was made. */
   order: number;
   created_at: number;
@@ -472,6 +474,53 @@ export function avatarStateOf(agent: AgentWithLatest): AvatarState {
 }
 /** A message found by a search, with the name of the agent whose chat it is in. */
 export type Found = { id: string; agent_id: string; agent: string; sender: Sender; body: string; created_at: number };
+
+export type CommitmentOwner = "me" | "other";
+export type CommitmentStatus = "open" | "done" | "snoozed";
+export type Commitment = {
+  id: string;
+  person_id: string;
+  agent_id: string | null;
+  title: string;
+  owner: CommitmentOwner;
+  counterparty: string | null;
+  due_at: number | null;
+  status: CommitmentStatus;
+  snoozed_until: number | null;
+  notes: string | null;
+  source_message_id: string | null;
+  created_at: number;
+  updated_at: number;
+};
+export type CommitmentInput = {
+  title: string;
+  owner?: CommitmentOwner;
+  counterparty?: string | null;
+  due_at?: number | null;
+  notes?: string | null;
+  agent_id?: string | null;
+  source_message_id?: string | null;
+};
+export type CommitmentPatch = Partial<Pick<Commitment, "title" | "owner" | "counterparty" | "due_at" | "status" | "snoozed_until" | "notes">>;
+
+export const FACT_CATEGORIES = {
+  preference: "Preferences",
+  person: "People",
+  project: "Projects",
+  routine: "Routines",
+  other: "Other",
+} as const;
+export type FactCategory = keyof typeof FACT_CATEGORIES;
+export type Fact = {
+  id: string;
+  person_id: string;
+  category: FactCategory;
+  key: string;
+  value: string;
+  source_agent_id: string | null;
+  updated_at: number;
+};
+export type SearchAll = { messages: Found[]; facts: Fact[]; commitments: Commitment[] };
 export type CustomSchedule = {
   type: "custom";
   unit: "day" | "week" | "month" | "year";
@@ -771,7 +820,17 @@ export function oneLine(message: Pick<Message, "body" | "question">): string {
  * provider says where the plan's limits stand or that the login is an API
  * key.
  */
-export type StreamEvent = { shared_memory: string } | { instructions: string; agentId: string } | { message: Message | null; agent: AgentWithLatest } | { deleted: string } | { plan: Plan } | { connections: Connected[] } | { job: Job } | { removedJob: string; agentId: string };
+export type StreamEvent =
+  | { shared_memory: string }
+  | { instructions: string; agentId: string }
+  | { message: Message | null; agent: AgentWithLatest }
+  | { deleted: string }
+  | { plan: Plan }
+  | { connections: Connected[] }
+  | { job: Job }
+  | { removedJob: string; agentId: string }
+  | { commitments: Commitment[] }
+  | { facts: Fact[] };
 /** How often the computer pings the event stream, in milliseconds, so a device can tell an open stream from one that dropped without a word. */
 export const KEEPALIVE_MS = 25_000;
 /** How many of a chat's messages the computer answers with at a time, which is as many as a device keeps of a chat that isn't on screen. */

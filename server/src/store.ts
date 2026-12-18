@@ -7,7 +7,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
 import { COLOR, PAGE, PROVIDERS, RUN, USAGE_DAYS, WORK_LISTED, betweenAgents, nextRun, plainText, readableColor, selectionOf } from "./contract.ts";
-import type { About, Agent, AgentWithLatest, Ask, Avatar, Connection, Day, Diagnostics, Found, Job, JobFields, Limit, Memory, Message, Plan, Provider, PushToken, Question, Schedule, Selection, Sender, Status, Switched, TurnKind, Usage, Used } from "./contract.ts";
+import type { About, Agent, AgentWithLatest, Ask, Avatar, Commitment, CommitmentInput, CommitmentOwner, CommitmentPatch, CommitmentStatus, Connection, Day, Diagnostics, Fact, FactCategory, Found, Job, JobFields, Limit, Memory, Message, Plan, Provider, PushToken, Question, Schedule, SearchAll, Selection, Sender, Status, Switched, TurnKind, Usage, Used } from "./contract.ts";
 
 export type Person = { id: string; name: string };
 /** How a person's agents sign in to a provider: the provider's config folder of the person's own, which holds their login, rules, skills and sessions. */
@@ -42,7 +42,9 @@ export type Change =
   | { person_id: string; shared_memory: string }
   | { person_id: string; agentId: string; instructions: string }
   | { person_id: string; job: Job }
-  | { person_id: string; removedJob: string; agentId: string };
+  | { person_id: string; removedJob: string; agentId: string }
+  | { person_id: string; commitments: true }
+  | { person_id: string; facts: true };
 /** How this server is known to the relay: its signing key, and the id, the address phones reach it at and the token its tunnel runs with, which the relay gives it once it has registered. */
 export type Machine = { privateKey: string; id?: string; address?: string; tunnelToken?: string };
 /**
@@ -139,6 +141,8 @@ alter table jobs rename column gmail_error to check_error;`,
   REFRESH_CODEX_TOOLS,
   { table: "agents", column: "allowed_connections", change: "alter table agents add column allowed_connections text" },
   REFRESH_CODEX_TOOLS,
+  { table: "messages", column: "pinned", change: "alter table messages add column pinned integer not null default 0" },
+  REFRESH_CODEX_TOOLS,
 ];
 
 const SCHEMA = `
@@ -188,7 +192,33 @@ create table if not exists messages (
   switched    text,
   send_id     text,
   request_id  text,
+  pinned      integer not null default 0,
   created_at  integer not null
+);
+create virtual table if not exists messages_fts using fts5(body, content='messages', content_rowid='rowid', tokenize='unicode61');
+create table if not exists commitments (
+  id                text primary key,
+  person_id         text not null references people(id),
+  agent_id          text references agents(id),
+  title             text not null,
+  owner             text not null default 'me' check (owner in ('me', 'other')),
+  counterparty      text,
+  due_at            integer,
+  status            text not null default 'open' check (status in ('open', 'done', 'snoozed')),
+  snoozed_until     integer,
+  notes             text,
+  source_message_id text,
+  created_at        integer not null,
+  updated_at        integer not null
+);
+create table if not exists facts (
+  id              text primary key,
+  person_id       text not null references people(id),
+  category        text not null default 'other' check (category in ('preference', 'person', 'project', 'routine', 'other')),
+  key             text not null,
+  value           text not null,
+  source_agent_id text references agents(id),
+  updated_at      integer not null
 );
 create table if not exists jobs (${JOB_COLUMNS}, gmail_query text, meeting_minutes integer, last_check text, check_error text, scheduled_runs integer not null default 0);
 create table if not exists devices (
@@ -268,6 +298,9 @@ create index if not exists messages_peer on messages (peer_id) where peer_id is 
 create index if not exists messages_unfinished on messages (status) where status = 'queued' or status = 'running';
 -- The few messages an agent's own runs sent that its chat's session hasn't been told of.
 create index if not exists messages_untold on messages (agent_id) where job_id is not null and seen_at is null;
+create index if not exists messages_pinned on messages (agent_id) where pinned = 1;
+create index if not exists commitments_person on commitments (person_id, status, due_at);
+create unique index if not exists facts_person_key on facts (person_id, category, lower(key));
 `;
 
 /**
@@ -286,6 +319,16 @@ create trigger if not exists messages_changed after update on messages begin
 end;
 create trigger if not exists messages_removed after delete on messages begin
   update agents set chat_changes = chat_changes + 1 where id in (old.agent_id, old.peer_id);
+end;
+create trigger if not exists messages_fts_ai after insert on messages begin
+  insert into messages_fts(rowid, body) values (new.rowid, new.body);
+end;
+create trigger if not exists messages_fts_ad after delete on messages begin
+  insert into messages_fts(messages_fts, rowid, body) values ('delete', old.rowid, old.body);
+end;
+create trigger if not exists messages_fts_au after update of body on messages begin
+  insert into messages_fts(messages_fts, rowid, body) values ('delete', old.rowid, old.body);
+  insert into messages_fts(rowid, body) values (new.rowid, new.body);
 end;
 `;
 
@@ -331,13 +374,14 @@ const UNTOLD = `agent_id = ?1 and (job_id is not null and seen_at is null) and $
 // The place a new message takes: above every message there is, and above every one there has been. Left to itself SQLite gives a new row the place after the last one there is, which a deleted agent's message had when its messages were the last.
 const NEXT_ORDER = "(select max((select coalesce(max(rowid), 0) from messages), coalesce((select cast(value as integer) from settings where name = 'order'), 0)) + 1)";
 /** A message as SQLite holds it, with its attachments, its question and its change as JSON text and yes and no as 1 and 0. */
-type Row = Omit<Message, "attachments" | "interim" | "question" | "switched"> & { send_id: string | null; request_id: string | null; attachments: string; interim: number; question: string | null; switched: string | null };
-const toMessage = ({ send_id: _sendId, request_id: _requestId, ...row }: Row): Message => ({
+type Row = Omit<Message, "attachments" | "interim" | "question" | "switched" | "pinned"> & { send_id: string | null; request_id: string | null; attachments: string; interim: number; question: string | null; switched: string | null; pinned: number };
+const toMessage = ({ send_id: _sendId, request_id: _requestId, pinned, ...row }: Row): Message => ({
   ...row,
   attachments: JSON.parse(row.attachments) as string[],
   interim: row.interim === 1,
   question: row.question === null ? null : (JSON.parse(row.question) as Question),
   switched: row.switched === null ? null : (JSON.parse(row.switched) as Switched),
+  pinned: pinned === 1,
 });
 /** An agent as SQLite holds it, with yes and no as 1 and 0 and what it last answered with as JSON text. */
 type AgentRow = Omit<Agent, "fast" | "muted" | "hidden" | "ran_on" | "allowed_connections"> & { fast: number; muted: number; hidden: number; ran_on: string | null; allowed_connections: string | null };
@@ -436,6 +480,9 @@ export function openStore(home: string) {
   }
   db.exec(INDEXES);
   db.exec(TRIGGERS);
+  if (!had.has("messages_fts") && had.has("messages")) {
+    db.exec("insert into messages_fts(messages_fts) values('rebuild');");
+  }
   db.exec(`pragma user_version = ${Math.max(version, TABLE_CHANGES.length)}`);
   db.exec("commit");
 
@@ -824,6 +871,8 @@ export function openStore(home: string) {
       db.prepare(`insert or replace into settings (name, value) values ('order', ${NEXT_ORDER} - 1)`).run();
       db.prepare("delete from usage where agent_id = ?").run(agent.id);
       db.prepare("delete from jobs where agent_id = ?").run(agent.id);
+      db.prepare("update commitments set agent_id = null where agent_id = ?").run(agent.id);
+      db.prepare("update facts set source_agent_id = null where source_agent_id = ?").run(agent.id);
       db.prepare("delete from messages where agent_id = ?").run(agent.id);
       // What other agents said to it goes too, and an ask raised while working for it stays as its own agent's.
       db.prepare("delete from messages where peer_id = ? and ask is null").run(agent.id);
@@ -1134,6 +1183,7 @@ export function openStore(home: string) {
         question: question ?? null,
         peer_id: peerId ?? null,
         switched: switched ?? null,
+        pinned: false,
         created_at: Date.now(),
       };
       const { lastInsertRowid } = db.prepare(`insert into messages (rowid, id, agent_id, sender, body, attachments, status, reply_to, job_id, interim, ask, question, peer_id, switched, created_at, send_id, request_id) values (${NEXT_ORDER}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
@@ -1292,9 +1342,173 @@ export function openStore(home: string) {
       ).reverse();
     },
 
-    /** Messages containing `text` in any chat of the person's, newest first. */
+    /** Pins or unpins a message in an agent's chat. */
+    pinMessage(agentId: string, messageId: string, pinned: boolean): Message | undefined {
+      const updated = one(`update messages set pinned = ?1 where id = ?2 and ${IN_CHAT.replace("?1", "?3")} returning ${MESSAGE}`, pinned ? 1 : 0, messageId, agentId);
+      if (updated) messageChanged(updated);
+      return updated;
+    },
+
+    /** Pinned messages in an agent's chat, newest first. */
+    pinnedMessages(agentId: string): Message[] {
+      return many(`select ${MESSAGE} from messages where ${IN_CHAT} and pinned = 1 order by rowid desc limit 100`, agentId);
+    },
+
+    /** All commitments for a person, open/snoozed first ordered by due date then recency. */
+    commitments(personId: string): Commitment[] {
+      return db
+        .prepare(
+          `select * from commitments where person_id = ?
+           order by case status when 'open' then 0 when 'snoozed' then 1 else 2 end,
+                    case when due_at is null then 1 else 0 end,
+                    due_at asc,
+                    updated_at desc`,
+        )
+        .all(personId) as Commitment[];
+    },
+
+    commitment(personId: string, id: string): Commitment | undefined {
+      return db.prepare("select * from commitments where person_id = ? and id = ?").get(personId, id) as Commitment | undefined;
+    },
+
+    addCommitment(personId: string, input: CommitmentInput): Commitment {
+      const now = Date.now();
+      const id = randomUUID().slice(0, 8);
+      const owner: CommitmentOwner = input.owner === "other" ? "other" : "me";
+      const row = db
+        .prepare(
+          `insert into commitments (id, person_id, agent_id, title, owner, counterparty, due_at, status, snoozed_until, notes, source_message_id, created_at, updated_at)
+           values (?, ?, ?, ?, ?, ?, ?, 'open', null, ?, ?, ?, ?) returning *`,
+        )
+        .get(
+          id,
+          personId,
+          input.agent_id ?? null,
+          input.title.trim(),
+          owner,
+          input.counterparty?.trim() || null,
+          input.due_at ?? null,
+          input.notes?.trim() || null,
+          input.source_message_id ?? null,
+          now,
+          now,
+        ) as Commitment;
+      changed({ person_id: personId, commitments: true });
+      return row;
+    },
+
+    updateCommitment(personId: string, id: string, patch: CommitmentPatch): Commitment | undefined {
+      const current = db.prepare("select * from commitments where person_id = ? and id = ?").get(personId, id) as Commitment | undefined;
+      if (!current) return undefined;
+      const title = patch.title !== undefined ? patch.title.trim() : current.title;
+      if (!title) return undefined;
+      const owner: CommitmentOwner = patch.owner !== undefined ? (patch.owner === "other" ? "other" : "me") : current.owner;
+      const status: CommitmentStatus = patch.status !== undefined ? patch.status : current.status;
+      const counterparty = patch.counterparty !== undefined ? (patch.counterparty?.trim() || null) : current.counterparty;
+      const due_at = patch.due_at !== undefined ? patch.due_at : current.due_at;
+      const snoozed_until = status === "snoozed" ? (patch.snoozed_until !== undefined ? patch.snoozed_until : current.snoozed_until) : null;
+      const notes = patch.notes !== undefined ? (patch.notes?.trim() || null) : current.notes;
+      const row = db
+        .prepare(
+          `update commitments set title = ?, owner = ?, counterparty = ?, due_at = ?, status = ?, snoozed_until = ?, notes = ?, updated_at = ?
+           where person_id = ? and id = ? returning *`,
+        )
+        .get(title, owner, counterparty, due_at, status, snoozed_until, notes, Date.now(), personId, id) as Commitment | undefined;
+      if (row) changed({ person_id: personId, commitments: true });
+      return row;
+    },
+
+    deleteCommitment(personId: string, id: string): boolean {
+      const ok = db.prepare("delete from commitments where person_id = ? and id = ?").run(personId, id).changes > 0;
+      if (ok) changed({ person_id: personId, commitments: true });
+      return ok;
+    },
+
+    /** Structured facts remembered for a person, newest updated first. */
+    facts(personId: string): Fact[] {
+      return db.prepare("select * from facts where person_id = ? order by category asc, lower(key) asc").all(personId) as Fact[];
+    },
+
+    fact(personId: string, id: string): Fact | undefined {
+      return db.prepare("select * from facts where person_id = ? and id = ?").get(personId, id) as Fact | undefined;
+    },
+
+    setFact(personId: string, input: { category?: FactCategory; key: string; value: string; source_agent_id?: string | null }): Fact {
+      const category: FactCategory = input.category ?? "other";
+      const key = input.key.trim();
+      const value = input.value.trim();
+      const now = Date.now();
+      const existing = db
+        .prepare("select id from facts where person_id = ? and category = ? and lower(key) = lower(?)")
+        .get(personId, category, key) as { id: string } | undefined;
+      let row: Fact;
+      if (existing) {
+        row = db
+          .prepare("update facts set key = ?, value = ?, source_agent_id = coalesce(?, source_agent_id), updated_at = ? where id = ? returning *")
+          .get(key, value, input.source_agent_id ?? null, now, existing.id) as Fact;
+      } else {
+        row = db
+          .prepare("insert into facts (id, person_id, category, key, value, source_agent_id, updated_at) values (?, ?, ?, ?, ?, ?, ?) returning *")
+          .get(randomUUID().slice(0, 8), personId, category, key, value, input.source_agent_id ?? null, now) as Fact;
+      }
+      changed({ person_id: personId, facts: true });
+      return row;
+    },
+
+    updateFact(personId: string, id: string, patch: { category?: FactCategory; key?: string; value?: string }): Fact | undefined {
+      const current = db.prepare("select * from facts where person_id = ? and id = ?").get(personId, id) as Fact | undefined;
+      if (!current) return undefined;
+      const category = patch.category ?? current.category;
+      const key = patch.key !== undefined ? patch.key.trim() : current.key;
+      const value = patch.value !== undefined ? patch.value.trim() : current.value;
+      if (!key || !value) return undefined;
+      const conflict = db
+        .prepare("select id from facts where person_id = ? and category = ? and lower(key) = lower(?) and id != ?")
+        .get(personId, category, key, id) as { id: string } | undefined;
+      if (conflict) db.prepare("delete from facts where id = ?").run(conflict.id);
+      const row = db
+        .prepare("update facts set category = ?, key = ?, value = ?, updated_at = ? where person_id = ? and id = ? returning *")
+        .get(category, key, value, Date.now(), personId, id) as Fact | undefined;
+      if (row) changed({ person_id: personId, facts: true });
+      return row;
+    },
+
+    deleteFact(personId: string, idOrKey: string): boolean {
+      const target = idOrKey.trim();
+      if (!target) return false;
+      const byId = db.prepare("delete from facts where person_id = ? and id = ?").run(personId, target).changes;
+      const removed = byId || db.prepare("delete from facts where person_id = ? and lower(key) = lower(?)").run(personId, target).changes;
+      if (removed > 0) changed({ person_id: personId, facts: true });
+      return removed > 0;
+    },
+
+    /** Messages matching `text` in any chat of the person's, ranked via FTS5 with LIKE fallback for punctuation or mid-word substrings. */
     searchMessages(personId: string, text: string): Found[] {
-      const pattern = `%${text.replace(/[\\%_]/g, "\\$&")}%`;
+      const trimmed = text.trim();
+      if (!trimmed) return [];
+      const tokens = trimmed
+        .split(/\s+/)
+        .map((part) => part.replace(/"/g, "").trim())
+        .filter((part) => /[\p{L}\p{N}]/u.test(part));
+      if (tokens.length) {
+        const fts = tokens.map((token) => `"${token}"*`).join(" ");
+        try {
+          const hits = db
+            .prepare(
+              `select messages.id, messages.agent_id, agents.name as agent, messages.sender, messages.body, messages.created_at
+               from messages_fts
+               join messages on messages.rowid = messages_fts.rowid
+               join agents on agents.id = messages.agent_id
+               where messages_fts match ? and agents.person_id = ? and messages.sender != 'sidebots'
+               order by bm25(messages_fts), messages.rowid desc limit ?`,
+            )
+            .all(fts, personId, SEARCH_LIMIT) as Found[];
+          if (hits.length) return hits;
+        } catch {
+          // Fall through to LIKE if FTS query syntax is rejected.
+        }
+      }
+      const pattern = `%${trimmed.replace(/[\\%_]/g, "\\$&")}%`;
       return db
         .prepare(
           `select messages.id, messages.agent_id, agents.name as agent, messages.sender, messages.body, messages.created_at
@@ -1303,6 +1517,26 @@ export function openStore(home: string) {
            order by messages.rowid desc limit ?`,
         )
         .all(personId, pattern, SEARCH_LIMIT) as Found[];
+    },
+
+    /** Unified search across messages (FTS5), structured facts, and commitments. */
+    searchAll(personId: string, text: string): SearchAll {
+      const trimmed = text.trim();
+      if (!trimmed) return { messages: [], facts: [], commitments: [] };
+      const pattern = `%${trimmed.replace(/[\\%_]/g, "\\$&")}%`;
+      const facts = db
+        .prepare(
+          `select * from facts where person_id = ? and (key like ? escape '\\' or value like ? escape '\\' or category like ? escape '\\')
+           order by updated_at desc limit ?`,
+        )
+        .all(personId, pattern, pattern, pattern, SEARCH_LIMIT) as Fact[];
+      const commitments = db
+        .prepare(
+          `select * from commitments where person_id = ? and (title like ? escape '\\' or coalesce(counterparty, '') like ? escape '\\' or coalesce(notes, '') like ? escape '\\')
+           order by case status when 'open' then 0 when 'snoozed' then 1 else 2 end, updated_at desc limit ?`,
+        )
+        .all(personId, pattern, pattern, pattern, SEARCH_LIMIT) as Commitment[];
+      return { messages: this.searchMessages(personId, trimmed), facts, commitments };
     },
 
     /** The messages from the person that wait for the agent to read them, oldest first. */

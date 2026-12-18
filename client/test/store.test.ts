@@ -122,7 +122,7 @@ function app(t: TestContext, saved: object = {}, disk?: Record<string, string>) 
   };
   const streams: (() => Promise<Response> | Response)[] = [];
   const opened: AbortSignal[] = [];
-  const kept: Record<string, string> = disk ?? { "cache-10": JSON.stringify(saved) };
+  const kept: Record<string, string> = disk ?? { "cache-11": JSON.stringify(saved) };
   const heard = { front: (_dropped = false) => {}, refused: 0, signIn: null as string | null | Promise<string | null>, cancelled: 0, changed: (_listener: () => void) => () => {} };
   const store = createStore<string>({
     async request<T>(path: string, init: { method?: string; body?: unknown } = {}) {
@@ -158,7 +158,7 @@ function app(t: TestContext, saved: object = {}, disk?: Record<string, string>) 
   /** What the store has saved, once the wait before a save has passed. */
   const savedNow = () => {
     t.mock.timers.tick(300);
-    return JSON.parse(kept["cache-10"]);
+    return JSON.parse(kept["cache-11"]);
   };
   const asked = () => calls.map((call) => `${call.method} ${call.path}`);
   return { store, calls, asked, answers, streams, opened, heard, savedNow, restart: () => app(t, {}, kept), tick: (ms: number) => t.mock.timers.tick(ms) };

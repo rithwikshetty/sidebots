@@ -377,6 +377,12 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
       return answer(Object.entries(CONNECTIONS).map(([connection, about]) => ({ connection, ...about, account: null, accounts: [], available: true })));
     case "GET /search":
       return answer(found(searchParams.get("text") ?? ""));
+    case "GET /search/all":
+      return answer({ messages: found(searchParams.get("text") ?? ""), facts: [], commitments: [] });
+    case "GET /commitments":
+      return answer([]);
+    case "GET /facts":
+      return answer([]);
     case "PUT /push-token":
     case "DELETE /device":
       return answer({});
