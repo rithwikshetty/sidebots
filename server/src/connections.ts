@@ -1014,6 +1014,15 @@ export function createConnections(
     return match;
   }
 
+  function forgetRejectedClient(personId: string, connection: SignedIn, client: string | undefined, error: string | null, issuer?: string) {
+    if (!isServer(connection) || error !== "invalid_client") return false;
+    const server = serverOf(personId, connection);
+    if (server?.registration && server.registration.client === client && (!issuer || server.registration.issuer === issuer)) {
+      store.setServer(personId, { ...server, registration: undefined });
+    }
+    return true;
+  }
+
   /** Renews the exact bound account. Never substitutes a different connected account when an account is revoked. */
   async function renewed(personId: string, connection: SignedIn, kept: Kept): Promise<string> {
     const name = nameOfConnection(personId, connection);
@@ -1029,7 +1038,7 @@ export function createConnections(
       return hold(personId, connection, kept.account, granted);
     }
     // What a server the person added says in its own words stays out of the chat, since anyone can run one.
-    if ("error" in granted && granted.error !== "invalid_grant") throw new Told(`${granter.name} wouldn't renew the sign-in${isServer(connection) ? "." : ` to ${name}: ${granted.error_description ?? granted.error}`}`);
+    if ("error" in granted && granted.error !== "invalid_grant" && !forgetRejectedClient(personId, connection, kept.client, granted.error)) throw new Told(`${granter.name} wouldn't renew the sign-in${isServer(connection) ? "." : ` to ${name}: ${granted.error_description ?? granted.error}`}`);
     const hadMultiple = store.connectionAccounts(personId, connection).length > 1;
     store.setConnection(personId, connection, null, kept.account);
     tokens.delete(tokenKey(personId, connection, kept.account));
@@ -1281,20 +1290,13 @@ export function createConnections(
       pending.verifier = "";
       let granted: Granted | Refused;
       try {
-        const forgetRejectedClient = (error: string | null) => {
-          if (!isServer(connection) || error !== "invalid_client") return;
-          const server = serverOf(personId, connection);
-          if (server?.registration?.issuer === issuer && server.registration.client === client) {
-            store.setServer(personId, { ...server, registration: undefined });
-          }
-        };
-        forgetRejectedClient(back.get("error"));
+        forgetRejectedClient(personId, connection, client, back.get("error"), issuer);
         const code = back.get("code");
         if (!code) throw new Error(`${name} didn't sign you in.`);
         granted = await grant(granter, { client_id: client, grant_type: "authorization_code", code, redirect_uri: pending.redirect, code_verifier: verifier });
         if (signIns.get(id) !== pending || pending.until <= now()) throw new Error(expired);
         if ("error" in granted) {
-          forgetRejectedClient(granted.error);
+          forgetRejectedClient(personId, connection, client, granted.error, issuer);
           throw new Error(`${name} couldn't complete sign-in. Please try again.`);
         }
       } finally {

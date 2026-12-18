@@ -29,7 +29,7 @@ function setup(t: TestContext, pages: Record<string, unknown> = {}) {
   t.after(() => store.close());
   const person = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
   const sent: Sent[] = [];
-  const state = { takes: "access-1", granted: 0, time: 0, lasts: true, ended: false, answer: () => Response.json({ jsonrpc: "2.0", id: 1, result: {} }) };
+  const state = { takes: "access-1", granted: 0, time: 0, lasts: true, ended: false, rejected: false, answer: () => Response.json({ jsonrpc: "2.0", id: 1, result: {} }) };
   const web: Record<string, unknown> = {
     "https://mcp.example.com/.well-known/oauth-protected-resource/mcp": { resource: SERVER, authorization_servers: [SIGNER], scopes_supported: ["read"] },
     [`${SIGNER}/.well-known/oauth-authorization-server`]: {
@@ -51,6 +51,7 @@ function setup(t: TestContext, pages: Record<string, unknown> = {}) {
       return new Response(null, { status: 401, headers: { "WWW-Authenticate": `Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp"` } });
     }
     if (url === `${SIGNER}/token`) {
+      if (state.rejected) return Response.json({ error: "invalid_client" }, { status: 400 });
       if (state.ended) return Response.json({ error: "invalid_grant" }, { status: 400 });
       state.takes = `access-${++state.granted}`;
       return Response.json({ access_token: state.takes, expires_in: 3600, ...(state.lasts && { refresh_token: `lasting-${state.granted}` }) });
@@ -130,6 +131,22 @@ test("a server is added and signed in to as it says, and a turn uses it without 
   assert.equal((await say(given)).status, 502);
   assert.equal(connections.account(person.id, id), null);
   turn.close();
+});
+
+test("a client rejected during renewal is registered again on the next sign-in", async (t) => {
+  const { person, sent, state, connections, signIn, add, say } = setup(t);
+  const id = await add();
+  await signIn(id);
+  const turn = connections.serve(person.id, () => null);
+  t.after(() => turn.close());
+  const given = (await turn.servers())[id];
+  state.takes = "expired";
+  state.rejected = true;
+  assert.equal((await say(given)).status, 502);
+  assert.equal(connections.account(person.id, id), null);
+  state.rejected = false;
+  await signIn(id);
+  assert.equal(sent.filter(({ url }) => url.endsWith("/register")).length, 2);
 });
 
 test("the gateway lets a turn use only what its agent may, for as long as the turn runs, under the sign-in it began with", async (t) => {

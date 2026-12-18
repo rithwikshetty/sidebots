@@ -154,11 +154,11 @@ test("a download waits for a yes, and then lands in the agent's folder", async (
       const [, path] = /^Saved in your home folder: (attachments\/[0-9a-f]{8}-Bill\.pdf)\./.exec(said)!;
       assert.equal(readFileSync(join(turn.cwd, path), "utf8"), "a bill");
     },
-    (action) => (action.do === "press" ? { outcome: "download", name: "Bill.pdf" } : action.do === "keep" && action.allowed ? [{ outcome: "done", page: page() }, new File(["a bill"], "Bill.pdf")] : { outcome: "done", page: page() }),
+    (action) => (action.do === "press" ? { outcome: "download", id: "bill", name: "Bill.pdf" } : action.do === "keep" && action.allowed ? [{ outcome: "done", page: page() }, new File(["a bill"], "Bill.pdf")] : { outcome: "done", page: page() }),
     { answers: [true, true, false, true, true] },
   );
   assert.deepEqual(asked.filter(([title]) => title === "Download a file"), [["Download a file", "Bill.pdf"], ["Download a file", "Bill.pdf"]]);
-  assert.deepEqual(actions.filter(({ action }) => action.do === "keep").map(({ action }) => action), [{ do: "keep", allowed: false }, { do: "keep", allowed: true }]);
+  assert.deepEqual(actions.filter(({ action }) => action.do === "keep").map(({ action }) => action), [{ do: "keep", id: "bill", allowed: false }, { do: "keep", id: "bill", allowed: true }]);
 });
 
 test("handing over gives the person the page and waits, and what they say decides whether it comes back with their files", async () => {

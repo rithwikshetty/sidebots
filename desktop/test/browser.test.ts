@@ -220,16 +220,22 @@ test("what the person downloads while they have the page goes to the agent as th
   expect(browser.state()).toMatchObject({ mine: false, reason: null, files: [] });
 });
 
+async function waitingFile(name: string) {
+  const { result } = await act({ do: "read" });
+  if (result.outcome !== "download") throw new Error("No download");
+  expect(result.name).toBe(name);
+  return result.id;
+}
+
 test("a download an agent sets off waits for the person's yes", async () => {
   await act({ do: "open", url: "https://example.com/" });
   const first = download("Report.csv", "a,b");
   expect(first.item.pause).toHaveBeenCalled();
-  expect((await act({ do: "read" })).result).toEqual({ outcome: "download", name: "Report.csv" });
-  expect(await act({ do: "keep", allowed: true })).toMatchObject({ result: { outcome: "done" }, files: [{ name: "Report.csv", text: "a,b" }] });
+  expect(await act({ do: "keep", id: await waitingFile("Report.csv"), allowed: true })).toMatchObject({ result: { outcome: "done" }, files: [{ name: "Report.csv", text: "a,b" }] });
   await vi.waitFor(() => expect(existsSync(first.path())).toBe(false));
 
   const second = download("Again.csv", "c");
-  expect((await act({ do: "keep", allowed: false })).files).toEqual([]);
+  expect((await act({ do: "keep", id: await waitingFile("Again.csv"), allowed: false })).files).toEqual([]);
   expect(second.item.cancel).toHaveBeenCalled();
   expect(download("Huge.iso", "", 200 * 1024 * 1024).refused()).toBe(true);
 });
@@ -292,6 +298,38 @@ test("a link opens its approved address without invoking page handlers and a ref
   expect(contents().sent).toHaveLength(1);
   expect(contents().sent[0]).toContain('"do":"read"');
   download("Report.csv", "x");
+  const id = await waitingFile("Report.csv");
   rejectPost = true;
-  expect(await act({ do: "keep", allowed: true })).toMatchObject({ result: { outcome: "failed" }, files: [] });
+  expect(await act({ do: "keep", id, allowed: true })).toMatchObject({ result: { outcome: "failed" }, files: [] });
+});
+
+test("approval for a cancelled download cannot resume another file with the same name", async () => {
+  await act({ do: "open", url: "https://example.com/" });
+  const first = download("bill.pdf", "first");
+  const id = await waitingFile("bill.pdf");
+  await browser.move("take-over");
+  await browser.move("hand-back");
+  expect(first.item.cancel).toHaveBeenCalled();
+  const second = download("bill.pdf", "second");
+  const answer = await act({ do: "keep", id, allowed: true });
+  expect(answer.result).toMatchObject({ outcome: "download", id: expect.not.stringMatching(id) });
+  expect(second.item.resume).not.toHaveBeenCalled();
+  expect(answer.files).toEqual([]);
+});
+
+test("unfinished downloads count after handback and Stop frees the next turn", async () => {
+  await act({ do: "open", url: "https://example.com/" });
+  await act({ do: "handOver", reason: "Download" });
+  const first = download("first", "", 0).item;
+  const second = download("second", "", 0).item;
+  tell({ do: "resume", allowed: true });
+  await vi.waitFor(() => expect(browser.state().mine).toBe(false));
+  for (const item of [first, second]) {
+    item.getReceivedBytes = () => 60 * 1024 * 1024;
+    item.emit("updated");
+  }
+  expect(second.cancel).toHaveBeenCalled();
+  tell({ do: "release" });
+  expect((await act({ do: "read" })).result.outcome).toBe("done");
+  expect(first.cancel).toHaveBeenCalled();
 });

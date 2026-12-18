@@ -694,7 +694,7 @@ export type BrowserAction =
   | { do: "read"; from?: number }
   | { do: "press"; revision: number; element: BrowserElement }
   | { do: "fill"; revision: number; fields: { element: BrowserElement; value: string }[]; submit: boolean }
-  | { do: "keep"; allowed: boolean }
+  | { do: "keep"; id: string; allowed: boolean }
   | { do: "handOver"; reason: string }
   | { do: "resume"; allowed: boolean }
   | { do: "release" };
@@ -710,7 +710,7 @@ export type BrowserResult =
   | { outcome: "handed" }
   | { outcome: "done" | "private" | "changed" | "interrupted"; page: BrowserPage }
   | { outcome: "beyond"; url: string }
-  | { outcome: "download"; name: string }
+  | { outcome: "download"; id: string; name: string }
   | { outcome: "failed"; words: string };
 /** The site an address is on, as the person allows one: its host, with no `www.`. Nothing for an address that isn't a web page's. */
 export function siteOf(address: string): string | undefined {

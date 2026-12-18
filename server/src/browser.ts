@@ -133,7 +133,7 @@ export function createBrowser() {
         }
         if (result.outcome === "download") {
           const answer = await ask(question("Download a file", result.name, page ? [["From", siteOf(page.url) ?? page.url]] : [], page?.url ?? ""));
-          const next: BrowserAction = { do: "keep", allowed: answer.allowed };
+          const next: BrowserAction = { do: "keep", id: result.id, allowed: answer.allowed };
           const done = await settle(next, await send(next));
           return answer.allowed ? done : `${answer.words}\n\n${done}`;
         }

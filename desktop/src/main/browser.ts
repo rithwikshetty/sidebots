@@ -34,7 +34,7 @@ const INSIDE = "Sidebots doesn't open addresses on this computer or its network 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const refused = (words: string): BrowserResult => ({ outcome: "failed", words });
 
-type Download = { id: string; name: string; path: string; item: DownloadItem; saved: boolean; done: Promise<boolean> };
+type Download = { id: string; name: string; path: string; item: DownloadItem; bytes: number; cancel: () => void; saved: boolean; done: Promise<boolean> };
 type Answer = { result: BrowserResult; files?: Download[] };
 
 /** What the person typed as an address: as it is when it is a web page's, and otherwise as one over https. */
@@ -77,6 +77,7 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
   let held: Download | undefined;
   // What the person downloaded while they had the page.
   let files: Download[] = [];
+  const downloads = new Set<Download>();
 
   const driving = () => agentId !== null && !mine;
   const contents = () => view?.webContents;
@@ -115,14 +116,38 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
   web.on("will-download", (event, item) => {
     // With no agent at work the file is the person's alone, and the system asks them where it goes.
     if (agentId === null) return;
-    const otherBytes = () => files.reduce((sum, file) => file.item === item ? sum : sum + Math.max(file.item.getTotalBytes(), file.item.getReceivedBytes()), 0);
-    if (held || otherBytes() + item.getTotalBytes() > FILE_BYTES) return event.preventDefault();
+    const fits = (size: number) => {
+      for (const file of downloads) if (file.item !== item) size += file.bytes;
+      return size <= FILE_BYTES;
+    };
+    if (held || !fits(item.getTotalBytes())) return event.preventDefault();
     mkdirSync(folder, { recursive: true });
     const id = randomUUID();
     const path = join(folder, id);
     item.setSavePath(path);
-    item.on("updated", () => void (otherBytes() + item.getReceivedBytes() > FILE_BYTES && item.cancel()));
-    const download: Download = { id, name: item.getFilename(), path, item, saved: false, done: new Promise((resolve) => item.once("done", (_event, ended) => resolve(ended === "completed"))) };
+    const done = Promise.withResolvers<boolean>();
+    const cancel = () => {
+      if (!downloads.delete(download)) return;
+      done.resolve(false);
+      if (!download.saved) item.cancel();
+      rmSync(path, { force: true });
+    };
+    const download: Download = { id, name: item.getFilename(), path, item, bytes: item.getTotalBytes(), saved: false, cancel, done: done.promise };
+    downloads.add(download);
+    item.on("updated", () => {
+      download.bytes = Math.max(download.bytes, item.getReceivedBytes());
+      if (!fits(download.bytes)) cancel();
+    });
+    item.once("done", (_event, ended) => {
+      download.bytes = item.getReceivedBytes();
+      download.saved = ended === "completed" && fits(download.bytes);
+      if (!download.saved) {
+        if (held === download) held = undefined;
+        downloads.delete(download);
+        rmSync(path, { force: true });
+      }
+      done.resolve(download.saved);
+    });
     if (driving()) {
       item.pause();
       held = download;
@@ -130,7 +155,6 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
     }
     files.push(download);
     void download.done.then((saved) => {
-      download.saved = saved;
       if (!saved) files = files.filter((each) => each !== download);
       tell();
     });
@@ -208,7 +232,7 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
     while (mine) await handedBack.promise;
     if (!agentId) return refused("Stopped.");
     const observed = revision;
-    if (held) return { outcome: "download", name: held.name };
+    if (held) return { outcome: "download", id: held.id, name: held.name };
     if (beyond) {
       const url = beyond;
       beyond = undefined;
@@ -240,7 +264,7 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
       files = [];
       giveBack();
       if (!action.allowed) {
-        for (const { item } of taken) item.cancel();
+        for (const file of taken) file.cancel();
         return { result: await look() };
       }
       const saved = await Promise.all(taken.map(({ done }) => done));
@@ -253,13 +277,13 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
     }
     if (action.do === "keep") {
       const download = held;
+      if (!download || download.id !== action.id) return { result: await look() };
       held = undefined;
-      if (!download) return { result: await look() };
       if (!action.allowed) {
-        download.item.cancel();
+        download.cancel();
         return { result: await look() };
       }
-      download.item.resume();
+      if (!download.saved) download.item.resume();
       return (await download.done) ? { result: await look(), files: [download] } : { result: refused("The download didn't finish.") };
     }
     if (action.do === "read") return { result: await look("done", action.from) };
@@ -297,9 +321,8 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
     agentId = null;
     sites = [];
     beyond = undefined;
-    held?.item.cancel();
     held = undefined;
-    for (const { item } of files) item.cancel();
+    for (const file of downloads) file.cancel();
     files = [];
     giveBack();
     rmSync(folder, { recursive: true, force: true });
@@ -341,7 +364,10 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
       if (!await post(result, sent).catch(() => false)) {
         if (!await post(refused("The browser couldn't send the result or files. Try again."), []).catch(() => false)) connection.abort();
       }
-      for (const { path } of sent) rmSync(path, { force: true });
+      for (const file of sent) {
+        downloads.delete(file);
+        rmSync(file.path, { force: true });
+      }
     });
   }
 
@@ -404,7 +430,7 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
 
     async move(move: BrowserMove): Promise<void> {
       if (typeof move === "object" && "drop" in move) {
-        files.find(({ id }) => id === move.drop)?.item.cancel();
+        files.find(({ id }) => id === move.drop)?.cancel();
         files = files.filter(({ id }) => id !== move.drop);
         return tell();
       }
@@ -413,7 +439,7 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
         takeover = ++revision;
         mine = true;
         beyond = undefined;
-        held?.item.cancel();
+        held?.cancel();
         held = undefined;
         return tell();
       }
