@@ -5,12 +5,12 @@
 // working agent, with a push that names the avatar's state and nothing else.
 
 import { createCipheriv, randomBytes } from "node:crypto";
-import { NOTIFY_AFTER_MS, avatarStateOf, notifies, oneLine } from "./contract.ts";
+import { NOTIFY_AFTER_MS, askInFull, avatarStateOf, notifies, oneLine } from "./contract.ts";
 import type { Agent, AvatarState, PushToken } from "./contract.ts";
 import type { Store } from "./store.ts";
 
-/** A notification: the agent's name over what it said, and the number the app's icon shows, which is everything the person hasn't read. */
-export type Notice = { title: string; body: string; badge: number; agentId: string; messageId: string };
+/** A notification: the agent's name over what it said, and the number the app's icon shows, which is everything the person hasn't read. One that is `answerable` shows an ask in full, so the phone offers Allow and Don't allow on it. */
+export type Notice = { title: string; body: string; badge: number; agentId: string; messageId: string; answerable?: true };
 /** A notice encrypted for one phone, in base64, and the message it is about, which keeps a notification from showing twice. */
 export type Sealed = { sealed: string; messageId: string };
 /** The end of a Live Activity: the state its agent's work left the avatar in, which the activity shows before it goes. */
@@ -58,7 +58,8 @@ export function startPush(store: Store, send: SendPush, holdMs = NOTIFY_AFTER_MS
     told.add(agent.id);
     // A muted agent's unread replies show on its own row, and never on the app's icon.
     const badge = store.agentsFor(agent.person_id).reduce((total, each) => total + (each.muted ? 0 : each.unread), 0);
-    const notice: Notice = { title: agent.name, body: oneLine(message).slice(0, BODY_CHARS), badge, agentId: agent.id, messageId: message.id };
+    const ask = askInFull(message, BODY_CHARS);
+    const notice: Notice = { title: agent.name, body: ask ?? oneLine(message).slice(0, BODY_CHARS), badge, agentId: agent.id, messageId: message.id, ...(ask ? { answerable: true } : {}) };
     for (const { notificationKey, ...to } of store.pushTargetsFor(agent.person_id)) {
       void send(to, { sealed: seal(notice, notificationKey), messageId: message.id }).then((result) => {
         if (result === "gone") store.clearPushToken(to.token);
@@ -73,7 +74,7 @@ export function startPush(store: Store, send: SendPush, holdMs = NOTIFY_AFTER_MS
   };
 
   const stop = store.onChange((change) => {
-    if ("person_id" in change) return;
+    if ("person_id" in change || "pinOnly" in change) return;
     if ("agent" in change && change.deleted) return tellRead(change.agent);
     const shown = "message" in change ? change.agents.find((each) => each.id === change.message.agent_id) : change.agent;
     if (shown?.unread === 0) tellRead(shown);

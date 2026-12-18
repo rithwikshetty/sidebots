@@ -241,7 +241,7 @@ const runTurn: RunTurn = async (turn) => {
       const changed =
         effectiveDropped.length > 0 ||
         Object.keys(effectiveNext).length !== Object.keys(attachedServers).length ||
-        (Object.keys(effectiveNext) as Connection[]).some((name) => effectiveNext[name]?.token !== attachedServers[name]?.token || effectiveNext[name]?.url !== attachedServers[name]?.url);
+        Object.keys(effectiveNext).some((name) => effectiveNext[name]?.token !== attachedServers[name]?.token || effectiveNext[name]?.url !== attachedServers[name]?.url);
       if (!changed) return;
       attachedServers = effectiveNext;
       attachedAccounts = after;
@@ -341,7 +341,7 @@ const runTurn: RunTurn = async (turn) => {
       canUseTool: async (toolName, input, { signal, mcpServer, decisionReason }) => {
         const answer = toolName.startsWith("mcp__sidebots__")
           ? await turn.askTool(toolName.slice("mcp__sidebots__".length), input, signal, decisionReason && stripVTControlCharacters(decisionReason))
-          : await ask(question(toolName, input, mcpServer?.name, decisionReason), signal);
+          : await ask(question(toolName, input, mcpServer && (attachedServers[mcpServer.name]?.name ?? mcpServer.name), decisionReason), signal);
         return answer.allowed ? { behavior: "allow", updatedInput: answer.updatedInput ?? input } : { behavior: "deny", message: answer.words };
       },
     },

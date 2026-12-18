@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Job } from "../../server/src/contract.ts";
-import { agenda, conditionWords, draftChecks, draftSchedule, jobChanges, jobDraft, nextWords, schedulePreview, startChange, startMonth, toggleDay, zoneNote } from "../jobs.ts";
+import { agenda, conditionWords, draftChecks, draftSchedule, jobChanges, jobDraft, nextWords, openWords, pickTrigger, schedulePreview, startChange, startMonth, toggleDay, zoneNote } from "../jobs.ts";
 
 const NOW = new Date(2026, 10, 16, 9, 30).getTime(); // A Monday.
 const brief: Job = {
@@ -39,28 +39,28 @@ test("a job's row says it is paused, has nothing to come, or when it next runs",
 
 test("recurring jobs save a trimmed Gmail search and omit it when unchanged", () => {
   const query = 'from:billing@example.com subject:"monthly invoice"';
-  const draft = { ...jobDraft(null, NOW), condition: "gmail" as const, gmailQuery: `  ${query}  ` };
+  const draft = { ...jobDraft(null, NOW), trigger: "gmail" as const, gmailQuery: `  ${query}  ` };
   assert.equal(jobChanges(draft, null).gmail_query, query);
   assert.equal(jobChanges({ ...draft, kind: "every" }, null).gmail_query, query);
   const job = { ...brief, gmail_query: query };
   const edit = jobDraft(job, NOW);
-  assert.deepEqual([edit.condition, edit.gmailQuery], ["gmail", query]);
+  assert.deepEqual([edit.trigger, edit.gmailQuery], ["gmail", query]);
   assert.deepEqual(jobChanges({ ...edit, enabled: false }, job), { enabled: false });
   assert.deepEqual(jobChanges({ ...edit, gmailQuery: "label:receipts" }, job), { gmail_query: "label:receipts" });
 });
 
 test("a job waits for meetings or for mail, one at a time, and its row says which", () => {
-  const draft = { ...jobDraft(null, NOW), kind: "every" as const, minutes: "10", gmailQuery: "label:receipts", condition: "meeting" as const };
+  const draft = { ...jobDraft(null, NOW), kind: "every" as const, minutes: "10", gmailQuery: "label:receipts", trigger: "meeting" as const };
   assert.equal(draft.meetingMinutes, "15");
   assert.ok(draftChecks(draft));
   // The search typed before the person picked Meetings stays in the form, and isn't saved.
   assert.deepEqual(jobChanges({ ...draft, meetingMinutes: "30" }, null), { title: "", what: "", enabled: true, schedule: { type: "every", minutes: 10 }, meeting_minutes: 30 });
   const job = { ...brief, schedule: { type: "every" as const, minutes: 10 }, meeting_minutes: 30 };
   const edit = jobDraft(job, NOW);
-  assert.deepEqual([edit.condition, edit.meetingMinutes], ["meeting", "30"]);
-  assert.deepEqual(jobChanges({ ...edit, condition: "gmail", gmailQuery: "from:anna" }, job), { gmail_query: "from:anna", meeting_minutes: null });
-  assert.deepEqual(jobChanges({ ...edit, condition: "none" }, job), { meeting_minutes: null });
-  assert.ok(!draftChecks({ ...edit, condition: "gmail", gmailQuery: " " }));
+  assert.deepEqual([edit.trigger, edit.meetingMinutes], ["meeting", "30"]);
+  assert.deepEqual(jobChanges({ ...edit, trigger: "gmail", gmailQuery: "from:anna" }, job), { gmail_query: "from:anna", meeting_minutes: null });
+  assert.deepEqual(jobChanges({ ...edit, trigger: "schedule" }, job), { meeting_minutes: null });
+  assert.ok(!draftChecks({ ...edit, trigger: "gmail", gmailQuery: " " }));
   assert.equal(conditionWords(job), "Meetings · 30 min before");
   assert.equal(conditionWords({ ...brief, gmail_query: "from:anna" }), "Gmail · from:anna");
   assert.equal(conditionWords(brief), null);
@@ -71,7 +71,7 @@ test("a blank search cannot accidentally make a job unconditional", () => {
   const job = { ...brief, gmail_query: "label:receipts" };
   const draft = jobDraft(job, NOW);
   assert.throws(() => jobChanges({ ...draft, gmailQuery: "   " }, job), /Enter a Gmail search/);
-  assert.equal(jobChanges({ ...draft, condition: "none" }, job).gmail_query, null);
+  assert.equal(jobChanges({ ...draft, trigger: "schedule" }, job).gmail_query, null);
   const once = { ...draft, kind: "once" as const };
   assert.deepEqual(jobChanges(once, job), { schedule: { type: "once", at: draft.at }, gmail_query: null });
   assert.equal("gmail_query" in jobChanges(once, null), false);
@@ -89,6 +89,58 @@ test("a job's form saves its schedule only when it changed, so its next run stay
   assert.deepEqual(jobChanges(jobDraft(everyDay, NOW), everyDay), {});
   const sundayFirst = { ...draft, weekdays: [0, 1] };
   assert.deepEqual((jobChanges(sundayFirst, brief) as { schedule: unknown }).schedule, { type: "daily", time: "08:00", weekdays: [0, 1] });
+});
+
+test("a job that follows up on meetings or on mail with no reply saves its own number, and lets go of it as it waits for something else", () => {
+  const draft = { ...jobDraft(null, NOW), trigger: "unanswered" as const };
+  assert.deepEqual(jobChanges(draft, null), { title: "", what: "", enabled: true, schedule: { type: "daily", time: "09:00" }, unanswered_days: 3 });
+  const job = { ...brief, unanswered_days: 1 };
+  const edit = jobDraft(job, NOW);
+  assert.deepEqual([edit.trigger, edit.unansweredDays, conditionWords(job)], ["unanswered", "1", "Sent mail · no reply in 1 day"]);
+  assert.deepEqual(jobChanges(edit, job), {});
+  assert.deepEqual(jobChanges({ ...edit, trigger: "ended", endedMinutes: "20" }, job), { unanswered_days: null, meeting_ended_minutes: 20 });
+  assert.throws(() => jobChanges({ ...edit, unansweredDays: "two" }, job), /number of days/);
+  assert.equal(conditionWords({ ...brief, meeting_ended_minutes: 20 }), "Meetings · 20 min after");
+  assert.deepEqual([jobDraft({ ...brief, meeting_ended_minutes: 20 }, NOW).trigger, draftChecks(edit)], ["ended", true]);
+});
+
+test("a job that starts on a file or a call keeps no schedule, and its row says what it waits for and what it needs", () => {
+  const draft = { ...jobDraft(null, NOW), gmailQuery: "x", folder: " ~/Receipts ", webhookFilter: " type=paid " };
+  assert.deepEqual(jobChanges({ ...draft, trigger: "folder" }, null).schedule, { type: "folder", path: "~/Receipts" });
+  assert.deepEqual(jobChanges({ ...draft, trigger: "webhook" }, null), { title: "", what: "", enabled: true, schedule: { type: "webhook", filter: "type=paid" } });
+  assert.deepEqual(jobChanges({ ...draft, trigger: "webhook", webhookFilter: " " }, null).schedule, { type: "webhook" });
+  const folder: Job = { ...brief, id: "folder", schedule: { type: "folder", path: "/Users/alex/Receipts" }, next_at: null, waiting: 0 };
+  const edit = jobDraft(folder, NOW);
+  assert.deepEqual([edit.trigger, edit.folder, edit.kind, draftChecks(edit)], ["folder", "/Users/alex/Receipts", "daily", false]);
+  assert.deepEqual(jobChanges(edit, folder), {});
+  assert.deepEqual(jobChanges({ ...edit, trigger: "schedule" }, folder), { schedule: { type: "daily", time: "09:00" } });
+  assert.deepEqual(jobChanges({ ...edit, trigger: "gmail", gmailQuery: "x" }, folder), { schedule: { type: "daily", time: "09:00" }, gmail_query: "x" });
+  assert.equal(nextWords(folder, NOW), "Waiting for a file");
+  assert.equal(nextWords({ ...folder, waiting: 2, next_at: NOW }, NOW), "2 waiting");
+  assert.equal(nextWords({ ...folder, enabled: false, waiting: 2 }, NOW), "Paused");
+  const hook: Job = { ...folder, id: "hook", schedule: { type: "webhook" }, webhook_url: null };
+  assert.match(openWords(hook)!, /^Needs a key/);
+  const keyed = { ...hook, id: "keyed", webhook_url: "https://calm.example/hooks/keyed" };
+  assert.deepEqual([openWords(keyed), nextWords(keyed, NOW)], [null, "Waiting for a call"]);
+  const groups = agenda([folder, hook, keyed, { ...keyed, id: "busy", last_run_status: "running", next_at: NOW }, { ...folder, id: "queued", next_at: NOW }], NOW);
+  assert.deepEqual(groups.map(({ title, jobs, timed }) => [title, jobs.map((job) => job.id), timed]), [
+    ["Needs attention", ["hook"], false],
+    ["Running", ["busy"], false],
+    ["When something arrives", ["queued", "folder", "keyed"], false],
+  ]);
+});
+
+test("a new job that looks for mail or meetings looks often, until the person sets its schedule, and one that looks repeats", () => {
+  const draft = jobDraft(null, NOW);
+  const gmail = { ...draft, ...pickTrigger(draft, "gmail", null) };
+  assert.deepEqual([gmail.trigger, gmail.kind, gmail.minutes], ["gmail", "every", "10"]);
+  const back = { ...gmail, ...pickTrigger(gmail, "schedule", null) };
+  assert.deepEqual(back, draft);
+  assert.deepEqual(pickTrigger(gmail, "ended", null), { trigger: "ended" });
+  assert.deepEqual(pickTrigger(draft, "unanswered", null), { trigger: "unanswered" });
+  assert.deepEqual(pickTrigger({ ...draft, time: "08:00" }, "gmail", null), { trigger: "gmail" });
+  assert.deepEqual(pickTrigger({ ...draft, kind: "once" }, "unanswered", null), { trigger: "unanswered", kind: "every", minutes: "10" });
+  assert.deepEqual(pickTrigger(jobDraft({ ...brief, schedule: { type: "daily", time: "09:00" } }, NOW), "gmail", brief), { trigger: "gmail" });
 });
 
 test("the last day picked stays picked", () => {
@@ -133,7 +185,7 @@ test("Custom starts monthly at nine and previews the nearest weekday to the 24th
   const now = new Date(2027, 1, 1, 0, 30).getTime();
   const draft = jobDraft(null, now);
   draft.kind = "custom";
-  draft.condition = "gmail";
+  draft.trigger = "gmail";
   draft.gmailQuery = "label:invoices";
   draft.custom = { ...draft.custom, day: "24", weekend: "nearest", ends: "until", until: "2027-04-30" };
   const schedule = { type: "custom", unit: "month", start: "2027-02-01", time: "09:00", interval: 1, on: { day: 24 }, weekend: "nearest", until: "2027-04-30" } as const;
@@ -182,8 +234,8 @@ test("only a changed repeat resets the scheduled run count in a preview", () => 
   const restarted = schedulePreview(draft, job, undefined, NOW);
   assert.equal(restarted.dates.length, 3);
   assert.equal(restarted.remaining, "Saving restarts the count. 4 runs left, the last on Fri 2026-12-11 · 08:30");
-  assert.equal(schedulePreview({ ...draft, condition: "gmail", gmailQuery: "label:receipts" }, job, undefined, NOW).remaining, "Saving restarts the count. 4 runs left. Only checks that find mail count");
-  assert.equal(schedulePreview({ ...draft, condition: "meeting" }, job, undefined, NOW).remaining, "Saving restarts the count. 4 runs left. Only checks that find a meeting count");
+  assert.equal(schedulePreview({ ...draft, trigger: "gmail", gmailQuery: "label:receipts" }, job, undefined, NOW).remaining, "Saving restarts the count. 4 runs left. Only checks that find mail count");
+  assert.equal(schedulePreview({ ...draft, trigger: "meeting" }, job, undefined, NOW).remaining, "Saving restarts the count. 4 runs left. Only checks that find a meeting count");
 });
 
 test("a custom repeat with no end says nothing of runs left", () => {

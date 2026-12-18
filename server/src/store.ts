@@ -3,11 +3,12 @@
 
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
-import { COLOR, PAGE, PROVIDERS, RUN, USAGE_DAYS, WORK_LISTED, betweenAgents, nextRun, plainText, readableColor, selectionOf } from "./contract.ts";
-import type { About, Agent, AgentWithLatest, Ask, Avatar, Connection, Day, Diagnostics, Found, Job, JobFields, Limit, Memory, Message, Plan, Provider, PushToken, Question, Schedule, Selection, Sender, Status, Switched, TurnKind, Usage, Used } from "./contract.ts";
+import { COLOR, PAGE, PROVIDERS, RUN, USAGE_DAYS, WORK_LISTED, betweenAgents, nextRun, plainText, readableColor, selectionOf, startsOnEvent } from "./contract.ts";
+import type { About, Agent, AgentWithLatest, Ask, Avatar, Commitment, CommitmentInput, CommitmentOwner, CommitmentPatch, CommitmentStatus, ConnectionId, Day, Diagnostics, Fact, FactCategory, Found, Job, JobFields, Limit, Memory, Message, Plan, Provider, PushToken, Question, Schedule, SearchAll, Selection, Sender, ServerId, Skill, Status, Switched, TurnKind, Usage, Used, WebhookKey } from "./contract.ts";
+import { secretFile, type Key } from "./secrets.ts";
 
 export type Person = { id: string; name: string };
 /** How a person's agents sign in to a provider: the provider's config folder of the person's own, which holds their login, rules, skills and sessions. */
@@ -15,11 +16,24 @@ export type Account = { person_id: string; provider: Provider; config_dir: strin
 /** What a paired device is: a phone, or the desktop app on the computer the server runs on. */
 export type DeviceKind = "phone" | "desktop";
 /** A device that has paired with this server, and the person whose agents it reaches. */
-export type Device = { id: string; person_id: string; name: string; kind: DeviceKind; paired_at: number };
+export type Device = { id: string; person_id: string; name: string; kind: DeviceKind; paired_at: number; remote?: true };
+type DeviceRow = Omit<Device, "remote"> & { remote: number };
+const toDevice = ({ remote, ...device }: DeviceRow): Device => remote ? { ...device, remote: true } : device;
 /** Where Apple delivers a phone's notifications, and the key, in base64, that only that phone can read them with. */
 export type PushTarget = PushToken & { notificationKey: string };
 /** What Sidebots keeps of a connection a person made: the account they signed in to the app with, and the token the app gave for acting as them from then on. */
-export type Kept = { account: string; token: string; client?: string; grant?: string };
+export type Kept = {
+  account: string;
+  token: string;
+  client?: string;
+  grant?: string;
+  /** Where the token is renewed and what it is for, for a server the person added. */
+  auth?: { token: string; resource: string };
+  /** There when the app gave no token that outlasts the one it is asked with: `token` is that one, good until this time, or until the app refuses it when null. */
+  expires?: number | null;
+};
+/** A tool server a person added: what they call it, its address, and whether it is open to anyone, with no sign-in. */
+export type McpServer = { id: ServerId; name: string; url: string; open: boolean; registration?: { issuer: string; client: string } };
 /** A file as it arrives with a message. */
 export type Upload = { name: string; bytes: Uint8Array };
 /** What a message can carry besides its text: files, the message it answers, the job that sent it, when it is an ask, where the ask stands and what it asks, the other agent when it is between two, and the change it tells of when it is a notice of one. */
@@ -34,7 +48,7 @@ export type AgentChanges = Partial<Pick<Agent, "name" | "avatar_id" | "provider"
  * provider just said.
  */
 export type Change =
-  | { message: Message; agents: AgentWithLatest[] }
+  | { message: Message; agents: AgentWithLatest[]; pinOnly?: true }
   | { agent: AgentWithLatest; deleted: false }
   | { agent: Agent; deleted: true }
   | { person_id: string; plan: Plan }
@@ -42,7 +56,9 @@ export type Change =
   | { person_id: string; shared_memory: string }
   | { person_id: string; agentId: string; instructions: string }
   | { person_id: string; job: Job }
-  | { person_id: string; removedJob: string; agentId: string };
+  | { person_id: string; removedJob: string; agentId: string }
+  | { person_id: string; commitments: true }
+  | { person_id: string; facts: true };
 /** How this server is known to the relay: its signing key, and the id, the address phones reach it at and the token its tunnel runs with, which the relay gives it once it has registered. */
 export type Machine = { privateKey: string; id?: string; address?: string; tunnelToken?: string };
 /**
@@ -139,6 +155,14 @@ alter table jobs rename column gmail_error to check_error;`,
   REFRESH_CODEX_TOOLS,
   { table: "agents", column: "allowed_connections", change: "alter table agents add column allowed_connections text" },
   REFRESH_CODEX_TOOLS,
+  { table: "messages", column: "pinned", change: "alter table messages add column pinned integer not null default 0" },
+  REFRESH_CODEX_TOOLS,
+  { table: "jobs", column: "meeting_ended_minutes", change: "alter table jobs add column meeting_ended_minutes integer" },
+  { table: "jobs", column: "unanswered_days", change: "alter table jobs add column unanswered_days integer" },
+  { table: "pairings", column: "local", change: "alter table pairings add column local integer not null default 0" },
+  { table: "devices", column: "remote", change: "alter table devices add column remote integer not null default 0" },
+  { table: "jobs", column: "webhook_hash", change: "alter table jobs add column webhook_hash text" },
+  REFRESH_CODEX_TOOLS,
 ];
 
 const SCHEMA = `
@@ -188,9 +212,44 @@ create table if not exists messages (
   switched    text,
   send_id     text,
   request_id  text,
+  pinned      integer not null default 0,
   created_at  integer not null
 );
-create table if not exists jobs (${JOB_COLUMNS}, gmail_query text, meeting_minutes integer, last_check text, check_error text, scheduled_runs integer not null default 0);
+create virtual table if not exists messages_fts using fts5(body, attachments, content='messages', content_rowid='rowid', tokenize='unicode61');
+create table if not exists commitments (
+  id                text primary key,
+  person_id         text not null references people(id),
+  agent_id          text references agents(id),
+  title             text not null,
+  owner             text not null default 'me' check (owner in ('me', 'other')),
+  counterparty      text,
+  due_at            integer,
+  status            text not null default 'open' check (status in ('open', 'done', 'snoozed')),
+  snoozed_until     integer,
+  notes             text,
+  source_message_id text,
+  created_at        integer not null,
+  updated_at        integer not null
+);
+create table if not exists facts (
+  id              text primary key,
+  person_id       text not null references people(id),
+  category        text not null default 'other' check (category in ('preference', 'person', 'project', 'routine', 'other')),
+  key             text not null,
+  value           text not null,
+  source_agent_id text references agents(id),
+  updated_at      integer not null
+);
+create table if not exists jobs (${JOB_COLUMNS}, gmail_query text, meeting_minutes integer, last_check text, check_error text, scheduled_runs integer not null default 0, meeting_ended_minutes integer, unanswered_days integer, webhook_hash text);
+create table if not exists job_events (
+  id      integer primary key,
+  job_id  text not null,
+  key     text not null,
+  body    text not null,
+  size    integer not null,
+  state   text not null check (state in ('waiting', 'taken', 'failed', 'done')),
+  at      integer not null
+);
 create table if not exists devices (
   id          text primary key,
   person_id   text not null references people(id),
@@ -201,10 +260,12 @@ create table if not exists devices (
   environment text check (environment in ('sandbox', 'production')),
   app         text,
   kind        text not null default 'phone' check (kind in ('phone', 'desktop')),
+  remote      integer not null default 0,
   paired_at   integer not null
 );
 create table if not exists pairings (
   code_hash  text primary key,
+  local      integer not null default 0,
   person_id  text not null references people(id),
   expires_at integer not null
 );
@@ -259,6 +320,8 @@ create index if not exists jobs_running on jobs (agent_id) where last_run_status
 create index if not exists jobs_next on jobs (agent_id, next_at) where enabled = 1 and next_at is not null;
 create index if not exists jobs_due on jobs (next_at, agent_id) where enabled = 1 and next_at is not null;
 create index if not exists jobs_failed on jobs (agent_id, last_run_at) where enabled = 1 and (last_run_status = 'failed' or check_error is not null);
+create index if not exists job_events_key on job_events (job_id, key);
+create index if not exists job_events_open on job_events (job_id, state) where state != 'done';
 create unique index if not exists messages_send on messages (agent_id, send_id) where send_id is not null;
 -- An agent's messages by when they came: the ones since the person last read its chat.
 create index if not exists messages_agent_created on messages (agent_id, created_at);
@@ -268,6 +331,9 @@ create index if not exists messages_peer on messages (peer_id) where peer_id is 
 create index if not exists messages_unfinished on messages (status) where status = 'queued' or status = 'running';
 -- The few messages an agent's own runs sent that its chat's session hasn't been told of.
 create index if not exists messages_untold on messages (agent_id) where job_id is not null and seen_at is null;
+create index if not exists messages_pinned on messages (agent_id) where pinned = 1;
+create index if not exists commitments_person on commitments (person_id, status, due_at);
+create unique index if not exists facts_person_key on facts (person_id, category, lower(key));
 `;
 
 /**
@@ -287,9 +353,21 @@ end;
 create trigger if not exists messages_removed after delete on messages begin
   update agents set chat_changes = chat_changes + 1 where id in (old.agent_id, old.peer_id);
 end;
+create trigger if not exists messages_fts_ai after insert on messages begin
+  insert into messages_fts(rowid, body, attachments) values (new.rowid, new.body, new.attachments);
+end;
+create trigger if not exists messages_fts_ad after delete on messages begin
+  insert into messages_fts(messages_fts, rowid, body, attachments) values ('delete', old.rowid, old.body, old.attachments);
+end;
+create trigger if not exists messages_fts_au after update of body, attachments on messages begin
+  insert into messages_fts(messages_fts, rowid, body, attachments) values ('delete', old.rowid, old.body, old.attachments);
+  insert into messages_fts(rowid, body, attachments) values (new.rowid, new.body, new.attachments);
+end;
 `;
 
 const SEARCH_LIMIT = 20;
+const FOUND = `select messages.id, messages.agent_id, agents.name as agent, messages.sender,
+                  trim(messages.body || coalesce(char(10) || (select group_concat(substr(value, instr(value, '-') + 1), ', ') from json_each(messages.attachments)), ''), char(10)) as body, messages.created_at`;
 const AVATAR_ID = /^[a-z0-9-]+$/;
 // A stored attachment's file name: no folders, and never a dot first.
 const ATTACHMENT_NAME = /^[\w-][\w.-]*$/;
@@ -331,13 +409,14 @@ const UNTOLD = `agent_id = ?1 and (job_id is not null and seen_at is null) and $
 // The place a new message takes: above every message there is, and above every one there has been. Left to itself SQLite gives a new row the place after the last one there is, which a deleted agent's message had when its messages were the last.
 const NEXT_ORDER = "(select max((select coalesce(max(rowid), 0) from messages), coalesce((select cast(value as integer) from settings where name = 'order'), 0)) + 1)";
 /** A message as SQLite holds it, with its attachments, its question and its change as JSON text and yes and no as 1 and 0. */
-type Row = Omit<Message, "attachments" | "interim" | "question" | "switched"> & { send_id: string | null; request_id: string | null; attachments: string; interim: number; question: string | null; switched: string | null };
-const toMessage = ({ send_id: _sendId, request_id: _requestId, ...row }: Row): Message => ({
+type Row = Omit<Message, "attachments" | "interim" | "question" | "switched" | "pinned"> & { send_id: string | null; request_id: string | null; attachments: string; interim: number; question: string | null; switched: string | null; pinned: number };
+const toMessage = ({ send_id: _sendId, request_id: _requestId, pinned, ...row }: Row): Message => ({
   ...row,
   attachments: JSON.parse(row.attachments) as string[],
   interim: row.interim === 1,
   question: row.question === null ? null : (JSON.parse(row.question) as Question),
   switched: row.switched === null ? null : (JSON.parse(row.switched) as Switched),
+  pinned: pinned === 1,
 });
 /** An agent as SQLite holds it, with yes and no as 1 and 0 and what it last answered with as JSON text. */
 type AgentRow = Omit<Agent, "fast" | "muted" | "hidden" | "ran_on" | "allowed_connections"> & { fast: number; muted: number; hidden: number; ran_on: string | null; allowed_connections: string | null };
@@ -347,7 +426,7 @@ const toAgent = (row: AgentRow): Agent => ({
   muted: row.muted === 1,
   hidden: row.hidden === 1,
   ran_on: row.ran_on === null ? null : (JSON.parse(row.ran_on) as Selection),
-  allowed_connections: row.allowed_connections === null ? null : (JSON.parse(row.allowed_connections) as Connection[]),
+  allowed_connections: row.allowed_connections === null ? null : (JSON.parse(row.allowed_connections) as ConnectionId[]),
 });
 export const jobRunId = (job: Job) => `${job.id}/${job.run_count}`;
 
@@ -356,22 +435,47 @@ export function nextScheduledRun(job: Job, now: number, checkedAt = job.next_at)
   const due = checkedAt ?? job.last_run_at ?? now;
   return Math.max(now, due + job.schedule.minutes * 60_000);
 }
-/** What a job's last check for its condition found: the account it looked as, when, and the ids of the mail that matched or of the meetings about to start. */
+/**
+ * What a job's last check for its condition found: the account it looked as,
+ * when, and the ids of the mail that matched or of the meetings about to
+ * start. For mail with no answer and meetings that ended, `at` is the time up
+ * to which every one sent or ended has been looked at. For a folder, it says
+ * that the files already there have been noted.
+ */
 export type ConditionCheck = { account: string; at?: number; ids: string[] };
-type JobRow = Omit<Job, "schedule" | "enabled"> & { schedule: string; enabled: number; last_check: string | null; check_error: string | null };
-const toJob = ({ last_check, check_error, ...row }: JobRow): Job => ({
-  ...row,
-  schedule: JSON.parse(row.schedule) as Schedule,
-  enabled: row.enabled === 1,
-  ...(check_error ? { last_run_status: "failed", last_run_error: check_error } : {}),
-});
+/** Where the server answers on this computer. */
+export const PORT = Number(process.env.PORT ?? 4317);
+/** Something that arrived for a job: a file in its folder, by name, or the body of a call to its webhook. Its `key` tells a repeat of it. */
+export type JobEvent = { key: string; body: string; size: number };
+/** One of those that waits for a run, with when it came, or that a failed run was given. */
+export type OpenEvent = JobEvent & { id: number; at: number; state: "waiting" | "failed" };
+type JobRow = Omit<Job, "schedule" | "enabled" | "waiting" | "webhook_url"> & { schedule: string; enabled: number; last_check: string | null; check_error: string | null; webhook_hash: string | null };
+// What makes a job with something waiting for it due: when the first of it came.
+const ARRIVED = "(select min(at) from job_events where job_id = jobs.id and state = 'waiting')";
+// The most calls that wait for a job at once, and the most of a failed run's that are kept for Run now.
+const EVENTS_KEPT = 100;
+// How long a repeat of a call is known by the name its sender gave the delivery, and by its body alone, which a sender may well mean to send again.
+const DELIVERY_MS = 7 * 24 * 60 * 60_000;
+const SAME_BODY_MS = 10 * 60_000;
+
+/** A file that starts with fields between `---` lines, as a memory and a skill do: one of its fields by name, empty when it has none, and what comes after them. A field whose words start on the next lines, as after `>`, is read as one line. */
+function withFields(text: string): { field: (name: string) => string; body: string } {
+  const [, head = "", body = text] = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text) ?? [];
+  const field = (name: string) => {
+    const [, said = "", below = ""] = new RegExp(`^${name}:[ \\t]*(.*)((?:\\r?\\n[ \\t]+.*)*)`, "m").exec(head) ?? [];
+    return `${said.replace(/^[>|][+-]?\s*$/, "")} ${below}`.replace(/\s+/g, " ").trim().replace(/^(["'])(.*)\1$/, "$2");
+  };
+  return { field, body: body.trim() };
+}
 
 /** A memory file as an agent writes one: a name and a description between `---` lines, then the memory itself. */
 function toMemory(file: string, text: string): Memory {
-  const [, head = "", body = text] = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text) ?? [];
-  const field = (name: string) => new RegExp(`^${name}:\\s*"?(.*?)"?\\s*$`, "m").exec(head)?.[1] ?? "";
-  return { name: field("name") || file.replace(/\.md$/, ""), description: field("description"), body: body.trim() };
+  const { field, body } = withFields(text);
+  return { name: field("name") || file.replace(/\.md$/, ""), description: field("description"), body };
 }
+
+// Where each provider looks for the skills in an agent's own folder.
+const OWN_SKILLS: Record<Provider, string> = { claude: ".claude/skills", codex: ".agents/skills" };
 
 const UNSET_ROLE = /^You don't (?:know what you're for|have a role) yet\./;
 const SUMMARY_CHARS = 160;
@@ -410,7 +514,7 @@ function summarizeInstructions(agentName: string, text: string): string {
   return first.length > SUMMARY_CHARS ? `${first.slice(0, SUMMARY_CHARS - 1).trimEnd()}…` : first;
 }
 
-export function openStore(home: string) {
+export function openStore(home: string, key?: Key) {
   mkdirSync(join(home, "agents"), { recursive: true });
   // The server and its commands open the database at once, as the Mac app runs them, so each waits its turn for a lock.
   const db = new DatabaseSync(join(home, "sidebots.sqlite"), { timeout: 5000 });
@@ -436,34 +540,50 @@ export function openStore(home: string) {
   }
   db.exec(INDEXES);
   db.exec(TRIGGERS);
+  if (!had.has("messages_fts") && had.has("messages")) {
+    db.exec("insert into messages_fts(messages_fts) values('rebuild');");
+  }
   db.exec(`pragma user_version = ${Math.max(version, TABLE_CHANGES.length)}`);
   db.exec("commit");
 
   const agentHome = (agentId: string) => join(home, "agents", agentId);
+  const openEvents = db.prepare("select count(*) as waiting from job_events where job_id = ? and state != 'done'");
+  const webhookUrl = (jobId: string) => {
+    const address = machine()?.address;
+    return `${address ? `https://${address}` : `http://localhost:${PORT}`}/hooks/${jobId}`;
+  };
+  const toJob = ({ last_check, check_error, webhook_hash, ...row }: JobRow): Job => {
+    const schedule = JSON.parse(row.schedule) as Schedule;
+    return {
+      ...row,
+      schedule,
+      enabled: row.enabled === 1,
+      ...(check_error ? { last_run_status: "failed", last_run_error: check_error } : {}),
+      ...(startsOnEvent(schedule) ? { waiting: Number(openEvents.get(row.id)!.waiting) } : {}),
+      ...(schedule.type === "webhook" ? { webhook_url: webhook_hash ? webhookUrl(row.id) : null } : {}),
+    };
+  };
   const avatarsHome = join(home, "avatars");
-  const machinePath = join(home, "machine.json");
+  const machineFile = secretFile<Machine>(home, "machine.json", key);
+  const machine = (): Machine | undefined => {
+    const saved = machineFile.read();
+    return saved.privateKey ? saved : undefined;
+  };
   const privateFiles = join(home, ".turn-secrets");
-  const apiKeysPath = join(home, "api-keys.json");
+  const apiKeysFile = secretFile<Record<string, string | Partial<Record<Provider | "voice", string>>>>(home, "api-keys.json", key);
   /**
    * Each person's API keys, by the person's id and then by provider, for the
    * people who have one. A key saved on its own, as Sidebots 1.0.2 saved one,
    * is a Claude Code key.
    */
   const apiKeys = (): Record<string, Partial<Record<Provider | "voice", string>>> => {
-    if (!existsSync(apiKeysPath)) return {};
-    const saved = JSON.parse(readFileSync(apiKeysPath, "utf8")) as Record<string, string | Partial<Record<Provider | "voice", string>>>;
-    return Object.fromEntries(Object.entries(saved).map(([personId, keys]) => [personId, typeof keys === "string" ? { claude: keys } : keys]));
+    return Object.fromEntries(Object.entries(apiKeysFile.read()).map(([personId, keys]) => [personId, typeof keys === "string" ? { claude: keys } : keys]));
   };
-  const connectionsPath = join(home, "connections.json");
   /** Each person's connections, by the person's id and then by connection, supporting both legacy single-entry and multi-account arrays. */
-  const rawConnections = (): Record<string, Partial<Record<Connection, Kept | Kept[]>>> => (existsSync(connectionsPath) ? JSON.parse(readFileSync(connectionsPath, "utf8")) : {});
+  const connectionsFile = secretFile<Record<string, Partial<Record<ConnectionId, Kept | Kept[]>>>>(home, "connections.json", key);
+  /** The servers each person added, by the person's id. An address can carry a key of its own, so it is kept as a secret. */
+  const serversFile = secretFile<Record<string, McpServer[]>>(home, "mcp-servers.json", key);
   const listKept = (entry: Kept | Kept[] | undefined): Kept[] => (!entry ? [] : Array.isArray(entry) ? entry : [entry]);
-  /** Saves a file only this account can read. The file is swapped in whole, since the server reads it for a turn that may start while it is being saved. */
-  const swapIn = (path: string, contents: unknown) => {
-    const written = `${path}.new`;
-    writeFileSync(written, JSON.stringify(contents), { mode: 0o600 });
-    renameSync(written, path);
-  };
   type Listener = (change: Change, paired: ReadonlySet<string>) => void;
   const listeners = new Set<Listener>();
   const deviceIds = db.prepare("select id from devices");
@@ -515,6 +635,22 @@ export function openStore(home: string) {
     changed({ agent, deleted: false });
     return job;
   };
+  const addEvent = db.prepare("insert into job_events (job_id, key, body, size, state, at) values (?, ?, ?, ?, ?, ?)");
+  /** Makes a job due when something waits for it, unless its run goes on, and tells the listeners how it stands. */
+  const jobDue = (jobId: string) => jobChanged(db.prepare(`update jobs set next_at = ${ARRIVED} where id = ? returning *`).get(jobId) as JobRow | undefined);
+  /** Writes files into the `attachments/` folder of each of these agents, at the same path in each, and answers with the paths. */
+  const keepFiles = (agentIds: string[], files: Upload[], written?: string[]) =>
+    files.map((file) => {
+      // A name keeps its letters, digits, dots and dashes. Anything else becomes a dash, as does a %20 the phone wrote for a space.
+      const safe = basename(file.name).replace(/(?:%[0-9a-f]{2}|[^\w.-])+/gi, "-");
+      const name = `${randomUUID().slice(0, 8)}-${safe.length > 246 ? safe.slice(0, 214) + safe.slice(-32) : safe}`;
+      for (const agentId of agentIds) {
+        const path = join(agentHome(agentId), "attachments", name);
+        writeFileSync(path, file.bytes, { flag: "wx" });
+        written?.push(path);
+      }
+      return `attachments/${name}`;
+    });
   // The suggestions the person started that haven't ended, the one whose run began first, then the ones that wait for it.
   const work = (agentId: string): Message[] => many(`select ${MESSAGE} from messages indexed by messages_unfinished where agent_id = ? and ${SUGGESTION} and ${UNFINISHED} order by status = 'queued', rowid`, agentId);
   const decision = db.prepare(`select ${MESSAGE} from messages where agent_id = ? and ask = 'waiting' and interim = 0 order by rowid limit 1`);
@@ -551,13 +687,16 @@ export function openStore(home: string) {
     return agent && withLatest(agent);
   };
   /** Tells the listeners of a message, with its agent and, when it is between two, the other one. */
-  const messageChanged = (message: Message) => {
+  const messageChanged = (message: Message, pinOnly?: true) => {
     const agents = [message.agent_id, message.peer_id].map((id) => (id === null ? undefined : agentWithLatest(id)));
-    changed({ message, agents: agents.filter((agent) => agent !== undefined) });
+    changed({ message, agents: agents.filter((agent) => agent !== undefined), ...(pinOnly && { pinOnly }) });
   };
 
   return {
+    home,
     agentHome,
+    /** Puts a file in an agent's `attachments/` folder, and answers with its path there. */
+    keepFile: (agentId: string, file: Upload): string => keepFiles([agentId], [file])[0],
 
     /** Calls `listener` with every message that is added, changes status or has its ask closed, and every agent that is added, changed or deleted. Returns a function that stops it. */
     onChange(listener: Listener): () => void {
@@ -667,7 +806,7 @@ export function openStore(home: string) {
       if (key === null) delete theirs[provider];
       else theirs[provider] = key;
       keys[personId] = theirs;
-      swapIn(apiKeysPath, keys);
+      apiKeysFile.write(keys);
     },
 
     /** The API key the person's agents on a provider run on. Without one, they use the login in the person's config folder. */
@@ -690,8 +829,8 @@ export function openStore(home: string) {
     },
 
     /** Keeps a connection account the person made (upserting by account, or replacing all when `replace` is true), or forgets one account or all of them. */
-    setConnection(personId: string, connection: Connection, kept: Kept | null, account?: string, replace = false): void {
-      const all = rawConnections();
+    setConnection(personId: string, connection: ConnectionId, kept: Kept | null, account?: string, replace = false): void {
+      const all = connectionsFile.read();
       const theirs = { ...all[personId] };
       const existing = listKept(theirs[connection]);
       const before = existing.map((each) => `${each.account}\0${each.grant ?? ""}`).join("\n");
@@ -707,21 +846,53 @@ export function openStore(home: string) {
       if (next.length === 0) delete theirs[connection];
       else theirs[connection] = next.length === 1 ? next[0] : next;
       all[personId] = theirs;
-      swapIn(connectionsPath, all);
+      connectionsFile.write(all);
       const after = next.map((each) => `${each.account}\0${each.grant ?? ""}`).join("\n");
       if (after !== before) changed({ person_id: personId, connections: true });
     },
 
     /** All accounts Sidebots keeps for a connection the person made. */
-    connectionAccounts(personId: string, connection: Connection): Kept[] {
-      return listKept(rawConnections()[personId]?.[connection]);
+    connectionAccounts(personId: string, connection: ConnectionId): Kept[] {
+      return listKept(connectionsFile.read()[personId]?.[connection]);
     },
 
     /** What Sidebots keeps of a connection the person made, optionally selecting one account by email/name. */
-    connection(personId: string, connection: Connection, account?: string): Kept | undefined {
-      const accounts = listKept(rawConnections()[personId]?.[connection]);
+    connection(personId: string, connection: ConnectionId, account?: string): Kept | undefined {
+      const accounts = listKept(connectionsFile.read()[personId]?.[connection]);
       if (!account) return accounts[0];
       return accounts.find((each) => each.account.toLowerCase() === account.trim().toLowerCase());
+    },
+
+    /** The servers the person added, in the order they added them. */
+    servers(personId: string): McpServer[] {
+      return serversFile.read()[personId] ?? [];
+    },
+
+    /** Keeps a server the person added, in place of what is kept under its id. */
+    setServer(personId: string, server: McpServer): void {
+      const all = serversFile.read();
+      const theirs = all[personId] ?? [];
+      const known = theirs.some((each) => each.id === server.id);
+      serversFile.write({ ...all, [personId]: known ? theirs.map((each) => (each.id === server.id ? server : each)) : [...theirs, server] });
+      changed({ person_id: personId, connections: true });
+    },
+
+    /** Forgets a server the person added, with its sign-in and every agent's access to it. */
+    removeServer(personId: string, id: ServerId): void {
+      const all = serversFile.read();
+      serversFile.write({ ...all, [personId]: (all[personId] ?? []).filter((each) => each.id !== id) });
+      for (const agent of this.agentsFor(personId)) {
+        if (agent.allowed_connections?.includes(id)) this.updateAgent(agent, { allowed_connections: agent.allowed_connections.filter((each) => each !== id) });
+      }
+      this.setConnection(personId, id, null);
+      changed({ person_id: personId, connections: true });
+    },
+
+    /** Seals what signs people in when the store has a key, files from before it had one included. It fails when the key can't be had. */
+    secureSecrets(seal = true): void {
+      const files = [apiKeysFile, connectionsFile, serversFile, machineFile];
+      for (const file of files) file.read();
+      for (const file of files) file.secure(seal);
     },
 
     /** Adds an agent that runs on a provider, on the model and effort a new agent starts on there. One made for something starts with that `purpose` in its instructions. */
@@ -823,7 +994,10 @@ export function openStore(home: string) {
       // The last message's place is kept, so that no later message takes the place of one that goes now.
       db.prepare(`insert or replace into settings (name, value) values ('order', ${NEXT_ORDER} - 1)`).run();
       db.prepare("delete from usage where agent_id = ?").run(agent.id);
+      db.prepare("delete from job_events where job_id in (select id from jobs where agent_id = ?)").run(agent.id);
       db.prepare("delete from jobs where agent_id = ?").run(agent.id);
+      const detached = db.prepare("update commitments set agent_id = null, source_message_id = null where agent_id = ?").run(agent.id);
+      const remembered = db.prepare("update facts set source_agent_id = null where source_agent_id = ?").run(agent.id);
       db.prepare("delete from messages where agent_id = ?").run(agent.id);
       // What other agents said to it goes too, and an ask raised while working for it stays as its own agent's.
       db.prepare("delete from messages where peer_id = ? and ask is null").run(agent.id);
@@ -831,6 +1005,8 @@ export function openStore(home: string) {
       db.prepare("delete from agents where id = ?").run(agent.id);
       rmSync(agentHome(agent.id), { recursive: true, force: true });
       changed({ agent, deleted: true });
+      if (detached.changes) changed({ person_id: agent.person_id, commitments: true });
+      if (remembered.changes) changed({ person_id: agent.person_id, facts: true });
       for (const { id } of talkedWith) changed({ agent: agentWithLatest(id)!, deleted: false });
     },
 
@@ -883,9 +1059,33 @@ export function openStore(home: string) {
       };
     },
 
+    /**
+     * The skills the agent can follow on its provider: its own, then the ones
+     * in the person's config folder, by name, each with its steps. One that its
+     * author keeps from the model or from people isn't listed, and neither is
+     * one of the person's that the agent has its own of.
+     */
+    skills(agent: Agent): (Skill & { body: string })[] {
+      const account = this.account(agent.person_id, agent.provider);
+      const places = [{ folder: join(agentHome(agent.id), OWN_SKILLS[agent.provider]), own: true }, ...(account ? [{ folder: join(account.config_dir, "skills"), own: false }] : [])];
+      const found = new Map<string, Skill & { body: string }>();
+      for (const { folder, own } of places) {
+        const here = existsSync(folder) ? readdirSync(folder).filter((id) => !id.startsWith(".")) : [];
+        const skills = here.flatMap((id) => {
+          const file = join(folder, id, "SKILL.md");
+          if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return [];
+          const { field, body } = withFields(readFileSync(file, "utf8"));
+          if (field("disable-model-invocation") === "true" || field("user-invocable") === "false") return [];
+          return [{ id, name: field("name") || id, description: field("description"), own, body }];
+        });
+        for (const skill of skills.sort((one, other) => one.name.localeCompare(other.name))) if (!found.has(skill.id)) found.set(skill.id, skill);
+      }
+      return [...found.values()];
+    },
+
     addJob(agentId: string, fields: JobFields, nextAt: number | null): Job {
       const id = randomUUID().slice(0, 8);
-      const row = db.prepare("insert into jobs (id, agent_id, title, what, schedule, enabled, gmail_query, meeting_minutes, next_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) returning *").get(
+      const row = db.prepare("insert into jobs (id, agent_id, title, what, schedule, enabled, gmail_query, meeting_minutes, meeting_ended_minutes, unanswered_days, next_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) returning *").get(
         id,
         agentId,
         fields.title,
@@ -894,6 +1094,8 @@ export function openStore(home: string) {
         fields.enabled ? 1 : 0,
         fields.gmail_query ?? null,
         fields.meeting_minutes ?? null,
+        fields.meeting_ended_minutes ?? null,
+        fields.unanswered_days ?? null,
         nextAt,
         Date.now(),
       );
@@ -903,11 +1105,22 @@ export function openStore(home: string) {
     /** One of the agent's jobs. */
     job: jobOf,
 
-    /** Changes what is set of one of the agent's jobs and when it next runs. Undefined when the agent has no such job. A new condition starts its checks afresh, but meetings a job already prepared for stay prepared for when only its minutes change. */
+    /** Changes what is set of one of the agent's jobs and when it next runs. Undefined when the agent has no such job. A new condition starts its checks afresh, but what a job already looked at stays looked at when only its minutes or days change. A job that starts from something else, or watches another folder, lets go of what had arrived and of its webhook's key. */
     updateJob(agentId: string, jobId: string, fields: JobFields, nextAt: number | null): Job | undefined {
+      const before = jobOf(agentId, jobId);
+      if (!before) return undefined;
+      const source = ({ schedule }: JobFields) => (schedule.type === "folder" ? schedule.path : startsOnEvent(schedule) ? schedule.type : null);
+      const sameSource = source(before) === source(fields);
+      if (!sameSource) db.prepare("delete from job_events where job_id = ?").run(jobId);
       const row = db
-        .prepare("update jobs set title = ?1, what = ?2, scheduled_runs = iif(schedule = ?3, scheduled_runs, 0), schedule = ?3, enabled = ?4, next_at = ?5, last_check = iif(gmail_query is ?6 and (meeting_minutes is null) = (?7 is null), last_check, null), check_error = iif(gmail_query is ?6 and meeting_minutes is ?7, check_error, null), gmail_query = ?6, meeting_minutes = ?7 where id = ?8 and agent_id = ?9 returning *")
-        .get(fields.title, fields.what, JSON.stringify(fields.schedule), fields.enabled ? 1 : 0, nextAt, fields.gmail_query ?? null, fields.meeting_minutes ?? null, jobId, agentId);
+        .prepare(
+          `update jobs set title = ?1, what = ?2, scheduled_runs = iif(schedule = ?3, scheduled_runs, 0), schedule = ?3, enabled = ?4, next_at = coalesce(?5, ${ARRIVED}),
+             last_check = iif(?12 and gmail_query is ?6 and (meeting_minutes is null) = (?7 is null) and (meeting_ended_minutes is null) = (?8 is null) and (unanswered_days is null) = (?9 is null), last_check, null),
+             check_error = iif(?12 and gmail_query is ?6 and meeting_minutes is ?7 and meeting_ended_minutes is ?8 and unanswered_days is ?9, check_error, null),
+             gmail_query = ?6, meeting_minutes = ?7, meeting_ended_minutes = ?8, unanswered_days = ?9, webhook_hash = iif(?12, webhook_hash, null)
+           where id = ?10 and agent_id = ?11 returning *`,
+        )
+        .get(fields.title, fields.what, JSON.stringify(fields.schedule), fields.enabled ? 1 : 0, nextAt, fields.gmail_query ?? null, fields.meeting_minutes ?? null, fields.meeting_ended_minutes ?? null, fields.unanswered_days ?? null, jobId, agentId, sameSource ? 1 : 0);
       return jobChanged(row as JobRow | undefined);
     },
 
@@ -917,6 +1130,7 @@ export function openStore(home: string) {
     /** Removes one of the agent's jobs. False when the agent has no such job. */
     removeJob(agentId: string, jobId: string): boolean {
       if (!db.prepare("delete from jobs where id = ? and agent_id = ?").run(jobId, agentId).changes) return false;
+      db.prepare("delete from job_events where job_id = ?").run(jobId);
       const agent = agentWithLatest(agentId)!;
       changed({ person_id: agent.person_id, removedJob: jobId, agentId });
       changed({ agent, deleted: false });
@@ -928,18 +1142,78 @@ export function openStore(home: string) {
       return row?.last_check ? (JSON.parse(String(row.last_check)) as ConditionCheck) : undefined;
     },
 
-    pinJobAccount(jobId: string, account: string): void {
-      db.prepare("update jobs set last_check = coalesce(last_check, ?) where id = ?").run(JSON.stringify({ account, ids: [] }), jobId);
+    /** Keeps a job's checks to one account. With `at`, the first check starts from what comes after that time. */
+    pinJobAccount(jobId: string, account: string, at?: number): void {
+      db.prepare("update jobs set last_check = coalesce(last_check, ?) where id = ?").run(JSON.stringify({ account, at, ids: [] }), jobId);
     },
 
+    /** Records a check that starts no run. One that looks at everything since the last keeps how far it got. */
     skipJob(jobId: string, nextAt: number | null, error: string | null, check?: ConditionCheck): void {
       const row = db
-        .prepare("update jobs set next_at = ?1, check_error = ?2, last_check = coalesce(last_check, ?3) where id = ?4 returning *")
+        .prepare("update jobs set next_at = ?1, check_error = ?2, last_check = iif(meeting_ended_minutes is null and unanswered_days is null, coalesce(last_check, ?3), coalesce(?3, last_check)) where id = ?4 returning *")
         .get(nextAt, error, check ? JSON.stringify(check) : null, jobId);
       jobChanged(row as JobRow | undefined);
     },
 
-    jobStarted(jobId: string, at: number, manual = false, check?: ConditionCheck): void {
+    /** The job a webhook's sender may call, when `key` is the one made for it. */
+    webhookJob(jobId: string, key: string): Job | undefined {
+      const row = db.prepare("select * from jobs where id = ? and webhook_hash is not null").get(jobId) as JobRow | undefined;
+      return row && timingSafeEqual(Buffer.from(row.webhook_hash!), Buffer.from(hashOf(key))) ? toJob(row) : undefined;
+    },
+
+    /** Makes the key to a job's webhook, in the place of the one it had, which stops working. */
+    makeWebhookKey(agentId: string, jobId: string): WebhookKey | undefined {
+      if (jobOf(agentId, jobId)?.schedule.type !== "webhook") return undefined;
+      const key = secret();
+      jobChanged(db.prepare("update jobs set webhook_hash = ? where id = ? returning *").get(hashOf(key), jobId) as JobRow);
+      return { url: webhookUrl(jobId), key };
+    },
+
+    /** Has a call wait for its job, which is due from then on. A repeat of a call is told by its key. */
+    addCall(jobId: string, { key, body, size }: JobEvent, named: boolean, at: number): "queued" | "duplicate" | "full" {
+      db.prepare("delete from job_events where job_id = ? and state = 'done' and at < ?").run(jobId, at - DELIVERY_MS);
+      if (db.prepare("select 1 from job_events where job_id = ? and key = ? and at > ?").get(jobId, key, at - (named ? DELIVERY_MS : SAME_BODY_MS))) return "duplicate";
+      if (Number(db.prepare("select count(*) as waiting from job_events where job_id = ? and state = 'waiting'").get(jobId)!.waiting) >= EVENTS_KEPT) return "full";
+      addEvent.run(jobId, key, body, size, "waiting", at);
+      jobDue(jobId);
+      return "queued";
+    },
+
+    /** The jobs that watch a folder and aren't paused. */
+    folderJobs: (): Job[] => (db.prepare("select * from jobs where enabled = 1 and json_extract(schedule, '$.type') = 'folder'").all() as JobRow[]).map(toJob),
+
+    /**
+     * Keeps what a look in a job's folder found. Files there at the first look
+     * are noted and start nothing. From then on each new one among `settled`,
+     * the files that have stopped changing, waits for the job.
+     */
+    noteFiles(jobId: string, found: JobEvent[], settled: ReadonlySet<string>, at: number): void {
+      const first = !this.lastCheck(jobId);
+      const there = new Set(found.map((file) => file.key));
+      const known = new Set<string>();
+      for (const { id, key, state } of db.prepare("select id, key, state from job_events where job_id = ?").all(jobId) as { id: number; key: string; state: string }[]) {
+        if (state === "done" && !there.has(key)) db.prepare("delete from job_events where id = ?").run(id);
+        else known.add(key);
+      }
+      const fresh = found.filter(({ key }) => !known.has(key) && (first || settled.has(key)));
+      for (const { key, body, size } of fresh) addEvent.run(jobId, key, body, size, first ? "done" : "waiting", at);
+      const recovered = db.prepare("update jobs set check_error = null, last_check = coalesce(last_check, ?) where id = ? and (check_error is not null or last_check is null)").run(JSON.stringify({ account: "", at, ids: [] }), jobId).changes;
+      if (recovered || (fresh.length && !first)) jobDue(jobId);
+    },
+
+    /** What has arrived for a job and waits for a run, oldest first, with what its failed runs were given when `failed` asks for that too. */
+    jobEvents: (jobId: string, failed: boolean): OpenEvent[] =>
+      db.prepare("select id, key, body, size, at, state from job_events where job_id = ? and (state = 'waiting' or (? and state = 'failed')) order by id").all(jobId, failed ? 1 : 0) as OpenEvent[],
+
+    /** Forgets files that waited for a job and are gone from its folder, so one that comes back is new again. */
+    dropEvents(jobId: string, ids: number[]): void {
+      for (const id of ids) db.prepare("delete from job_events where id = ?").run(id);
+      jobDue(jobId);
+    },
+
+    /** Marks a job's run as started, on the events among what arrived that the run is given. */
+    jobStarted(jobId: string, at: number, manual = false, check?: ConditionCheck, events: number[] = []): void {
+      for (const id of events) db.prepare("update job_events set state = 'taken' where id = ?").run(id);
       const row = db.prepare("update jobs set last_run_at = ?1, last_run_status = 'running', last_run_error = null, next_at = iif(?2, next_at, null), scheduled_runs = scheduled_runs + iif(?2, 0, 1), check_error = null, last_check = coalesce(?3, last_check) where id = ?4 returning *").get(
         at,
         manual ? 1 : 0,
@@ -949,9 +1223,14 @@ export function openStore(home: string) {
       jobChanged(row as JobRow | undefined);
     },
 
-    /** Marks a job's run as ended, failed with `error` or not, with when the job next runs. */
+    /** Marks a job's run as ended, failed with `error` or not, with when the job next runs, which is now when more has arrived for it. What a failed run was given is kept for Run now. */
     jobEnded(jobId: string, error: string | null, nextAt: number | null): void {
-      const row = db.prepare("update jobs set last_run_status = ?, last_run_error = ?, run_count = run_count + 1, next_at = ? where id = ? returning *").get(error === null ? "succeeded" : "failed", error, nextAt, jobId);
+      if (error === null) db.prepare("update job_events set state = 'done', body = '' where job_id = ? and state = 'taken'").run(jobId);
+      else {
+        db.prepare("update job_events set state = 'failed' where job_id = ? and state = 'taken'").run(jobId);
+        db.prepare("update job_events set state = 'done', body = '' where job_id = ?1 and state = 'failed' and id not in (select id from job_events where job_id = ?1 and state = 'failed' order by id desc limit ?2)").run(jobId, EVENTS_KEPT);
+      }
+      const row = db.prepare(`update jobs set last_run_status = ?, last_run_error = ?, run_count = run_count + 1, next_at = coalesce(?, ${ARRIVED}) where id = ? returning *`).get(error === null ? "succeeded" : "failed", error, nextAt, jobId);
       jobChanged(row as JobRow | undefined);
     },
 
@@ -1104,6 +1383,26 @@ export function openStore(home: string) {
       return one(`select ${MESSAGE} from messages where agent_id = ? and send_id = ?`, agentId, sendId);
     },
 
+    forward(source: Message, recipients: string[], files: Upload[]): void {
+      const written: string[] = [];
+      const messages: Message[] = [];
+      db.exec("begin immediate");
+      try {
+        const attachments = keepFiles([source.agent_id, ...recipients], files, written);
+        for (const peerId of recipients) {
+          this.addMessage(source.agent_id, "agent", source.body, "queued", { peerId, requestId: source.id }, { attachments, messages });
+        }
+        db.prepare("update messages set status = 'done', seen_at = ? where id = ?").run(Date.now(), source.id);
+        db.exec("commit");
+      } catch (error) {
+        db.exec("rollback");
+        for (const path of written) rmSync(path, { force: true });
+        throw error;
+      }
+      messageChanged(this.message(source.agent_id, source.id)!);
+      for (const message of messages) messageChanged(message);
+    },
+
     /**
      * Saves a message, with any files sent with it written into the agent's
      * `attachments/` folder, and into the other agent's too when the message
@@ -1112,13 +1411,8 @@ export function openStore(home: string) {
      * muted. An update while the agent works doesn't, and neither does what it
      * says to another agent.
      */
-    addMessage(agentId: string, sender: Sender, body: string, status: Status, { sendId, requestId, files = [], replyTo, jobId, interim = false, ask, question, peerId, switched }: Extras = {}): Message {
-      const attachments = files.map((file) => {
-        // A name keeps its letters, digits, dots and dashes. Anything else becomes a dash, as does a %20 the phone wrote for a space.
-        const name = `${randomUUID().slice(0, 8)}-${basename(file.name).replace(/(?:%[0-9a-f]{2}|[^\w.-])+/gi, "-")}`;
-        for (const owner of peerId ? [agentId, peerId] : [agentId]) writeFileSync(join(agentHome(owner), "attachments", name), file.bytes);
-        return `attachments/${name}`;
-      });
+    addMessage(agentId: string, sender: Sender, body: string, status: Status, { sendId, requestId, files = [], replyTo, jobId, interim = false, ask, question, peerId, switched }: Extras = {}, batch?: { attachments: string[]; messages: Message[] }): Message {
+      const attachments = batch?.attachments ?? keepFiles(peerId ? [agentId, peerId] : [agentId], files);
       const said: Omit<Message, "order"> = {
         id: randomUUID(),
         agent_id: agentId,
@@ -1134,6 +1428,7 @@ export function openStore(home: string) {
         question: question ?? null,
         peer_id: peerId ?? null,
         switched: switched ?? null,
+        pinned: false,
         created_at: Date.now(),
       };
       const { lastInsertRowid } = db.prepare(`insert into messages (rowid, id, agent_id, sender, body, attachments, status, reply_to, job_id, interim, ask, question, peer_id, switched, created_at, send_id, request_id) values (${NEXT_ORDER}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
@@ -1158,7 +1453,8 @@ export function openStore(home: string) {
       if ((sender === "agent" && !interim && !betweenAgents(message)) || (sender === "sidebots" && status === "failed")) {
         db.prepare("update agents set hidden = 0 where id = ? and muted = 0").run(agentId);
       }
-      messageChanged(message);
+      if (batch) batch.messages.push(message);
+      else messageChanged(message);
       return message;
     },
 
@@ -1292,17 +1588,177 @@ export function openStore(home: string) {
       ).reverse();
     },
 
-    /** Messages containing `text` in any chat of the person's, newest first. */
-    searchMessages(personId: string, text: string): Found[] {
-      const pattern = `%${text.replace(/[\\%_]/g, "\\$&")}%`;
+    /** Pins or unpins a message in an agent's chat. */
+    pinMessage(agentId: string, messageId: string, pinned: boolean): Message | undefined {
+      const updated = one(`update messages set pinned = ?3 where id = ?2 and ${IN_CHAT} returning ${MESSAGE}`, agentId, messageId, pinned ? 1 : 0);
+      if (updated) messageChanged(updated, true);
+      return updated;
+    },
+
+    /** Pinned messages in an agent's chat, newest first. */
+    pinnedMessages(agentId: string): Message[] {
+      return many(`select ${MESSAGE} from messages where ${IN_CHAT} and pinned = 1 order by rowid desc`, agentId);
+    },
+
+    /** All commitments for a person, open/snoozed first ordered by due date then recency. */
+    commitments(personId: string): Commitment[] {
       return db
         .prepare(
-          `select messages.id, messages.agent_id, agents.name as agent, messages.sender, messages.body, messages.created_at
+          `select * from commitments where person_id = ?
+           order by case status when 'open' then 0 when 'snoozed' then 1 else 2 end,
+                    case when due_at is null then 1 else 0 end,
+                    due_at asc,
+                    updated_at desc`,
+        )
+        .all(personId) as Commitment[];
+    },
+
+    commitment(personId: string, id: string): Commitment | undefined {
+      return db.prepare("select * from commitments where person_id = ? and id = ?").get(personId, id) as Commitment | undefined;
+    },
+
+    addCommitment(personId: string, input: CommitmentInput): Commitment {
+      const now = Date.now();
+      const id = randomUUID();
+      const owner: CommitmentOwner = input.owner === "other" ? "other" : "me";
+      const row = db
+        .prepare(
+          `insert into commitments (id, person_id, agent_id, title, owner, counterparty, due_at, status, snoozed_until, notes, source_message_id, created_at, updated_at)
+           values (?, ?, ?, ?, ?, ?, ?, 'open', null, ?, ?, ?, ?) returning *`,
+        )
+        .get(
+          id,
+          personId,
+          input.agent_id ?? null,
+          input.title.trim(),
+          owner,
+          input.counterparty?.trim() || null,
+          input.due_at ?? null,
+          input.notes?.trim() || null,
+          input.source_message_id ?? null,
+          now,
+          now,
+        ) as Commitment;
+      changed({ person_id: personId, commitments: true });
+      return row;
+    },
+
+    updateCommitment(personId: string, id: string, patch: CommitmentPatch): Commitment | undefined {
+      const current = db.prepare("select * from commitments where person_id = ? and id = ?").get(personId, id) as Commitment | undefined;
+      if (!current) return undefined;
+      const title = patch.title !== undefined ? patch.title.trim() : current.title;
+      if (!title) return undefined;
+      const owner: CommitmentOwner = patch.owner !== undefined ? (patch.owner === "other" ? "other" : "me") : current.owner;
+      const status: CommitmentStatus = patch.status !== undefined ? patch.status : current.status;
+      const counterparty = patch.counterparty !== undefined ? (patch.counterparty?.trim() || null) : current.counterparty;
+      const due_at = patch.due_at !== undefined ? patch.due_at : current.due_at;
+      const snoozed_until = status === "snoozed" ? (patch.snoozed_until ?? current.snoozed_until) : null;
+      const notes = patch.notes !== undefined ? (patch.notes?.trim() || null) : current.notes;
+      const row = db
+        .prepare(
+          `update commitments set title = ?, owner = ?, counterparty = ?, due_at = ?, status = ?, snoozed_until = ?, notes = ?, updated_at = ?
+           where person_id = ? and id = ? returning *`,
+        )
+        .get(title, owner, counterparty, due_at, status, snoozed_until, notes, Date.now(), personId, id) as Commitment | undefined;
+      if (row) changed({ person_id: personId, commitments: true });
+      return row;
+    },
+
+    deleteCommitment(personId: string, id: string): boolean {
+      const ok = db.prepare("delete from commitments where person_id = ? and id = ?").run(personId, id).changes > 0;
+      if (ok) changed({ person_id: personId, commitments: true });
+      return ok;
+    },
+
+    facts(personId: string): Fact[] {
+      return db.prepare("select * from facts where person_id = ? order by category asc, lower(key) asc").all(personId) as Fact[];
+    },
+
+    setFact(personId: string, input: { category?: FactCategory; key: string; value: string; source_agent_id?: string | null }): Fact {
+      const row = db
+        .prepare(
+          `insert into facts (id, person_id, category, key, value, source_agent_id, updated_at) values (?, ?, ?, ?, ?, ?, ?)
+           on conflict(person_id, category, lower(key)) do update set key = excluded.key, value = excluded.value,
+           source_agent_id = excluded.source_agent_id, updated_at = excluded.updated_at returning *`,
+        )
+        .get(randomUUID(), personId, input.category ?? "other", input.key.trim(), input.value.trim(), input.source_agent_id ?? null, Date.now()) as Fact;
+      changed({ person_id: personId, facts: true });
+      return row;
+    },
+
+    updateFact(personId: string, id: string, patch: { category?: FactCategory; key?: string; value?: string }): Fact | "conflict" | undefined {
+      const current = db.prepare("select * from facts where person_id = ? and id = ?").get(personId, id) as Fact | undefined;
+      if (!current) return undefined;
+      const category = patch.category ?? current.category;
+      const key = patch.key !== undefined ? patch.key.trim() : current.key;
+      const value = patch.value !== undefined ? patch.value.trim() : current.value;
+      if (!key || !value) return undefined;
+      const conflict = db
+        .prepare("select id from facts where person_id = ? and category = ? and lower(key) = lower(?) and id != ?")
+        .get(personId, category, key, id) as { id: string } | undefined;
+      if (conflict) return "conflict";
+      const row = db
+        .prepare("update facts set category = ?, key = ?, value = ?, updated_at = ? where person_id = ? and id = ? returning *")
+        .get(category, key, value, Date.now(), personId, id) as Fact | undefined;
+      if (row) changed({ person_id: personId, facts: true });
+      return row;
+    },
+
+    deleteFact(personId: string, id: string): boolean {
+      const removed = db.prepare("delete from facts where person_id = ? and id = ?").run(personId, id).changes;
+      if (removed) changed({ person_id: personId, facts: true });
+      return removed > 0;
+    },
+
+    matchingMessages(personId: string, words: string[], any = false): Found[] {
+      const tokens = words.map((word) => word.replaceAll('"', "")).filter((word) => /[\p{L}\p{N}]/u.test(word));
+      if (!tokens.length) return [];
+      const query = tokens.slice(0, 32).map((word) => `"${word}"*`).join(any ? " OR " : " ");
+      return db
+        .prepare(
+          `${FOUND}
+           from messages_fts join messages on messages.rowid = messages_fts.rowid
+           join agents on agents.id = messages.agent_id
+           where messages_fts match ? and agents.person_id = ? and messages.sender != 'sidebots'
+           order by bm25(messages_fts), messages.rowid desc limit ?`,
+        )
+        .all(query, personId, SEARCH_LIMIT) as Found[];
+    },
+
+    searchMessages(personId: string, text: string): Found[] {
+      const trimmed = text.trim().replaceAll("\0", "");
+      if (!trimmed) return [];
+      const hits = this.matchingMessages(personId, trimmed.split(/\s+/));
+      if (hits.length) return hits;
+      const pattern = `%${trimmed.replace(/[\\%_]/g, "\\$&")}%`;
+      return db
+        .prepare(
+          `${FOUND}
            from messages join agents on agents.id = messages.agent_id
-           where agents.person_id = ? and messages.sender != 'sidebots' and messages.body like ? escape '\\'
-           order by messages.rowid desc limit ?`,
+           where agents.person_id = ?1 and messages.sender != 'sidebots' and (messages.body like ?2 escape '\\' or (messages.attachments != '[]' and messages.attachments like ?2 escape '\\'))
+           order by messages.rowid desc limit ?3`,
         )
         .all(personId, pattern, SEARCH_LIMIT) as Found[];
+    },
+
+    /** Unified search across messages (FTS5), structured facts, and commitments. */
+    searchAll(personId: string, text: string): SearchAll {
+      const trimmed = text.trim();
+      if (!trimmed) return { messages: [], facts: [], commitments: [] };
+      const pattern = `%${trimmed.replace(/[\\%_]/g, "\\$&")}%`;
+      const facts = db
+        .prepare(
+          `select * from facts where person_id = ? and (key like ? escape '\\' or value like ? escape '\\' or category like ? escape '\\')
+           order by updated_at desc limit ?`,
+        )
+        .all(personId, pattern, pattern, pattern, SEARCH_LIMIT) as Fact[];
+      const commitments = db
+        .prepare(
+          `select * from commitments where person_id = ? and (title like ? escape '\\' or coalesce(counterparty, '') like ? escape '\\' or coalesce(notes, '') like ? escape '\\')
+           order by case status when 'open' then 0 when 'snoozed' then 1 else 2 end, updated_at desc limit ?`,
+        )
+        .all(personId, pattern, pattern, pattern, SEARCH_LIMIT) as Commitment[];
+      return { messages: this.searchMessages(personId, trimmed), facts, commitments };
     },
 
     /** The messages from the person that wait for the agent to read them, oldest first. */
@@ -1345,12 +1801,12 @@ export function openStore(home: string) {
     },
 
     /** Makes a code that pairs one device as the person, once, within `life` milliseconds, which is ten minutes unless one is given. Returns the code and when it expires. */
-    addPairing(personId: string, life = PAIRING_MS): { code: string; expiresAt: number } {
+    addPairing(personId: string, life = PAIRING_MS, local = false): { code: string; expiresAt: number } {
       const now = Date.now();
       db.prepare("delete from pairings where expires_at <= ?").run(now);
       const code = secret();
       const expiresAt = now + life;
-      db.prepare("insert into pairings (code_hash, person_id, expires_at) values (?, ?, ?)").run(hashOf(code), personId, expiresAt);
+      db.prepare("insert into pairings (code_hash, person_id, expires_at, local) values (?, ?, ?, ?)").run(hashOf(code), personId, expiresAt, Number(local));
       return { code, expiresAt };
     },
 
@@ -1362,15 +1818,15 @@ export function openStore(home: string) {
      * encrypted with, or nothing when the code is unknown, used or too old.
      */
     pair(code: string, name: string, kind: DeviceKind, replaces?: string): { key: string; notificationKey: string } | undefined {
-      const pairing = db.prepare("delete from pairings where code_hash = ? returning person_id, expires_at").get(hashOf(code)) as
-        | { person_id: string; expires_at: number }
+      const pairing = db.prepare("delete from pairings where code_hash = ? returning person_id, expires_at, local").get(hashOf(code)) as
+        | { person_id: string; expires_at: number; local: number }
         | undefined;
       if (!pairing || pairing.expires_at <= Date.now()) return undefined;
-      if (replaces) db.prepare("delete from devices where key_hash = ?").run(replaces);
+      if (replaces) db.prepare("delete from devices where key_hash = ? and person_id = ? and kind = ?").run(replaces, pairing.person_id, kind);
       const key = secret();
       // The server encrypts with this one, so it keeps the key itself. The phone reads it in base64.
       const notificationKey = randomBytes(32).toString("base64");
-      db.prepare("insert into devices (id, person_id, name, kind, key_hash, notification_key, paired_at) values (?, ?, ?, ?, ?, ?, ?)").run(
+      db.prepare("insert into devices (id, person_id, name, kind, key_hash, notification_key, paired_at, remote) values (?, ?, ?, ?, ?, ?, ?, ?)").run(
         randomUUID(),
         pairing.person_id,
         name,
@@ -1378,13 +1834,14 @@ export function openStore(home: string) {
         hashOf(key),
         notificationKey,
         Date.now(),
+        Number(kind === "desktop" && !pairing.local),
       );
       return { key, notificationKey };
     },
 
     /** Every paired device, the first to pair first. */
     devices(): Device[] {
-      return db.prepare("select id, person_id, name, kind, paired_at from devices order by rowid").all() as Device[];
+      return (db.prepare("select id, person_id, name, kind, paired_at, remote from devices order by rowid").all() as DeviceRow[]).map(toDevice);
     },
 
     isPaired(device: Device): boolean {
@@ -1398,7 +1855,8 @@ export function openStore(home: string) {
 
     /** The paired device that holds this key. */
     deviceByKey(key: string): Device | undefined {
-      return db.prepare("select id, person_id, name, kind, paired_at from devices where key_hash = ?").get(hashOf(key)) as Device | undefined;
+      const row = db.prepare("select id, person_id, name, kind, paired_at, remote from devices where key_hash = ?").get(hashOf(key)) as DeviceRow | undefined;
+      return row && toDevice(row);
     },
 
     /** Remembers where Apple delivers a phone's notifications. A token another paired phone held becomes this one's. */
@@ -1413,6 +1871,11 @@ export function openStore(home: string) {
         .prepare("select push_token as token, environment, app, notification_key as notificationKey from devices where person_id = ? and push_token is not null")
         .all(personId)
         .map(({ app, ...target }) => (app === null ? target : { ...target, app })) as PushTarget[];
+    },
+
+    pauseNotifications(deviceId: string): void {
+      db.prepare("update devices set push_token = null, environment = null, app = null where id = ?").run(deviceId);
+      db.prepare("delete from activities where device_id = ?").run(deviceId);
     },
 
     /** Forgets a token Apple no longer delivers to. The phone stays paired. */
@@ -1437,12 +1900,10 @@ export function openStore(home: string) {
 
     /** Keeps how this server is known to the relay, readable only by the server's user account. */
     setMachine(machine: Machine): void {
-      writeFileSync(machinePath, JSON.stringify(machine), { mode: 0o600 });
+      machineFile.write(machine);
     },
 
-    machine(): Machine | undefined {
-      return existsSync(machinePath) ? (JSON.parse(readFileSync(machinePath, "utf8")) as Machine) : undefined;
-    },
+    machine,
 
     close(): void {
       db.close();

@@ -59,6 +59,7 @@ struct Phone: Decodable, Identifiable {
   let pairedAt: Double
   /// `phone`, or `desktop` for the desktop app.
   let kind: String
+  let remote: Bool?
 }
 
 /// A pairing code, as the server's `pair --json` command makes it.
@@ -215,7 +216,7 @@ enum SignIn {
 
   /// Reads the paired phones, which leave out the desktop app.
   func readPhones() async {
-    if let devices: [Phone] = try? Self.decode(await command(["devices", "--json"])) { phones = devices.filter { $0.kind == "phone" } }
+    if let devices: [Phone] = try? Self.decode(await command(["devices", "--json"])) { phones = devices.filter { $0.kind == "phone" || $0.remote == true } }
   }
 
   /// Looks whether the server answers on its port, by asking the server itself. A server with no address yet has its state read, which is where an address shows.
@@ -319,6 +320,13 @@ enum SignIn {
   func pair() async throws -> Pairing {
     guard let person else { throw Failed(errorDescription: "Set up Sidebots first.") }
     return try Self.decode(await command(["pair", person.name, "--json"]))
+  }
+
+  /// The server as quick capture asks it, with a key of its own.
+  func captureClient() async throws -> SidebotsClient {
+    guard let person else { throw Failed(errorDescription: "Set up Sidebots first.") }
+    let file = URL.applicationSupportDirectory.appending(path: "\(Bundle.main.bundleIdentifier ?? "app.sidebots.mac")/quick-capture.json")
+    return try await CapturePairing(file: file, port: Self.port, command: { try await self.command($0) }).client(for: person.name)
   }
 
   func remove(_ phone: Phone) async throws {

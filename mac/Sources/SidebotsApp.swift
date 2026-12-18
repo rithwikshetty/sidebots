@@ -18,6 +18,7 @@ import SwiftUI
 @MainActor @Observable final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   let server = Server()
   @ObservationIgnored private(set) lazy var updater = Updater(server: server)
+  @ObservationIgnored private(set) lazy var capture = QuickCapture { [server] in try await server.captureClient() }
   private(set) var openAtLogin = SMAppService.mainApp.status == .enabled
   /// Whether the app has Full Disk Access, as it was when the panel last opened.
   private(set) var fullDiskAccess = FullDiskAccess.granted
@@ -46,10 +47,11 @@ import SwiftUI
     terminating?.resume()
     server.start()
     _ = updater
+    capture.listen { [weak self] in self?.showCapture() }
     // The menu bar panel is a window of the system's making, which becomes the key window each time it opens. It shows the server as it stands then.
     NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] opened in
       MainActor.assumeIsolated {
-        guard let self, let window = opened.object as? NSWindow, !self.windows.values.contains(window) else { return }
+        guard let self, let window = opened.object as? NSWindow, !(window is CapturePanel), !self.windows.values.contains(window) else { return }
         self.fullDiskAccess = FullDiskAccess.granted
         Task {
           await self.server.refresh()
@@ -135,6 +137,19 @@ import SwiftUI
     }
   }
 
+  /// Opens the quick capture panel, or closes it, or opens setup for someone not set up yet.
+  func showCapture() {
+    if server.person != nil {
+      capture.panel.toggle()
+    } else if !server.failed, server.status != nil {
+      showSetup()
+    }
+  }
+
+  func setCapture(_ on: Bool) {
+    capture.turn(on: on) { [weak self] in self?.showCapture() }
+  }
+
   func setOpenAtLogin(_ on: Bool) {
     try? on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
     openAtLogin = SMAppService.mainApp.status == .enabled
@@ -173,20 +188,20 @@ import SwiftUI
 
 /**
  * The panel under the menu bar icon, laid out as the system's own menu bar
- * panels are: whether phones can reach this computer at the top, then Open Sidebots, which opens the window with the chats, then the paired
- * phones with a way to pair another, then how the agents sign in to each provider
+ * panels are: whether phones can reach this computer at the top, then Open Sidebots, which opens the window with the chats, and Quick capture, then the paired
+ * phones and other computers with a way to pair another, then how the agents sign in to each provider
  * the person has set up, or that its program is missing from this Mac, with a way to set up one they haven't, the API key voice
  * calls bill, a way to turn on Full Disk Access while the app hasn't it, and Open at login,
- * Share usage counts, Check for updates and Quit at the foot. When the server can't start, the panel says so in place of the phones and
+ * Quick capture's keys, Share usage counts, Check for updates and Quit at the foot. When the server can't start, the panel says so in place of the phones and
  * providers, with a way to its log. Rows light up under the pointer.
- * A phone's row asks before it unpairs the phone, since the phone needs a new code to pair again.
+ * A paired device's row asks before it unpairs the device, since the device needs a new code or link to pair again.
  */
 struct MenuContent: View {
   let app: AppDelegate
   let server: Server
-  /// The phone whose row asks whether to remove it.
+  /// The phone or computer whose row asks whether to remove it.
   @State private var removing: Phone.ID?
-  /// The phone the server couldn't remove, and why.
+  /// The phone or computer the server couldn't remove, and why.
   @State private var problem: (phone: Phone.ID, words: String)?
 
   var body: some View {
@@ -196,14 +211,15 @@ struct MenuContent: View {
         Divider().padding(.vertical, 6)
         if DesktopApp.bundled {
           PanelRow(symbol: "macwindow", title: "Open Sidebots", action: { DesktopApp.open() })
-          Divider().padding(.vertical, 6)
         }
-        heading("Phones")
+        PanelRow(symbol: "square.and.pencil", title: "Quick capture", detail: app.capture.taken ? "Another app has ⌥Space" : nil, shortcut: app.capture.on && !app.capture.taken ? "⌥Space" : nil, action: app.showCapture)
+        Divider().padding(.vertical, 6)
+        heading(server.phones.contains { $0.remote == true } ? "Phones and computers" : "Phones")
         if server.phones.isEmpty {
           Text("No phones yet").font(.callout).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.vertical, 4)
         }
         ForEach(server.phones) { phone in
-          PanelRow(symbol: "iphone", title: phone.name, detail: detail(phone), warning: problem?.phone == phone.id) {
+          PanelRow(symbol: phone.remote == true ? "desktopcomputer" : "iphone", title: phone.name, detail: detail(phone), warning: problem?.phone == phone.id) {
             if removing == phone.id {
               Button("Remove", role: .destructive) { remove(phone) }.controlSize(.small)
             } else {
@@ -268,6 +284,13 @@ struct MenuContent: View {
       .controlSize(.mini)
       .padding(.horizontal, 10)
       .padding(.vertical, 5)
+      Toggle(isOn: Binding(get: { app.capture.on }, set: { app.setCapture($0) })) {
+        Text("Quick capture with ⌥Space")
+      }
+      .toggleStyle(.switch)
+      .controlSize(.mini)
+      .padding(.horizontal, 10)
+      .padding(.vertical, 5)
       Toggle(isOn: Binding(get: { server.counting }, set: { on in Task { await server.setCounting(on) } })) {
         Text("Share usage counts")
       }
@@ -319,11 +342,11 @@ struct MenuContent: View {
     }
   }
 
-  /// What a phone's row says under its name: when it paired, which tells apart two phones of one name. A row that asks whether to remove its phone says what removing costs, and one whose phone the server couldn't remove says why.
+  /// What a phone's or computer's row says under its name: when it paired, which tells apart two of one name. A row that asks whether to remove it says what removing costs, and one the server couldn't remove says why.
   private func detail(_ phone: Phone) -> String {
-    if removing == phone.id { return "It will need a new code" }
+    if removing == phone.id { return "It will need a new \(phone.remote == true ? "link" : "code")" }
     if let problem, problem.phone == phone.id { return problem.words }
-    return "Paired \(Date(timeIntervalSince1970: phone.pairedAt / 1000).formatted(date: .abbreviated, time: .shortened))"
+    return "\(phone.remote == true ? "Computer, paired" : "Paired") \(Date(timeIntervalSince1970: phone.pairedAt / 1000).formatted(date: .abbreviated, time: .shortened))"
   }
 
   private func remove(_ phone: Phone) {

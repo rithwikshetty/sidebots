@@ -1,6 +1,7 @@
-import { BellOff, CalendarClock, ChevronDown, Ellipsis, Sparkles } from "lucide-react";
+import { BellOff, CalendarClock, ChevronDown, Ellipsis, Globe, Pin, Sparkles } from "lucide-react";
 import { avatarStateOf, type AgentWithLatest } from "@server/contract.ts";
 import { problem } from "../lib/alerts.ts";
+import { useActiveComputer } from "../lib/computers.ts";
 import { cn } from "../lib/cn.ts";
 import { freshStart, useOnline } from "../lib/store.ts";
 import { closePanel, openPanel, usePanel } from "../lib/view.ts";
@@ -13,14 +14,17 @@ import { CallControls } from "./CallControls.tsx";
 
 /**
  * The top of a chat: the agent's avatar acting out how it is, and its name,
- * which open the agent in the panel, the voice call with it, and a menu of
- * what can be done to it: a fresh start, mute, hide and delete.
+ * which open the agent in the panel, its browser, the voice call with it, and a menu of
+ * what can be done to it: its pinned messages, a fresh start, mute, hide and
+ * delete.
  */
 export function ChatBar({ agent }: { agent: AgentWithLatest }) {
   const online = useOnline();
+  const computer = useActiveComputer();
   const state = avatarStateOf(agent);
   const panel = usePanel();
   const jobs = panel?.kind === "agent" && panel.agentId === agent.id && panel.tab === "jobs";
+  const browser = panel?.kind === "browser";
   return (
     <TopBar>
       <button
@@ -39,6 +43,16 @@ export function ChatBar({ agent }: { agent: AgentWithLatest }) {
       </button>
       <div className="flex-1" />
       <CallControls agent={agent} online={online} />
+      {computer?.host ? null : (
+        <IconButton
+          icon={Globe}
+          label="Browser"
+          aria-expanded={browser}
+          onClick={() => (browser ? closePanel() : openPanel({ kind: "browser", agentId: agent.id }))}
+          className={cn(browser && "text-tint-ink")}
+          data-testid="chat-browser"
+        />
+      )}
       <Button
         variant="ghost"
         aria-expanded={jobs}
@@ -53,6 +67,7 @@ export function ChatBar({ agent }: { agent: AgentWithLatest }) {
         align="end"
         trigger={<IconButton icon={Ellipsis} label="Chat menu" data-testid="chat-menu" />}
         entries={[
+          { label: "Pinned messages", icon: Pin, onSelect: () => openPanel({ kind: "pins", agentId: agent.id }) },
           {
             label: "Fresh start",
             note: "Clears what the agent has in mind. Your chat and its memory stay.",

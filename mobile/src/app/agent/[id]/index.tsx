@@ -2,10 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
-import { AudioLines, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, NotebookText, Pencil, Play, Plus, Square, Trash2 } from "lucide-react-native";
+import { AudioLines, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, NotebookText, Pencil, Play, Square, Trash2 } from "lucide-react-native";
 import { JOB_RUN, USAGE_DAYS, scheduleWords, type About, type AgentWithLatest, type Job, type Logo, type Message } from "@server/contract";
+import { groupFacts } from "@client/commitments";
 import { MAC_ONLY, startingAccess, withAccess } from "@client/connections";
-import { agenda, conditionWords, nextWords } from "@client/jobs";
+import { agenda, conditionWords, nextWords, openWords } from "@client/jobs";
 import { WORK } from "@client/suggestions";
 import { listTime } from "@client/time";
 import { COST_NOTE, KINDS, dollars, usedBy } from "@client/usage";
@@ -17,14 +18,14 @@ import { ColorPicker } from "@/components/ColorPicker";
 import { FadingText } from "@/components/FadingText";
 import { IconButton } from "@/components/IconButton";
 import { ModelButton } from "@/components/ModelButton";
-import { Section, SectionTitle } from "@/components/Section";
+import { AddButton, Section, SectionTitle } from "@/components/Section";
 import { SheetDone, SheetEdits, TYPING_SCROLL } from "@/components/SheetBar";
 import { TextButton } from "@/components/TextButton";
 import { confirmDelete, confirmDeleteJob, problem } from "@/lib/alerts";
 import { useToday } from "@/lib/layout";
 import { HIDE, MOVE, POP_IN, SHOW } from "@/lib/motion";
 import { openChat } from "@/lib/push";
-import { answerAsk, changeAgent, loadAbout, loadConnections, loadUsage, runJob, saveJob, useAbout, useAgent, useChatColor, useConnections, useUsage, type AgentChanges } from "@/lib/state";
+import { answerAsk, changeAgent, loadAbout, loadConnections, loadFacts, loadUsage, runJob, saveJob, useAbout, useAgent, useChatColor, useConnections, useFacts, useOnline, useUsage, type AgentChanges } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
 const TABS = { jobs: "Jobs", work: "Work", memory: "Memory", settings: "Settings" } as const;
@@ -262,9 +263,15 @@ function WorkTab({ work }: { work: Message[] }) {
   );
 }
 
+/** What the agent works from: its instructions, what all the person's agents know, with the facts among that, and its own memories. */
 function MemoryTab({ agentId, about }: { agentId: string; about: About }) {
   const theme = useTheme();
   const router = useRouter();
+  const facts = useFacts();
+  const online = useOnline();
+  useEffect(() => {
+    if (online) loadFacts().catch(() => undefined);
+  }, [online]);
   return (
     <>
       <Section title="Instructions">
@@ -284,6 +291,32 @@ function MemoryTab({ agentId, about }: { agentId: string; about: About }) {
           <ChevronRight size={18} color={theme.ink2} />
         </Pressable>
       </Section>
+
+      {facts ? (
+        <Animated.View entering={SHOW} layout={MOVE}>
+          <Section
+            title="Facts"
+            action={<AddButton label="New fact" onPress={() => router.push("/fact")} />}
+            note={facts.length ? "All your agents know these, and add to them as you talk." : "Nothing yet. Your agents save what they learn about you here, for all of them to use."}>
+            {groupFacts(facts).map((group) => (
+              <Animated.View key={group.category} entering={SHOW} exiting={HIDE} layout={MOVE}>
+                <SectionTitle style={[styles.group, { color: theme.ink2 }]}>{group.title}</SectionTitle>
+                {group.items.map((fact) => (
+                  <Animated.View key={fact.id} entering={SHOW} exiting={HIDE} layout={MOVE}>
+                    <Pressable onPress={() => router.push({ pathname: "/fact", params: { id: fact.id } })} accessibilityRole="button" accessibilityHint="Edits this fact" style={({ pressed }) => [styles.row, styles.fact, pressed && styles.pressed]}>
+                      <View style={styles.rowText}>
+                        <Text style={[styles.rowNote, { color: theme.ink2 }]}>{fact.key}</Text>
+                        <Text numberOfLines={4} style={[styles.rowTitle, { color: theme.ink }]}>{fact.value}</Text>
+                      </View>
+                      <ChevronRight size={18} color={theme.ink2} />
+                    </Pressable>
+                  </Animated.View>
+                ))}
+              </Animated.View>
+            ))}
+          </Section>
+        </Animated.View>
+      ) : null}
 
       <Section title="Memory" note={about.memories.length ? "Only this agent reads these." : "What this agent learns as you chat appears here."}>
         {about.memories.map((memory) => (
@@ -337,10 +370,7 @@ function JobsTab({ agentId, jobs }: { agentId: string; jobs: Job[] }) {
     <>
       <View style={styles.heading}>
         <SectionTitle style={styles.schedule}>Schedule</SectionTitle>
-        <Pressable onPress={() => router.push({ pathname: "/job", params: { agent: agentId } })} accessibilityRole="button" style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
-          <Plus size={18} color={theme.tintInk} />
-          <Text style={[styles.link, { color: theme.tintInk }]}>New job</Text>
-        </Pressable>
+        <AddButton label="New job" onPress={() => router.push({ pathname: "/job", params: { agent: agentId } })} />
       </View>
       {!jobs.length ? <Text style={[styles.empty, { color: theme.ink2 }]}>Schedule a reminder or a regular check.</Text> : null}
       {agenda(jobs, today).map((group) => (
@@ -389,7 +419,8 @@ function JobRow({ job, timed, first, last, expanded, onPress, disabled, onRun, o
   const schedule = scheduleWords(job.schedule);
   const cadence = job.schedule.type === "once" ? "Once" : schedule.split(" at ")[0];
   const note = failed && job.enabled ? job.last_run_error || JOB_RUN.failed : timed ? cadence : schedule;
-  const condition = conditionWords(job);
+  // What waits for the job shows beside its schedule once the row is open.
+  const condition = conditionWords(job) ?? (expanded ? null : openWords(job));
   const time = timed && job.next_at !== null ? new Date(job.next_at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : null;
   const stacked = fontScale > 1.35 || width / fontScale < 365;
   const timeWidth = stacked ? 0 : Math.ceil(46 * fontScale);
@@ -458,6 +489,7 @@ const styles = StyleSheet.create({
   nameField: { alignSelf: "stretch", minHeight: 50, paddingVertical: 10, borderRadius: 14, borderCurve: "continuous", paddingHorizontal: 16, fontSize: 22, fontWeight: "600", textAlign: "center" },
   row: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 14, minHeight: 50 },
   compact: { paddingVertical: 8 },
+  fact: { paddingVertical: 10 },
   rowText: { flex: 1, gap: 3 },
   rowTitle: { fontSize: 16, lineHeight: 21 },
   rowNote: { fontSize: 14, lineHeight: 19 },

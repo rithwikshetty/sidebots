@@ -5,7 +5,9 @@ import { askOutcome } from "@client/messages.ts";
 import type { Stacked } from "@client/suggestions.ts";
 import { problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
+import { useActiveComputer, useActiveName } from "../lib/computers.ts";
 import { answerAsk, connect, useAgent, useConnections } from "../lib/store.ts";
+import { openPanel } from "../lib/view.ts";
 import { Avatar } from "../ui/Avatar.tsx";
 import { BrandLogo } from "../ui/BrandLogo.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -72,8 +74,8 @@ export function AskCard({ question, from, place }: { question: Question; from?: 
           </span>
         ) : null}
       </div>
-      {question.facts.map(([label, value]) => (
-        <p key={label} className="text-sm">
+      {question.facts.map(([label, value], index) => (
+        <p key={index} className="text-sm">
           <span className="text-ink2">{label}</span>
           <span className="ml-2">{value}</span>
         </p>
@@ -97,10 +99,12 @@ export function AskCard({ question, from, place }: { question: Question; from?: 
  * app's sign-in, and the agent goes on once they have signed in. A
  * suggestion has Not now and Start, or Connect when its work needs an app the
  * person hasn't signed in to, and once started its foot says where its work
- * stands. A choice or
- * a private request has a field to answer in, and Skip.
+ * stands. One that hands the person the shared browser opens it, and has Hand
+ * back and Skip. A choice or a private request has a field to answer in, and
+ * Skip.
  */
 export function AskAnswer({ message, ask }: { message: Message; ask: Ask }) {
+  const computer = useActiveComputer();
   const [sending, setSending] = useState(false);
   const { question } = message;
   const connection = question?.connection;
@@ -138,6 +142,26 @@ export function AskAnswer({ message, ask }: { message: Message; ask: Ask }) {
       </div>
     );
   }
+  if (question?.takeover) {
+    return (
+      <div className="mt-2 flex flex-wrap gap-2" data-testid="ask-answers">
+        {computer?.host ? (
+          <p className="w-full text-sm text-ink2">Open Sidebots on {computer.machine} to use the browser, then hand it back.</p>
+        ) : (
+          <Button size="lg" onClick={() => openPanel({ kind: "browser", agentId: message.agent_id })} className="bg-field shadow-none hover:bg-hover">
+            <Globe aria-hidden className="size-4" />
+            Open browser
+          </Button>
+        )}
+        <Button size="lg" variant="primary" onClick={() => answer(true)} disabled={sending} className="bg-chat">
+          Hand back
+        </Button>
+        <Button size="lg" variant="ghost" onClick={() => answer(false)} disabled={sending} className="text-ink2">
+          Skip
+        </Button>
+      </div>
+    );
+  }
   return (
     <div className="mt-2 flex flex-wrap gap-2" data-testid="ask-answers">
       <Button size="lg" onClick={() => answer(false)} disabled={sending} className="min-w-28 rounded-full bg-field shadow-none hover:bg-hover">
@@ -151,6 +175,7 @@ export function AskAnswer({ message, ask }: { message: Message; ask: Ask }) {
 }
 
 function AnswerField({ question, sending, answer }: { question: Question; sending: boolean; answer: (value: AskReply) => void }) {
+  const computer = useActiveName();
   const [text, setText] = useState("");
   const secret = question.kind === "secret";
   const placeholder = secret ? "Private value" : "Type another answer";
@@ -167,7 +192,7 @@ function AnswerField({ question, sending, answer }: { question: Question; sendin
   return (
     <div className="mt-2 flex max-w-md flex-col gap-2" data-testid="ask-answers">
       {secret ? (
-        <p className="text-sm text-ink2">This stays out of chat. The agent can read it in a temporary file on this computer until this turn ends.</p>
+        <p className="text-sm text-ink2">{`This stays out of chat. The agent can read it in a temporary file on ${computer} until this turn ends.`}</p>
       ) : question.options?.map((choice) => (
         <Button key={choice} disabled={sending} onClick={() => answer({ choice })} className="h-auto min-h-9 justify-start rounded-lg py-2 text-left wrap-anywhere whitespace-normal">
           {choice}

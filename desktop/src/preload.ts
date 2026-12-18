@@ -2,7 +2,7 @@
 // them `window.desktop`: the few things the window may ask of the main process.
 
 import { contextBridge, ipcRenderer } from "electron";
-import { CHANNELS, type Connection, type Desktop, type DictationStatus, type MenuAction, type OpenChat, type Startup } from "./bridge.ts";
+import { CHANNELS, type BrowserState, type Connection, type Desktop, type DictationStatus, type MenuAction, type NoticeAnswer, type OpenChat, type Startup } from "./bridge.ts";
 
 const startup = ipcRenderer.sendSync(CHANNELS.readStartup) as Startup;
 let fullScreen = startup.fullScreen;
@@ -44,21 +44,31 @@ const desktop: Desktop = {
   onConnection: (listener) => hear<Connection>(CHANNELS.changeConnection, listener),
   retry: () => ask(CHANNELS.retryConnection),
   openSetup: () => ask(CHANNELS.openSetup),
+  computers: () => ask(CHANNELS.computers),
+  addComputer: (link) => ask(CHANNELS.addComputer, link),
+  switchComputer: (id) => ask(CHANNELS.switchComputer, id),
+  removeComputer: (id, untold) => ask(CHANNELS.removeComputer, id, untold),
   phones: () => ask(CHANNELS.listPhones),
   pairPhone: () => ask(CHANNELS.pairPhone),
   removePhone: (id) => ask(CHANNELS.removePhone, id),
-  dictate: () => ask(CHANNELS.dictate),
+  dictate: (note) => ask(CHANNELS.dictate, note),
   onDictationStatus: (listener) => hear<DictationStatus>(CHANNELS.dictationStatus, listener),
   stopDictation: () => ipcRenderer.send(CHANNELS.stopDictation),
   cancelDictation: () => ipcRenderer.send(CHANNELS.cancelDictation),
+  browser: () => ask(CHANNELS.readBrowser),
+  onBrowser: (listener) => hear<BrowserState>(CHANNELS.changeBrowser, listener),
+  placeBrowser: (place) => ipcRenderer.send(CHANNELS.placeBrowser, place),
+  moveBrowser: (move) => ask(CHANNELS.moveBrowser, move),
   signIn: (url, redirect) => ask(CHANNELS.signIn, url, redirect),
   cancelSignIn: () => ipcRenderer.send(CHANNELS.cancelSignIn),
   openExternal: (url) => ask(CHANNELS.openExternal, url),
   openFile: (agentId, path) => ask(CHANNELS.openFile, agentId, path),
   saveFile: (agentId, path, edited) => ask(CHANNELS.saveFile, agentId, path, edited),
+  chooseFolder: () => ask(CHANNELS.chooseFolder),
   notify: (notice) => ipcRenderer.send(CHANNELS.showNotice, notice),
   clearNotices: (unread) => ipcRenderer.send(CHANNELS.clearNotices, unread),
   onOpenChat: (listener) => hear<OpenChat>(CHANNELS.openChat, listener),
+  onAnswerNotice: (listener) => hear<NoticeAnswer>(CHANNELS.answerNotice, listener),
   setBadge: (count) => ipcRenderer.send(CHANNELS.setBadge, count),
   onMenu: (listener) => hear<MenuAction>(CHANNELS.runMenu, listener),
 };

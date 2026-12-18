@@ -84,9 +84,9 @@ function passedOn(request: Headers): Headers {
 }
 
 /** The server's address for a request under `/api/`, or nothing for any other. The path is set on the server's own address, so no path can name another host. */
-export function apiAddress(url: URL, port: number): string | undefined {
+export function apiAddress(url: URL, port: number | URL): string | undefined {
   if (url.host !== "app" || !url.pathname.startsWith("/api/")) return undefined;
-  const address = new URL(`http://127.0.0.1:${port}`);
+  const address = new URL(typeof port === "number" ? `http://127.0.0.1:${port}` : port.origin);
   address.pathname = url.pathname.slice("/api".length);
   address.search = url.search;
   return address.href;
@@ -105,8 +105,9 @@ const AGENT_ID = /^[\w-]+$/;
 const ATTACHMENT = /^attachments\/[\w-][\w.-]*$/;
 
 /** The server's address for a file an agent sent, from its path in the agent's folder, or nothing when it isn't one. */
-export function attachmentAddress(port: number, agentId: string, path: string): string | undefined {
-  return AGENT_ID.test(agentId) && ATTACHMENT.test(path) ? `http://127.0.0.1:${port}/agents/${agentId}/${path}` : undefined;
+export function attachmentAddress(port: number | URL, agentId: string, path: string): string | undefined {
+  const origin = typeof port === "number" ? `http://127.0.0.1:${port}` : port.origin;
+  return AGENT_ID.test(agentId) && ATTACHMENT.test(path) ? `${origin}/agents/${agentId}/${path}` : undefined;
 }
 
 /**
@@ -123,7 +124,7 @@ export function attachmentName(path: string): string | undefined {
 }
 
 /** The server's address for the page at `sidebots-page://page/<agent>/<attachment path>`, or nothing when it names no `.html` attachment. */
-export function pageAddress(url: URL, port: number): string | undefined {
+export function pageAddress(url: URL, port: number | URL): string | undefined {
   const [, agentId, ...path] = url.pathname.split("/");
   if (url.host !== "page" || !agentId || !/\.html$/i.test(url.pathname)) return undefined;
   return attachmentAddress(port, agentId, path.join("/"));
@@ -214,6 +215,7 @@ export function windowPolicy(devServer?: string): string {
     `script-src 'self'${devServer ? " 'unsafe-inline'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
+    "media-src 'self' blob:",
     `connect-src 'self'${devServer ? ` ${devServer} ${devServer.replace(/^http/, "ws")}` : ""}`,
     `frame-src ${PAGE_SCHEME}:`,
     "object-src 'none'",
@@ -263,7 +265,7 @@ const TOKENS_KEPT = 256;
  * the app looks at its connection again.
  */
 export function createHandlers({ port, key, fetch, files, devServer, trouble }: {
-  port: number;
+  port: number | URL;
   key: () => string | undefined;
   fetch: (url: string, init: RequestInit & { duplex?: "half" }) => Promise<Response>;
   files: string;

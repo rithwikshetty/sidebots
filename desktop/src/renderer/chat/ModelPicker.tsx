@@ -6,6 +6,7 @@ import { Check, ChevronDown, Gauge, Zap } from "lucide-react";
 import { useState, type RefObject } from "react";
 import { PROVIDERS, catalogFor, effortMoved, runsFast, selectionWords, type AgentWithLatest, type Logo, type Offered, type Provider } from "@server/contract.ts";
 import { cn } from "../lib/cn.ts";
+import { useActiveName } from "../lib/computers.ts";
 import { loadUsage, useCatalogs, useUsage, type AgentChanges } from "../lib/store.ts";
 import { BrandLogo } from "../ui/BrandLogo.tsx";
 import { Segmented } from "../ui/Segmented.tsx";
@@ -41,6 +42,7 @@ const SPEEDS = {
  * leaves the person at `returnTo`, where they write.
  */
 export function ModelPicker({ agent, onSet, returnTo }: { agent: AgentWithLatest; onSet: (changes: AgentChanges) => void; returnTo: RefObject<HTMLElement | null> }) {
+  const computer = useActiveName();
   const catalogs = useCatalogs();
   const own: Offered = { ...PROVIDERS[agent.provider], ...catalogs[agent.provider] };
   const [modelName, effortName] = selectionWords(agent, undefined, catalogs);
@@ -109,7 +111,7 @@ export function ModelPicker({ agent, onSet, returnTo }: { agent: AgentWithLatest
                         <Options label={`${name} models`} options={models} value={provider === agent.provider ? agent.model : undefined} onPick={(model) => pick(provider, model)} logo={PROVIDERS[provider].logo} />
                       ) : (
                         <p className="px-2.5 pt-3 text-sm text-ink2" data-testid="not-set-up">
-                          {name} isn't set up on this computer. Set it up from Sidebots in the menu bar.
+                          {`${name} isn't set up on ${computer}. Set it up ${computer === "this computer" ? "from Sidebots in the menu bar" : "there"}.`}
                         </p>
                       )}
                     </Tabs.Panel>

@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { Laptop } from "lucide-react-native";
 import { FadingText } from "@/components/FadingText";
@@ -18,15 +18,15 @@ export function Computer() {
   const behind = useBehind();
   // The name stays while the screens change over a device that just disconnected.
   const name = useMachine();
-  const kept = useRef(name);
-  if (name) kept.current = name;
+  const [kept, keep] = useState(name);
+  if (name && name !== kept) keep(name);
   const reached = online && !behind;
   return (
     <>
       <Laptop size={22} strokeWidth={2} color={theme.ink} />
       <View style={styles.text}>
         <Text style={[styles.name, { color: theme.ink }]} numberOfLines={2}>
-          {kept.current ?? "Your computer"}
+          {kept ?? "Your computer"}
         </Text>
         <View style={styles.status}>
           <View style={[styles.dot, { backgroundColor: reached ? theme.ok : theme.ink2 }]} />

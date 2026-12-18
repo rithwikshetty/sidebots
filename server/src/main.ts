@@ -16,7 +16,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { serve } from "@hono/node-server";
 import qrcode from "qrcode-terminal";
-import { openStore, type Person } from "./store.ts";
+import { PORT, openStore, type Person } from "./store.ts";
+import { keychainKey } from "./secrets.ts";
 import { CONTRACT_HEADER, GOOGLE_CLIENT, PROVIDERS, avatarStateOf, type Provider } from "./contract.ts";
 import { createConnections } from "./connections.ts";
 import { addFirstAgent, createQueue, timeWords } from "./runner.ts";
@@ -30,8 +31,8 @@ import { startTunnel } from "./tunnel.ts";
 import { keepMacAwake } from "./awake.ts";
 
 const home = process.env.SIDEBOTS_HOME ?? join(homedir(), ".sidebots");
-const port = Number(process.env.PORT ?? 4317);
-const store = openStore(home);
+// On a Mac, what signs people in is sealed with a key in the login Keychain. A Mac nobody logs in to, whose Keychain stays locked, turns that off.
+const store = openStore(home, process.platform === "darwin" && process.env.SIDEBOTS_KEYCHAIN !== "off" ? keychainKey(home) : undefined);
 const { values: options, positionals } = parseArgs({
   args: process.argv.slice(3),
   options: { host: { type: "string" }, days: { type: "string" }, brief: { type: "string" }, remove: { type: "boolean" }, json: { type: "boolean" } },
@@ -133,7 +134,7 @@ if (process.argv[2] === "pair") {
     process.exit(1);
   }
   const person = personNamed(positionals[0]);
-  const { code, expiresAt } = store.addPairing(person.id, life);
+  const { code, expiresAt } = store.addPairing(person.id, life, host === `127.0.0.1:${PORT}`);
   const link = `sidebots://pair?host=${encodeURIComponent(host)}&code=${code}`;
   if (options.json) {
     console.log(JSON.stringify({ link, expires_at: expiresAt }));
@@ -141,7 +142,7 @@ if (process.argv[2] === "pair") {
   }
   qrcode.generate(link, { small: true });
   console.log(link);
-  console.log(`Scan the code in Sidebots on ${person.name}'s phone, or enter the link there. It pairs one phone, within ${days === undefined ? "ten minutes" : days === 1 ? "a day" : `${days} days`}.`);
+  console.log(`Scan the code on ${person.name}'s phone or paste the link in Sidebots. It pairs one device, within ${days === undefined ? "ten minutes" : days === 1 ? "a day" : `${days} days`}.`);
   process.exit(0);
 }
 
@@ -236,16 +237,26 @@ if (process.argv[2] === "sign-in" || process.argv[2] === "signed-in") {
   }
 }
 
-if (process.argv[2] === "status") {
+if (process.argv[2] === "status" || process.argv[2] === "unseal") {
   // Sidebots names its contract version on every answer, refusals included. The address refuses a request with no `Authorization` header before it reaches the server.
   const answers = (origin: string) =>
     fetch(`${origin}/status`, { headers: { Authorization: "Bearer status" }, signal: AbortSignal.timeout(5000) }).then(
       (response) => response.headers.has(CONTRACT_HEADER),
       () => false,
     );
+  const running = await answers(`http://127.0.0.1:${PORT}`);
+  if (process.argv[2] === "unseal") {
+    if (running) {
+      console.error("Quit Sidebots and stop its server before unsealing its files.");
+      process.exit(1);
+    }
+    store.secureSecrets(false);
+    console.log("The secret files in " + home + " are readable by this account without the Keychain.");
+    process.exit(0);
+  }
   const address = store.machine()?.address ?? null;
   const status = {
-    running: await answers(`http://127.0.0.1:${port}`),
+    running,
     address,
     // Whether any agent has a turn queued or running, in its chat or beside it, which an update waits for before it restarts the server.
     working: store.people().some((person) => store.agentsFor(person.id).some((agent) => avatarStateOf(agent) === "working")),
@@ -267,7 +278,7 @@ if (process.argv[2] === "status") {
     console.log(JSON.stringify(status));
     process.exit(0);
   }
-  console.log(status.running ? `Sidebots is running on port ${port}.` : `Sidebots isn't running on port ${port}.`);
+  console.log(status.running ? `Sidebots is running on port ${PORT}.` : `Sidebots isn't running on port ${PORT}.`);
   // Whether a phone reaches the server at its address, which leads to its port, so only a server that runs is asked there.
   if (address) console.log(status.running && (await answers(`https://${address}`)) ? `Phones reach it at ${address}.` : `Phones can't reach it at ${address}.`);
   console.log(`Its usage counts are ${status.counting ? "on" : "off"}.`);
@@ -280,8 +291,14 @@ if (process.argv[2] === "status") {
   process.exit(0);
 }
 
+try {
+  store.secureSecrets();
+} catch (error) {
+  console.error((error as Error).message);
+  process.exit(1);
+}
 store.installStarterAvatars(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "avatars"));
-// The client id a person's sign-in names. To a Google app it is the one Google gave the Sidebots app on the App Store, or the one a build of your own names. To Notion it is the address of the file on Sidebots' site that says what Sidebots is.
+// The client id a person's sign-in names. To a Google app it is the one Google gave the Sidebots app on the App Store, or the one a build of your own names. To Notion, and to a server a person added that reads such a file, it is the address of the file on Sidebots' site that says what Sidebots is.
 const connections = createConnections(store, {
   googleMac: process.env.SIDEBOTS_GOOGLE_MAC_CLIENT,
   google: process.env.SIDEBOTS_GOOGLE_CLIENT ?? GOOGLE_CLIENT,
@@ -300,7 +317,7 @@ if (process.argv[2] === "--with-parent") {
 // The relay gives the machine its address and tunnel, and passes notifications to Apple. `off` uses neither, for a server reached some other way.
 const relayOrigin = process.env.SIDEBOTS_RELAY ?? "https://relay.sidebots.app";
 if (relayOrigin !== "off") {
-  const toRelay = relay(store, relayOrigin, port, process.env.SIDEBOTS_VERSION);
+  const toRelay = relay(store, relayOrigin, PORT, process.env.SIDEBOTS_VERSION);
   startPush(store, toRelay.notify);
   const stopTunnel = startTunnel(store, toRelay.register, process.env.SIDEBOTS_CLOUDFLARED ?? "cloudflared");
   // `cloudflared` runs apart from the server, so it would outlive it. The server stops it as it exits, whatever ends it: a signal, an error, or its parent ending.
@@ -311,6 +328,6 @@ if (relayOrigin !== "off") {
 // The machine's name as its owner knows it. macOS keeps one apart from the network's name for the machine.
 const machine = process.platform === "darwin" ? execFileSync("scutil", ["--get", "ComputerName"], { encoding: "utf8" }).trim() : hostname();
 // Local only. The tunnel, or `tailscale serve`, brings the phone's requests here.
-serve({ fetch: createApi(store, queue, connections, machine, relayOrigin !== "off").fetch, hostname: "127.0.0.1", port }, () => {
-  console.log(`Sidebots is listening on http://127.0.0.1:${port}, with data in ${home}`);
+serve({ fetch: createApi(store, queue, connections, machine, relayOrigin !== "off").fetch, hostname: "127.0.0.1", port: PORT }, () => {
+  console.log(`Sidebots is listening on http://127.0.0.1:${PORT}, with data in ${home}`);
 });

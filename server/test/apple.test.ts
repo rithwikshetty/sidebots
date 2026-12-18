@@ -691,12 +691,12 @@ test("empty scheduled job checks persist account binding, mid-operation disconne
     const s1 = notionConns.signIn(person.id, "notion");
     const state1 = new URL(s1.url).searchParams.get("state")!;
     await notionConns.finish(person.id, "notion", `${s1.redirect}?code=c1&state=${state1}`);
-    const id1 = notionConns.allowedServers(person.id).notion;
+    const id1 = notionConns.serve(person.id).allowed().notion;
     const eventsBefore = connEvents;
     const s2 = notionConns.signIn(person.id, "notion");
     const state2 = new URL(s2.url).searchParams.get("state")!;
     await notionConns.finish(person.id, "notion", `${s2.redirect}?code=c2&state=${state2}`);
-    const id2 = notionConns.allowedServers(person.id).notion;
+    const id2 = notionConns.serve(person.id).allowed().notion;
     stopConnSub();
     assert.notEqual(id1, id2);
     assert.equal(connEvents, eventsBefore + 1);
@@ -740,7 +740,7 @@ test("empty scheduled job checks persist account binding, mid-operation disconne
     store.setConnection(person.id, "notion", { account: "Team", token: "ref-old", grant: "g1" }, undefined, true);
     const pendingConns = createConnections(store, { notion: "https://sidebots.app/oauth-client.json" }, () => releaseNotionToken.promise);
     let allowPending: ("notion" | "gmail")[] = ["notion"];
-    const pendingServers = pendingConns.servers(person.id, () => allowPending);
+    const pendingServers = pendingConns.serve(person.id, () => allowPending).servers();
     allowPending = ["gmail"];
     releaseNotionToken.resolve(Response.json({ access_token: "stale-notion-tok", expires_in: 3600, scope: "default" }));
     assert.deepEqual(await pendingServers, {});

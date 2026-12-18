@@ -2,8 +2,10 @@ import type { ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
+import { Computers } from "@/components/Computers";
+import { Section } from "@/components/Section";
 import { SetupButton, SetupPage } from "@/components/SetupPage";
-import { wasRemoved } from "@/lib/api";
+import { useComputers, wasRemoved } from "@/lib/api";
 import { useTheme } from "@/lib/theme";
 
 const ICON = 96;
@@ -15,11 +17,29 @@ const NUMBER_MAX_SCALE = 1.3;
  * What a phone that hasn't paired with a computer opens on: what Sidebots is, and
  * the two steps to pair, getting Sidebots for the computer and scanning the code its
  * Pair a phone shows. Its one button opens the scanner, which is when the phone asks for
- * the camera. A phone the computer removed says so here.
+ * the camera. A phone the computer removed says so here. One that has paired
+ * with other computers has those to switch to in place of the steps.
  */
 export default function Welcome() {
   const theme = useTheme();
   const router = useRouter();
+  const { computers, active } = useComputers();
+  const others = computers.filter((computer) => computer.id !== active);
+  const removed = wasRemoved() ? <Text style={[styles.removed, { color: theme.danger }]}>Your computer removed this phone. Scan a new code to pair again.</Text> : null;
+  if (others.length) {
+    return (
+      <SetupPage
+        art={<Image source={require("../../../assets/icon.png")} style={styles.icon} accessibilityIgnoresInvertColors />}
+        title="Sidebots"
+        lead="Choose another computer you've paired, or scan a code to pair one."
+        actions={<SetupButton onPress={() => router.push("/pair")}>Scan a code</SetupButton>}>
+        {removed}
+        <Section title="Your computers">
+          <Computers computers={others} />
+        </Section>
+      </SetupPage>
+    );
+  }
   return (
     <SetupPage
       art={<Image source={require("../../../assets/icon.png")} style={styles.icon} accessibilityIgnoresInvertColors />}
@@ -35,7 +55,7 @@ export default function Welcome() {
           Choose <Text style={[styles.strong, { color: theme.ink }]}>Pair a phone</Text> in its Settings, and scan the code.
         </Step>
       </View>
-      {wasRemoved() ? <Text style={[styles.removed, { color: theme.danger }]}>Your computer removed this phone. Scan a new code to pair again.</Text> : null}
+      {removed}
     </SetupPage>
   );
 }

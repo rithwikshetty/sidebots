@@ -1,12 +1,13 @@
 // What the window shows: the chat that is open, what the panel beside it
-// shows, Settings, the new agent dialog, search, and the sidebar, and each
-// time the person asks to write. It lives outside React, so a shortcut, a
+// shows, Settings, the new agent and commitment dialogs, search, and the
+// sidebar, and each time the person asks to write. It lives outside React, so a shortcut, a
 // menu item or a row anywhere can change it.
 // The sizes the person gives the sidebar and the panel, and whether the
 // sidebar is collapsed, are kept on this computer, with the chat that was
 // open. It also says whether the person is looking at a chat.
 
 import { useSyncExternalStore } from "react";
+import type { Commitment } from "@server/contract.ts";
 import { confirming, onConfirm } from "../ui/Confirm.tsx";
 import { onFocusChange, onResize, onVisibility } from "./window.ts";
 
@@ -16,20 +17,27 @@ export type AgentTab = "jobs" | "work" | "memory" | "settings";
 /**
  * What the panel at the right shows, always about one agent: a page it sent,
  * its pictures from one message starting at `index`, what it and another
- * agent said to each other, its page, or its instructions or one of its
- * memories. Its page opens on the requested job or tab, or the last tab used.
+ * agent said to each other, the messages pinned in its chat, its page, skills, browser, or its
+ * instructions or one of its memories. Its page opens on the requested job,
+ * fact or tab, or the last tab used.
  */
 export type PanelView =
   | { kind: "page"; agentId: string; path: string; title: string }
   | { kind: "images"; agentId: string; paths: string[]; index: number }
   | { kind: "exchange"; agentId: string; messageId: string }
-  | { kind: "agent"; agentId: string; tab?: AgentTab; jobId?: string }
-  | { kind: "note"; agentId: string; note: { kind: "instructions" } | { kind: "memory"; name: string } };
+  | { kind: "pins"; agentId: string }
+  | { kind: "agent"; agentId: string; tab?: AgentTab; jobId?: string; factId?: string }
+  | { kind: "note"; agentId: string; note: { kind: "instructions" } | { kind: "memory"; name: string } }
+  | { kind: "skills"; agentId: string }
+  | { kind: "browser"; agentId: string };
 
-export type SettingsSection = "usage" | "connections" | "phones" | "diagnostics" | "about";
+export type SettingsSection = "usage" | "connections" | "computers" | "phones" | "diagnostics" | "about";
 
 /** The open chat, and the message to scroll to and flash when it was opened at one. */
 export type OpenChat = { agentId: string; messageId?: string };
+
+/** The commitment the dialog is open on, or none for a new one. */
+export type OpenCommitment = { commitment?: Commitment };
 
 /** The sidebar's width in pixels: what it starts at, and the least and most it can be dragged to. */
 export const SIDEBAR = { initial: 236, least: 220, most: 420 };
@@ -51,6 +59,7 @@ type View = {
   panel: PanelView | null;
   settings: { section: SettingsSection } | null;
   newAgent: boolean;
+  commitment: OpenCommitment | null;
   searching: boolean;
   sidebar: { collapsed: boolean; width: number };
   panelWidth: number | undefined;
@@ -75,6 +84,7 @@ let view: View = {
   panel: null,
   settings: null,
   newAgent: false,
+  commitment: null,
   searching: false,
   sidebar: { collapsed: saved.sidebarCollapsed ?? false, width: saved.widths?.sidebar ?? SIDEBAR.initial },
   panelWidth: saved.widths?.panel,
@@ -107,10 +117,11 @@ function keep(): void {
 /**
  * Opens an agent's chat. With `messageId`, the chat scrolls to that message
  * and flashes it; each call is a new value, so opening the same message again
- * flashes it again. A panel about another agent closes.
+ * flashes it again. A panel about another agent closes, and so does one that
+ * lies over the chat as a sheet, which would cover the message.
  */
 export function openChat(agentId: string, messageId?: string): void {
-  const panel = view.panel?.agentId === agentId ? view.panel : null;
+  const panel = view.panel?.agentId === agentId && !(messageId && sheetOverChat()) ? view.panel : null;
   set({ chat: { agentId, messageId }, panel });
   keep();
 }
@@ -135,11 +146,16 @@ const tabs = new Map<string, AgentTab>();
 
 export function openPanel(panel: PanelView): void {
   if (panel.kind === "agent") {
-    const tab = panel.jobId ? "jobs" : panel.tab ?? tabs.get(panel.agentId) ?? "settings";
+    const tab = panel.jobId ? "jobs" : panel.factId ? "memory" : panel.tab ?? tabs.get(panel.agentId) ?? "settings";
     tabs.set(panel.agentId, tab);
     panel = { ...panel, tab };
   }
   set({ panel });
+}
+
+/** Shows the shared browser beside an agent's chat as the agent starts on it: while its chat is open, with room beside it and nothing else in the panel. */
+export function showBrowser(agentId: string): void {
+  if (view.chat?.agentId === agentId && !view.panel && !columns(window.innerWidth, view.sidebar).sheet) openPanel({ kind: "browser", agentId });
 }
 
 export function closePanel(): void {
@@ -158,12 +174,12 @@ function sheetOverChat(): boolean {
 /**
  * Brings the person to where they write: the open chat's message field takes
  * the cursor, and what lies over the chat closes, as Settings, the new agent
- * dialog and the panel as a sheet do. With no chat open there is nowhere to
- * write, and a confirm dialog waits for its answer first.
+ * and commitment dialogs and the panel as a sheet do. With no chat open there
+ * is nowhere to write, and a confirm dialog waits for its answer first.
  */
 export function write(): void {
   if (!view.chat || confirming()) return;
-  set({ settings: null, newAgent: false, panel: sheetOverChat() ? null : view.panel, writes: view.writes + 1 });
+  set({ settings: null, newAgent: false, commitment: null, panel: sheetOverChat() ? null : view.panel, writes: view.writes + 1 });
 }
 
 /** How many times the person has asked to write, which the open chat answers by giving its message field the cursor. */
@@ -194,6 +210,19 @@ export function closeNewAgent(): void {
 
 export function useNewAgent(): boolean {
   return useView((view) => view.newAgent);
+}
+
+/** Opens the commitment dialog, on `commitment` or on a new one. */
+export function openCommitment(commitment?: Commitment): void {
+  set({ commitment: { commitment } });
+}
+
+export function closeCommitment(): void {
+  set({ commitment: null });
+}
+
+export function useOpenCommitment(): OpenCommitment | null {
+  return useView((view) => view.commitment);
 }
 
 /** Opens search at the top of the sidebar, bringing the sidebar back when it is collapsed. */
@@ -252,12 +281,12 @@ export function usePanelWidth(): number | undefined {
 /**
  * Whether the person is looking at an agent's chat: they are at the computer,
  * the window can be seen and has focus, the chat is open, and nothing lies
- * over it, as Settings, the new agent dialog, a confirm dialog and the panel
- * as a sheet do. A chat left open in front of nobody, as when the person has
+ * over it, as Settings, the new agent and commitment dialogs, a confirm
+ * dialog and the panel as a sheet do. A chat left open in front of nobody, as when the person has
  * walked away or locked the screen, isn't looked at.
  */
 export function looking(agentId: string): boolean {
-  const covered = view.settings !== null || view.newAgent || confirming() || sheetOverChat();
+  const covered = view.settings !== null || view.newAgent || view.commitment !== null || confirming() || sheetOverChat();
   return window.desktop.present() && document.visibilityState === "visible" && document.hasFocus() && view.chat?.agentId === agentId && !covered;
 }
 

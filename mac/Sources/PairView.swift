@@ -2,7 +2,7 @@ import CoreImage.CIFilterBuiltins
 import SwiftUI
 
 /// The window with the QR code a phone scans to pair. It makes a new code when
-/// the last one runs out, and says when a phone has paired.
+/// the last one runs out, and says when a phone or another computer has paired.
 struct PairView: View {
   let server: Server
   let done: () -> Void
@@ -77,19 +77,19 @@ struct PairView: View {
     VStack(spacing: 14) {
       Image(systemName: "checkmark.circle.fill").font(.system(size: 52)).foregroundStyle(.green)
       Text("Paired with \(phone.name)").font(.title2.bold()).multilineTextAlignment(.center)
-      Text("Your agents are on your phone now. Sidebots keeps running in the menu bar, at the top of the screen.")
+      Text("Your agents are on \(phone.remote == true ? phone.name : "your phone") now. Sidebots keeps running in the menu bar, at the top of the screen.")
         .multilineTextAlignment(.center)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
       HStack {
-        Button("Pair another phone") { paired = nil }
+        Button(phone.remote == true ? "Pair another device" : "Pair another phone") { paired = nil }
         Button("Done", action: done).keyboardShortcut(.defaultAction)
       }
       .padding(.top, 4)
     }
   }
 
-  /// Keeps a fresh code on screen and watches for a phone to pair with it.
+  /// Keeps a fresh code on screen and watches for a phone or another computer to pair with it.
   private func watch() async {
     pairing = nil
     copied = false

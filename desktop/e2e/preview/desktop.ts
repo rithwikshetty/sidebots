@@ -15,11 +15,11 @@
 // `&behind=computer|app` for another version of the contract, for failed)
 // opens it in that connection.
 
-import { UPDATE, type Connection, type Desktop, type MenuAction, type OpenChat, type Phone, type PhonePairing } from "../../src/bridge.ts";
+import { UPDATE, type BrowserState, type Connection, type Desktop, type MenuAction, type NoticeAnswer, type OpenChat, type Phone, type PhonePairing } from "../../src/bridge.ts";
 
 type Preview = { person: string; machine: string; version: string };
 type Call = { name: string; args: unknown[]; at: number };
-type Listeners = { connection: Set<(connection: Connection) => void>; fullScreen: Set<(fullScreen: boolean) => void>; menu: Set<(action: MenuAction) => void>; openChat: Set<(chat: OpenChat) => void> };
+type Listeners = { browser: Set<(state: BrowserState) => void>; connection: Set<(connection: Connection) => void>; fullScreen: Set<(fullScreen: boolean) => void>; menu: Set<(action: MenuAction) => void>; answerNotice: Set<(answer: NoticeAnswer) => void>; openChat: Set<(chat: OpenChat) => void> };
 
 declare global {
   interface Window {
@@ -37,7 +37,7 @@ const record = (name: string, ...args: unknown[]) => {
   console.info(`[desktop] ${name}`, ...args);
 };
 
-const listeners: Listeners = { connection: new Set(), fullScreen: new Set(), menu: new Set(), openChat: new Set() };
+const listeners: Listeners = { browser: new Set(), connection: new Set(), fullScreen: new Set(), menu: new Set(), openChat: new Set(), answerNotice: new Set() };
 const listen = <T>(set: Set<(value: T) => void>, listener: (value: T) => void) => {
   set.add(listener);
   return () => void set.delete(listener);
@@ -64,6 +64,9 @@ async function ask<T>(path: string, body?: unknown): Promise<T> {
   return said;
 }
 
+// The preview has no page to show in the shared browser, only how it stands: `__desktop.emit("browser", { ...state })`.
+let browser: BrowserState = { url: "", title: "", loading: false, back: false, forward: false, failed: null, agentId: null, mine: false, reason: null, files: [] };
+
 let finishDictation: ((text: string | null) => void) | undefined;
 const dictationStatus = new Set<Parameters<Desktop["onDictationStatus"]>[0]>();
 
@@ -84,16 +87,27 @@ const desktop: Desktop = {
     listeners.connection.forEach((listener) => listener(connection));
   },
   openSetup: async () => record("openSetup"),
+  computers: async () => [{ id: "local", machine, host: null, active: true }],
+  addComputer: async () => { throw new Error("Pair from the desktop app."); },
+  switchComputer: async (id) => record("switchComputer", id),
+  removeComputer: async (id) => record("removeComputer", id),
   phones: () => ask<Phone[]>("phones"),
   pairPhone: () => ask<PhonePairing>("pair-phone", {}),
   removePhone: async (id) => void (await ask("remove-phone", { id })),
-  dictate: () => new Promise((resolve) => {
-    finishDictation = resolve;
+  dictate: (note) => new Promise((resolve) => {
+    finishDictation = (text) => resolve(text === null ? null : { text, audio: note ? new Uint8Array() : null });
     dictationStatus.forEach((listener) => listener("listening"));
   }),
   onDictationStatus: (listener) => listen(dictationStatus, listener),
   stopDictation: () => finishDictation?.("This is a dictated message."),
   cancelDictation: () => finishDictation?.(null),
+  browser: async () => browser,
+  onBrowser: (listener) => listen(listeners.browser, listener),
+  placeBrowser: () => undefined,
+  moveBrowser: async (move) => {
+    record("moveBrowser", move);
+    if (move === "take-over" || move === "hand-back") window.__desktop.emit("browser", { ...browser, mine: move === "take-over", reason: null });
+  },
   // The scripted server takes any code, so the sign-in comes back at once as if the person signed in.
   signIn: async (url, redirect) => {
     record("signIn", url, redirect);
@@ -108,9 +122,14 @@ const desktop: Desktop = {
     record("saveFile", agentId, path, ...(edited === undefined ? [] : [edited]));
     return true;
   },
+  chooseFolder: async () => {
+    record("chooseFolder");
+    return "/Users/tester/Receipts";
+  },
   notify: (notice) => record("notify", notice),
   clearNotices: (unread) => record("clearNotices", unread),
   onOpenChat: (listener) => listen(listeners.openChat, listener),
+  onAnswerNotice: (listener) => listen(listeners.answerNotice, listener),
   setBadge: (count) => record("setBadge", count),
   onMenu: (listener) => listen(listeners.menu, listener),
 };
@@ -120,6 +139,7 @@ window.__desktopCalls = calls;
 window.__desktop = {
   calls,
   emit(kind, value) {
+    if (kind === "browser") browser = value as BrowserState;
     if (kind === "connection") connection = value as Connection;
     if (kind === "fullScreen") fullScreen = value as boolean;
     (listeners[kind] as Set<(value: unknown) => void>).forEach((listener) => listener(value));

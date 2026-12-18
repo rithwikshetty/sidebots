@@ -7,13 +7,15 @@ import { z } from "zod";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
-import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, INSTRUCTIONS_CHARS, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, SHARED_MEMORY_CHARS, avatarStateOf, catalogFor, effortMoved } from "./contract.ts";
-import type { Connection, Effort, JobFields, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
+import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, FACT_CATEGORIES, INSTRUCTIONS_CHARS, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, SHARED_MEMORY_CHARS, avatarStateOf, catalogFor, effortMoved, isServer, scheduleProblem } from "./contract.ts";
+import type { BrowserResult, ConnectionId, Effort, FactCategory, JobFields, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
 import type { Connections } from "./connections.ts";
 import type { AgentChanges, Device, Person, Store } from "./store.ts";
+import { relatedWords } from "./apple.ts";
 import { checkUpdate } from "./programs.ts";
 import { createVoice } from "./voice.ts";
 import type { Queue } from "./runner.ts";
+import { CALL_BYTES, readCall, senderKey } from "./triggers.ts";
 
 // A token of Apple's as the phone reports it, in hex: 32 bytes for a phone today and 128 for a Live Activity, with room for Apple to lengthen either.
 const DEVICE_TOKEN = /^[0-9a-f]{64,512}$/;
@@ -27,6 +29,9 @@ const CONTENT_TYPES: Record<string, string> = {
   ".webp": "image/webp",
   ".heic": "image/heic",
   ".pdf": "application/pdf",
+  ".m4a": "audio/mp4",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
 };
 
 /** Where Apple delivers to a phone, as the phone sent it, or nothing when it isn't one. */
@@ -36,13 +41,15 @@ function pushToken({ token, environment, app }: Partial<PushToken>): PushToken |
 }
 const NOT_A_PUSH_TOKEN = "A push token comes with its push service, and the app it is for when the app says.";
 
-/** A job as the person sets it, from a request's body: its title, instructions, schedule, Gmail search, minutes before meetings and enabled state, each left out when the body has none. */
-function jobFields({ title, what, schedule, gmail_query, meeting_minutes, enabled }: Record<string, unknown>): Partial<JobFields> {
+/** A job as the person sets it, from a request's body: its title, instructions, schedule, condition and enabled state, each left out when the body has none. */
+function jobFields({ title, what, schedule, gmail_query, meeting_minutes, meeting_ended_minutes, unanswered_days, enabled }: Record<string, unknown>): Partial<JobFields> {
   return {
     ...(typeof title === "string" ? { title } : {}),
     ...(typeof what === "string" ? { what: what.replaceAll("\r\n", "\n") } : {}),
     ...(gmail_query === null || typeof gmail_query === "string" ? { gmail_query } : {}),
     ...(meeting_minutes === null || typeof meeting_minutes === "number" ? { meeting_minutes } : {}),
+    ...(meeting_ended_minutes === null || typeof meeting_ended_minutes === "number" ? { meeting_ended_minutes } : {}),
+    ...(unanswered_days === null || typeof unanswered_days === "number" ? { unanswered_days } : {}),
     ...(schedule && typeof schedule === "object" ? { schedule: schedule as Schedule } : {}),
     ...(typeof enabled === "boolean" ? { enabled } : {}),
   };
@@ -89,6 +96,36 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     return c.json(paired, 201);
   });
 
+  /**
+   * Takes a call to a job's webhook, from a sender that proves itself with the
+   * key made for that job and has no other way in. The call waits for the
+   * job's next run, which starts at once when none is under way. The body is
+   * read only after the key is known to be right. A repeat of a call, and one
+   * the job's filter leaves out, is answered as taken so it isn't sent again.
+   */
+  app.post(
+    "/hooks/:job",
+    async (c, next) => {
+      const key = senderKey(c.req.header("Authorization"));
+      if (!key || !store.webhookJob(c.req.param("job"), key)) return c.json({ error: "That key doesn't open this webhook." }, 401);
+      await next();
+    },
+    bodyLimit({ maxSize: CALL_BYTES, onError: (c) => c.json({ error: `A call holds up to ${CALL_BYTES / 1024} KB.` }, 413) }),
+    async (c) => {
+      const bytes = new Uint8Array(await c.req.arrayBuffer());
+      // The job or its key may have changed while the body came in.
+      const job = store.webhookJob(c.req.param("job"), senderKey(c.req.header("Authorization"))!);
+      if (job?.schedule.type !== "webhook") return c.json({ error: "That key doesn't open this webhook." }, 401);
+      const call = readCall(job.schedule.filter, (name) => c.req.header(name), bytes);
+      if (call === "unreadable") return c.json({ error: "A call's body is text, such as JSON." }, 400);
+      if (call === "filtered") return c.json({ status: "filtered" });
+      const status = store.addCall(job.id, call.event, call.named, Date.now());
+      if (status === "full") return c.json({ error: "Too many calls wait for this job. Send it again later." }, 429, { "Retry-After": "300" });
+      if (status === "queued") void queue.kick(job.agent_id);
+      return c.json({ status }, status === "queued" ? 202 : 200);
+    },
+  );
+
   app.use(async (c, next) => {
     const key = credential(c.req.header("Authorization"), "Bearer");
     const device = key ? store.deviceByKey(key) : undefined;
@@ -97,6 +134,9 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     c.set("person", store.person(device.person_id)!);
     await next();
   });
+
+  /** The connection a request names: one Sidebots has by that id, or a server the person asking added. */
+  const connectionNamed = (person: Person, id: string) => (Object.hasOwn(CONNECTIONS, id) || store.servers(person.id).some((each) => each.id === id) ? (id as ConnectionId) : undefined);
 
   /** The agent, if it belongs to the person asking. */
   const ownAgent = (person: Person, id: string) => {
@@ -166,7 +206,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
       muted?: boolean;
       hidden?: boolean;
       color?: string | null;
-      allowed_connections?: Connection[] | null;
+      allowed_connections?: ConnectionId[] | null;
     }>();
     let agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent) return c.json({ error: "No such agent." }, 404);
@@ -209,7 +249,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     }
     if (allowed_connections !== undefined) {
       if (allowed_connections !== null) {
-        if (!Array.isArray(allowed_connections) || allowed_connections.some((each) => typeof each !== "string" || !Object.hasOwn(CONNECTIONS, each))) {
+        if (!Array.isArray(allowed_connections) || allowed_connections.some((each) => typeof each !== "string" || !connectionNamed(c.var.person, each))) {
           return c.json({ error: "Allowed connections must be a list of known connections, or null for all." }, 400);
         }
         changes.allowed_connections = [...new Set(allowed_connections)];
@@ -234,6 +274,20 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     const agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent) return c.json({ error: "No such agent." }, 404);
     return c.json(store.about(agent));
+  });
+
+  /** The skills an agent can follow, and one of them with its steps. */
+  app.get("/agents/:id/skills", (c) => {
+    const agent = ownAgent(c.var.person, c.req.param("id"));
+    if (!agent) return c.json({ error: "No such agent." }, 404);
+    return c.json(store.skills(agent).map(({ body: _, ...skill }) => skill));
+  });
+
+  app.get("/agents/:id/skills/:skill", (c) => {
+    const agent = ownAgent(c.var.person, c.req.param("id"));
+    const skill = agent && store.skills(agent).find(({ id }) => id === c.req.param("skill"));
+    if (!skill) return c.json({ error: "No such skill." }, 404);
+    return c.json({ body: skill.body });
   });
 
   app.put("/agents/:id/instructions", bodyLimit({ maxSize: 128 * 1024 }), async (c) => {
@@ -264,11 +318,15 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     return c.json({ text: kept });
   });
 
+  /** What keeps a job from watching the folder a request gives, in words. A schedule that can't be read at all is refused as the job is saved. */
+  const folderProblem = async ({ schedule }: Partial<JobFields>) => (schedule?.type === "folder" && !scheduleProblem(schedule, Date.now()) ? queue.checkFolder(schedule.path) : null);
+
   /** Adds a job to an agent: its title, what it does, its schedule, and whether it runs, which it does unless `enabled` is false. */
   app.post("/agents/:id/jobs", async (c) => {
     const agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent) return c.json({ error: "No such agent." }, 404);
-    const saved = queue.saveJob(agent.id, jobFields(await c.req.json()));
+    const fields = jobFields(await c.req.json());
+    const saved = (await folderProblem(fields)) ?? queue.saveJob(agent.id, fields);
     return typeof saved === "string" ? c.json({ error: saved }, 400) : c.json(saved, 201);
   });
 
@@ -276,8 +334,16 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
   app.patch("/agents/:id/jobs/:job", async (c) => {
     const agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent || !store.job(agent.id, c.req.param("job"))) return c.json({ error: "No such job." }, 404);
-    const saved = queue.saveJob(agent.id, jobFields(await c.req.json()), c.req.param("job"));
+    const fields = jobFields(await c.req.json());
+    const saved = (await folderProblem(fields)) ?? queue.saveJob(agent.id, fields, c.req.param("job"));
     return typeof saved === "string" ? c.json({ error: saved }, 400) : c.json(saved);
+  });
+
+  /** Makes the key to a job's webhook and answers with it, the one time it is told. The key it had stops working. */
+  app.post("/agents/:id/jobs/:job/webhook", (c) => {
+    const agent = ownAgent(c.var.person, c.req.param("id"));
+    const made = agent && store.makeWebhookKey(agent.id, c.req.param("job"));
+    return made ? c.json(made, 201) : c.json({ error: "No such webhook." }, 404);
   });
 
   /** Runs one of an agent's jobs now, beside its schedule. */
@@ -405,26 +471,35 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     return c.json(store.message(agent.id, c.req.param("message")));
   });
 
-  /** The connection a request names, when Sidebots has one by that id. */
-  const connectionNamed = (id: string) => (Object.hasOwn(CONNECTIONS, id) ? (id as Connection) : undefined);
   const said = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 
   /** The apps the person's agents can use as them, each with the account it is connected as. */
   app.get("/connections", (c) => c.json(connections.list(c.var.person.id)));
 
+  /** Adds a tool server of the person's own by its address, for their agents to use once they have signed in to it, or at once when it needs no sign-in. */
+  app.post("/connections", async (c) => {
+    const { name, url } = (await c.req.json<{ name?: unknown; url?: unknown }>().catch(() => null)) ?? {};
+    if (typeof name !== "string" || typeof url !== "string") return c.json({ error: "A server needs a name and an address." }, 400);
+    try {
+      return c.json(await connections.addServer(c.var.person.id, { name, url }), 201);
+    } catch (failure) {
+      return c.json({ error: said(failure) }, 400);
+    }
+  });
+
   /** Starts the person's sign-in to a connection, and answers where the phone opens it. */
-  app.post("/connections/:id/sign-in", (c) => {
-    const connection = connectionNamed(c.req.param("id"));
+  app.post("/connections/:id/sign-in", async (c) => {
+    const connection = connectionNamed(c.var.person, c.req.param("id"));
     if (!connection) return c.json({ error: "No such connection." }, 404);
     try {
-      return c.json(connections.signIn(c.var.person.id, connection, c.var.device), 201);
+      return c.json(isServer(connection) ? await connections.signInServer(c.var.person.id, connection, c.var.device) : connections.signIn(c.var.person.id, connection, c.var.device), 201);
     } catch (failure) {
       return c.json({ error: said(failure) }, 501);
     }
   });
 
   app.delete("/connections/:id/sign-in", async (c) => {
-    const connection = connectionNamed(c.req.param("id"));
+    const connection = connectionNamed(c.var.person, c.req.param("id"));
     if (!connection) return c.json({ error: "No such connection." }, 404);
     const { state } = await c.req.json<{ state: string }>();
     connections.cancel(c.var.person.id, connection, c.var.device.id, state);
@@ -437,13 +512,13 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
    * wait for the connection go on.
    */
   app.put("/connections/:id", async (c) => {
-    const connection = connectionNamed(c.req.param("id"));
+    const connection = connectionNamed(c.var.person, c.req.param("id"));
     if (!connection) return c.json({ error: "No such connection." }, 404);
     const { url } = await c.req.json<{ url?: string }>();
     if (typeof url !== "string") return c.json({ error: "A connection is made from the address its sign-in ended on." }, 400);
     try {
       const connected = await connections.finish(c.var.person.id, connection, url, c.var.device.id);
-      queue.connected(c.var.person.id, connection);
+      if (!isServer(connection)) queue.connected(c.var.person.id, connection);
       return c.json(connected);
     } catch (failure) {
       return c.json({ error: said(failure) }, 400);
@@ -452,8 +527,8 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
 
   /** Enables or disables a local macOS connection (Apple Reminders, Notes or Contacts). */
   app.put("/connections/:id/local", async (c) => {
-    const connection = connectionNamed(c.req.param("id"));
-    if (!connection) return c.json({ error: "No such connection." }, 404);
+    const connection = connectionNamed(c.var.person, c.req.param("id"));
+    if (!connection || isServer(connection)) return c.json({ error: "No such connection." }, 404);
     const body = (await c.req.json<{ enabled?: unknown }>().catch(() => null)) ?? {};
     if (typeof body.enabled !== "boolean") return c.json({ error: "Say whether to turn this connection on or off." }, 400);
     try {
@@ -465,20 +540,116 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     }
   });
 
-  /** Forgets a connection (or one specific account when `?account=` is given). */
+  /** Forgets a connection (or one specific account when `?account=` is given). A server the person added goes altogether. */
   app.delete("/connections/:id", (c) => {
-    const connection = connectionNamed(c.req.param("id"));
+    const connection = connectionNamed(c.var.person, c.req.param("id"));
     if (!connection) return c.json({ error: "No such connection." }, 404);
+    if (isServer(connection)) {
+      connections.removeServer(c.var.person.id, connection);
+      return c.json({});
+    }
     const rawAccount = c.req.query("account");
     if (rawAccount !== undefined && !rawAccount.trim()) return c.json({ error: "Account cannot be empty." }, 400);
     const account = rawAccount?.trim() || undefined;
     return c.json(connections.remove(c.var.person.id, connection, account));
   });
 
+  app.on(["POST", "DELETE"], "/agents/:id/messages/:message/pin", (c) => {
+    const agent = ownAgent(c.var.person, c.req.param("id"));
+    if (!agent) return c.json({ error: "No such agent." }, 404);
+    const message = store.pinMessage(agent.id, c.req.param("message"), c.req.method === "POST");
+    if (!message) return c.json({ error: "No such message." }, 404);
+    return c.json(message);
+  });
+
+  app.get("/agents/:id/pinned", (c) => {
+    const agent = ownAgent(c.var.person, c.req.param("id"));
+    if (!agent) return c.json({ error: "No such agent." }, 404);
+    return c.json(store.pinnedMessages(agent.id));
+  });
+
+  /** Open loops and commitments tracked for the person. */
+  app.get("/commitments", (c) => c.json(store.commitments(c.var.person.id)));
+
+  const timestamp = z.number().int().min(-8640000000000000).max(8640000000000000);
+  const details = z.object({
+    title: z.string().trim().min(1).max(200),
+    owner: z.enum(["me", "other"]).optional(),
+    counterparty: z.string().trim().max(120).nullish(),
+    due_at: timestamp.nullish(),
+    notes: z.string().trim().max(500).nullish(),
+  });
+  const commitment = details.extend({ agent_id: z.string().min(1).nullish(), source_message_id: z.string().min(1).nullish() });
+  const changes = details.partial().extend({
+    status: z.enum(["open", "done", "snoozed"]).optional(),
+    snoozed_until: timestamp.nullish(),
+  });
+  app.post("/commitments", async (c) => {
+    const body = commitment.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: "Check the title, due date and follow-up details." }, 400);
+    const { agent_id, source_message_id } = body.data;
+    if (agent_id && !ownAgent(c.var.person, agent_id)) return c.json({ error: "No such agent." }, 404);
+    if (source_message_id && (!agent_id || !store.message(agent_id, source_message_id))) return c.json({ error: "No such message." }, 404);
+    return c.json(store.addCommitment(c.var.person.id, body.data), 201);
+  });
+
+  app.patch("/commitments/:id", async (c) => {
+    const body = changes.safeParse(await c.req.json().catch(() => null));
+    if (!body.success || !Object.keys(body.data).length) return c.json({ error: "Check the follow-up details." }, 400);
+    const patch = body.data;
+    if (patch.status === "snoozed" && (!patch.snoozed_until || patch.snoozed_until <= Date.now())) return c.json({ error: "Choose a future time to snooze until." }, 400);
+    if (patch.snoozed_until !== undefined && patch.snoozed_until !== null && patch.status !== "snoozed") return c.json({ error: "Choose Snooze to set a reminder time." }, 400);
+    const updated = store.updateCommitment(c.var.person.id, c.req.param("id"), patch);
+    if (!updated) return c.json({ error: "No such commitment." }, 404);
+    return c.json(updated);
+  });
+
+  app.delete("/commitments/:id", (c) => {
+    if (!store.deleteCommitment(c.var.person.id, c.req.param("id"))) return c.json({ error: "No such commitment." }, 404);
+    return c.json({});
+  });
+
+  /** Structured long-term facts remembered for the person. */
+  app.get("/facts", (c) => c.json(store.facts(c.var.person.id)));
+
+  const fact = z.object({
+    category: z.enum(Object.keys(FACT_CATEGORIES) as [FactCategory, ...FactCategory[]]).optional(),
+    key: z.string().trim().min(1).max(120),
+    value: z.string().trim().min(1).max(500),
+  });
+  app.post("/facts", async (c) => {
+    const body = fact.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: "Check the fact's category, label and value." }, 400);
+    return c.json(store.setFact(c.var.person.id, body.data), 201);
+  });
+
+  app.patch("/facts/:id", async (c) => {
+    const body = fact.partial().safeParse(await c.req.json().catch(() => null));
+    if (!body.success || !Object.keys(body.data).length) return c.json({ error: "Check the fact's category, label and value." }, 400);
+    const updated = store.updateFact(c.var.person.id, c.req.param("id"), body.data);
+    if (updated === "conflict") return c.json({ error: "That label is already in use in this category." }, 409);
+    if (!updated) return c.json({ error: "No such fact." }, 404);
+    return c.json(updated);
+  });
+
+  app.delete("/facts/:id", (c) => {
+    if (!store.deleteFact(c.var.person.id, c.req.param("id"))) return c.json({ error: "No such fact." }, 404);
+    return c.json({});
+  });
+
   /** The messages that contain `text`, in any of the person's chats. */
   app.get("/search", (c) => {
     const text = c.req.query("text")?.trim();
     return c.json(text ? store.searchMessages(c.var.person.id, text) : []);
+  });
+
+  /** Unified FTS5 search across messages, structured facts, and commitments. */
+  app.get("/search/all", async (c) => {
+    const text = c.req.query("text")?.trim() ?? "";
+    const personId = c.var.person.id;
+    const results = store.searchAll(personId, text);
+    if (!results.messages.length) results.messages = store.matchingMessages(personId, await relatedWords(text, c.req.raw.signal), true);
+    return c.json(results);
   });
 
   /**
@@ -492,6 +663,11 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
   });
 
   /** The phone says where Apple delivers its notifications, once it allows them. */
+  app.delete("/push-token", (c) => {
+    store.pauseNotifications(c.var.device.id);
+    return c.json({});
+  });
+
   app.put("/push-token", async (c) => {
     const push = pushToken(await c.req.json<Partial<PushToken>>());
     if (!push) return c.json({ error: NOT_A_PUSH_TOKEN }, 400);
@@ -533,6 +709,43 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
   });
 
   /**
+   * What the person's agents do in the browser they share with them, for the
+   * desktop app, where the browser is. Each action's answer comes back as a
+   * form, with `result` as JSON and any files downloaded.
+   */
+  app.use("/browser/*", async (c, next) => {
+    if (c.var.device.kind !== "desktop" || c.var.device.remote) return c.json({ error: "The shared browser is in the desktop app on the server’s Mac." }, 403);
+    await next();
+  });
+  app.get("/browser/actions", (c) =>
+    streamSSE(c, async (stream) => {
+      const done = Promise.withResolvers<void>();
+      const leave = queue.browser.attach(c.var.person.id, (command) => void stream.writeSSE({ event: "action", data: JSON.stringify(command) }));
+      const stop = store.onChange((_, paired) => void (paired.has(c.var.device.id) || done.resolve()));
+      stream.onAbort(done.resolve);
+      const ping = setInterval(() => (store.isPaired(c.var.device) ? void stream.writeSSE({ event: "ping", data: "" }) : done.resolve()), KEEPALIVE_MS);
+      void stream.writeSSE({ event: "ping", data: "" });
+      await done.promise;
+      clearInterval(ping);
+      stop();
+      leave();
+    }),
+  );
+  app.post("/browser/actions/:id", bodyLimit({ maxSize: MESSAGE_BYTES }), async (c) => {
+    const form = await c.req.parseBody({ all: true });
+    let result: BrowserResult;
+    try {
+      result = JSON.parse(String(form.result));
+      if (!result || !["done", "changed", "private", "interrupted", "beyond", "download", "handed", "failed"].includes(result.outcome)) throw new Error();
+    } catch {
+      return c.json({ error: "Invalid browser response." }, 400);
+    }
+    const files = await Promise.all([form.files].flat().filter((file) => file instanceof File).map(async (file) => ({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) })));
+    if (!queue.browser.answered(c.var.person.id, c.req.param("id"), result, files)) return c.json({ error: "Nobody waits for that." }, 409);
+    return c.json({});
+  });
+
+  /**
    * New messages and status changes for the person's agents, each with its
    * agent as the chat list shows it, the agents the person adds, changes
    * and deletes, and what a provider says of how they sign in to it, so every
@@ -564,6 +777,14 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
           if (change.person_id === person.id) send("connections", { connections: connections.list(person.id) });
           return;
         }
+        if ("commitments" in change) {
+          if (change.person_id === person.id) send("commitments", { commitments: store.commitments(person.id) });
+          return;
+        }
+        if ("facts" in change) {
+          if (change.person_id === person.id) send("facts", { facts: store.facts(person.id) });
+          return;
+        }
         if ("plan" in change) {
           if (change.person_id === person.id) send("plan", { plan: change.plan });
           return;
@@ -575,7 +796,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
         }
         // A message between two agents is in both their chats, and changes how both stand.
         for (const agent of change.agents) {
-          if (agent.person_id === person.id) send("message", { message: change.message, agent });
+          if (agent.person_id === person.id) send("message", { message: change.message, agent, pinOnly: change.pinOnly });
         }
       });
       stream.onAbort(done.resolve);

@@ -109,6 +109,7 @@ function drawRow({ item: row, extraData }: LegendListRenderItemProps<Row>) {
         <ExchangeRow agentId={agentId} asked={message} state={standing} flashing={flashing === message.id} />
       ) : (
         <MessageRow
+          chatId={agentId}
           message={message}
           quoted={message.reply_to ? byId.get(message.reply_to) : undefined}
           // An ask another agent raised while working for this one says whose it is.

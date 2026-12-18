@@ -1,12 +1,13 @@
 import CryptoKit
 import Foundation
-import Security
 import UserNotifications
+import WidgetKit
 
 /// A notification arrives from the relay as "Sidebots: New message", with the
 /// real one beside it, encrypted with this phone's notification key. This opens
 /// it and shows the agent's name over what it said, with the count for the
-/// app's icon. When it can't, the notification shows as the relay sent it.
+/// app's icon. An ask the notice shows in full gets the buttons that answer it,
+/// which the app's quick-actions module acts on. When it can't open one, the notification shows as the relay sent it.
 class NotificationService: UNNotificationServiceExtension {
   private var contentHandler: ((UNNotificationContent) -> Void)?
   private var shown: UNMutableNotificationContent?
@@ -17,6 +18,8 @@ class NotificationService: UNNotificationServiceExtension {
     let body: String
     let badge: Int
     let agentId: String
+    let messageId: String?
+    let answerable: Bool?
   }
 
   override func didReceive(_ request: UNNotificationRequest, withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
@@ -30,7 +33,13 @@ class NotificationService: UNNotificationServiceExtension {
       // One agent's notifications stack together on the Lock Screen.
       content.threadIdentifier = notice.agentId
       // expo-notifications hands the app whatever is under "body" as the notification's data, and a tap opens that agent's chat.
-      content.userInfo["body"] = ["agent_id": notice.agentId]
+      var data = ["agent_id": notice.agentId]
+      if notice.answerable == true, let messageId = notice.messageId {
+        data["message_id"] = messageId
+        content.categoryIdentifier = "ask"
+      }
+      content.userInfo["body"] = data
+      WidgetCenter.shared.reloadTimelines(ofKind: "today")
     }
     contentHandler(content)
   }
@@ -51,25 +60,7 @@ class NotificationService: UNNotificationServiceExtension {
     return try? JSONDecoder().decode(Notice.self, from: json)
   }
 
-  /// The key as the app saves it with expo-secure-store: service "app:no-auth",
-  /// the key's name as the account, and the key in base64 as the value.
   private func notificationKey() -> SymmetricKey? {
-    let name = Data("notification-key".utf8)
-    let query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: "app:no-auth",
-      kSecAttrGeneric as String: name,
-      kSecAttrAccount as String: name,
-      kSecReturnData as String: true,
-      kSecMatchLimit as String: kSecMatchLimitOne,
-    ]
-    var found: CFTypeRef?
-    guard
-      SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess,
-      let stored = found as? Data,
-      let text = String(data: stored, encoding: .utf8),
-      let raw = Data(base64Encoded: text)
-    else { return nil }
-    return SymmetricKey(data: raw)
+    SharedKeychain.read("notification-key").flatMap { Data(base64Encoded: $0) }.map { SymmetricKey(data: $0) }
   }
 }

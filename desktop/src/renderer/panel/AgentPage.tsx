@@ -1,14 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { AudioLines, ChevronRight, CircleAlert, CircleCheck, Clock3, NotebookText, X } from "lucide-react";
-import { selectionWords, SHARED_MEMORY_CHARS, USAGE_DAYS, plainText, type About, type AgentWithLatest, type Job, type Message, type Catalogs } from "@server/contract.ts";
+import { selectionWords, SHARED_MEMORY_CHARS, USAGE_DAYS, plainText, type About, type AgentWithLatest, type Fact, type Job, type Message, type Catalogs } from "@server/contract.ts";
 import { ApiError } from "@client/api.ts";
 import { MAC_ONLY, startingAccess, withAccess } from "@client/connections.ts";
 import { WORK } from "@client/suggestions.ts";
 import { listTime } from "@client/time.ts";
 import { COST_NOTE, KINDS, dollars, usedBy } from "@client/usage.ts";
 import { changeOrSay, confirmDelete, problem } from "../lib/alerts.ts";
-import { answerAsk, loadAbout, loadConnections, loadUsage, saveSharedMemory, useAbout, useAgent, useChatColor, useCatalogs, useConnections, useUsage, type AgentChanges } from "../lib/store.ts";
+import { answerAsk, loadAbout, loadConnections, loadFacts, loadUsage, saveSharedMemory, useAbout, useAgent, useChatColor, useCatalogs, useConnections, useFacts, useOnline, useUsage, type AgentChanges } from "../lib/store.ts";
 import { closePanel, openChat, openPanel, type AgentTab } from "../lib/view.ts";
 import { mac, useToday } from "../lib/window.ts";
 import { TopBar } from "../shell/TopBar.tsx";
@@ -18,6 +18,7 @@ import { BrandLogo } from "../ui/BrandLogo.tsx";
 import { Button, IconButton } from "../ui/Button.tsx";
 import { Switch } from "../ui/Switch.tsx";
 import { ColorPicker } from "./ColorPicker.tsx";
+import { FactEditor, FactsSection } from "./Facts.tsx";
 import { JobEditor, JobsSection } from "./Jobs.tsx";
 import { Choices, EditorBar, LoadingRow, Row, RowButton, RowText, Section, SectionTitle } from "./Section.tsx";
 
@@ -61,44 +62,51 @@ function useLoading(load: () => Promise<void>, key: string): Loading {
   return loading;
 }
 
-export function AgentPage({ agentId, tab, jobId }: { agentId: string; tab?: AgentTab; jobId?: string }) {
+export function AgentPage({ agentId, tab, jobId, factId }: { agentId: string; tab?: AgentTab; jobId?: string; factId?: string }) {
   const agent = useAgent(agentId);
-  return agent ? <AgentAbout key={JSON.stringify([agentId, jobId])} agent={agent} tab={tab ?? "settings"} jobId={jobId} /> : null;
+  return agent ? <AgentAbout key={JSON.stringify([agentId, jobId, factId])} agent={agent} tab={tab ?? "settings"} jobId={jobId} factId={factId} /> : null;
 }
 
-function AgentAbout({ agent, tab, jobId }: { agent: AgentWithLatest; tab: AgentTab; jobId?: string }) {
-  const [editing, setEditing] = useState<Job | "opening" | "new" | "agent" | null>(jobId === undefined ? null : "opening");
+function AgentAbout({ agent, tab, jobId, factId }: { agent: AgentWithLatest; tab: AgentTab; jobId?: string; factId?: string }) {
+  // The job or fact the page was opened at.
+  const openedAt = jobId ?? factId;
+  const [editing, setEditing] = useState<Job | { fact: Fact | null } | "opening" | "new" | "agent" | null>(openedAt === undefined ? null : "opening");
   const trigger = useRef<HTMLElement | null>(null);
   const page = useRef<HTMLDivElement>(null);
   useKeptScroll(page, `${agent.id} ${tab}`);
   const turn = `${agent.id} ${agent.latest?.id} ${agent.working} ${agent.work.map((work) => `${work.id}:${work.status}`).join(",")}`;
   const loading = useLoading(() => loadAbout(agent.id), turn);
   const about = useAbout(agent.id);
+  const online = useOnline();
+  const loadingFacts = useLoading(loadFacts, `${online}`);
+  const facts = useFacts();
   const change = (changes: AgentChanges) => changeOrSay(agent.id, changes);
   const pick = (next: AgentTab) => openPanel({ kind: "agent", agentId: agent.id, tab: next });
-  const edit = (target: Job | "new" | "agent") => {
+  const edit = (target: Job | { fact: Fact | null } | "new" | "agent") => {
     trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setEditing(target);
   };
   const done = () => setEditing(null);
 
   useLayoutEffect(() => {
-    if (jobId === undefined) setEditing(null);
-  }, [agent.id, tab, jobId]);
+    if (openedAt === undefined) setEditing(null);
+  }, [agent.id, tab, openedAt]);
 
   useLayoutEffect(() => {
     if (editing === "opening") {
       if (document.activeElement instanceof HTMLElement) trigger.current = document.activeElement;
-      if (loading.state === "loaded") setEditing(about?.jobs.find((job) => job.id === jobId && job.agent_id === agent.id) ?? null);
-      if (loading.state === "failed") setEditing(null);
+      const { state } = factId === undefined ? loading : loadingFacts;
+      const fact = facts?.find((each) => each.id === factId);
+      if (state === "loaded") setEditing(factId === undefined ? (about?.jobs.find((job) => job.id === jobId && job.agent_id === agent.id) ?? null) : fact ? { fact } : null);
+      if (state === "failed") setEditing(null);
     } else if (editing === null) {
-      if (jobId !== undefined) openPanel({ kind: "agent", agentId: agent.id, tab: "jobs" });
+      if (openedAt !== undefined) openPanel({ kind: "agent", agentId: agent.id, tab: jobId === undefined ? "memory" : "jobs" });
       trigger.current?.focus();
       trigger.current = null;
-    } else if (typeof editing === "object" && about && !about.jobs.some((job) => job.id === editing.id)) {
+    } else if (typeof editing === "object" && "id" in editing && about && !about.jobs.some((job) => job.id === editing.id)) {
       setEditing(null);
     }
-  }, [editing, loading, jobId, about, agent.id]);
+  }, [editing, loading, loadingFacts, openedAt, jobId, factId, about, facts, agent.id]);
 
   const navigation = <Choices label="Agent" options={TABS} value={tab} onChange={pick} />;
   const waiting = !about && loading.state === "loading" ? <LoadingRow /> : null;
@@ -125,7 +133,9 @@ function AgentAbout({ agent, tab, jobId }: { agent: AgentWithLatest; tab: AgentT
                 {about?.work.map((work) => <WorkRow key={work.id} work={work} />)}
               </Section>
             ) : tab === "memory" ? (
-              <MemoryTab agentId={agent.id} about={about} failed={failed} waiting={waiting} />
+              <MemoryTab agentId={agent.id} about={about} failed={failed} waiting={waiting}>
+                <FactsSection failed={loadingFacts.state === "failed" ? loadingFacts.reason : undefined} waiting={<LoadingRow />} onEdit={(fact) => edit({ fact })} />
+              </MemoryTab>
             ) : (
               <SettingsTab agent={agent} change={change} edit={() => edit("agent")} turn={turn} />
             )}
@@ -134,6 +144,8 @@ function AgentAbout({ agent, tab, jobId }: { agent: AgentWithLatest; tab: AgentT
       </div>
       {editing === "agent" ? (
         <EditAgent agent={agent} change={change} onDone={done} />
+      ) : editing && typeof editing === "object" && "fact" in editing ? (
+        <FactEditor fact={editing.fact} onDone={done} />
       ) : editing && editing !== "opening" ? (
         <JobEditor agentId={agent.id} job={editing === "new" ? null : editing} zone={about?.timezone} onDone={done} />
       ) : null}
@@ -351,7 +363,8 @@ function Toggle({ title, note, value, onChange }: { title: string; note: string;
   );
 }
 
-function MemoryTab({ agentId, about, failed, waiting }: { agentId: string; about?: About; failed?: string; waiting: ReactNode }) {
+/** What the agent works from: its instructions, what all the person's agents know, with `children` the facts among that, and its own memories. */
+function MemoryTab({ agentId, about, failed, waiting, children }: { agentId: string; about?: About; failed?: string; waiting: ReactNode; children: ReactNode }) {
   return (
     <>
       <Section title="Instructions" note={failed} testId="agent-instructions">
@@ -368,6 +381,8 @@ function MemoryTab({ agentId, about, failed, waiting }: { agentId: string; about
       <Section title="Shared memory" note={failed ?? "What all your agents know, from their next reply or job on. Only you change it."} testId="agent-shared-memory">
         {about ? <SharedMemory kept={about.shared_memory ?? ""} /> : waiting}
       </Section>
+
+      {children}
 
       <Section title="Memory" note={failed ?? (about && (about.memories.length ? "Only this agent reads these." : "Nothing yet. It saves what it learns as you talk."))} testId="agent-memory">
         {waiting}

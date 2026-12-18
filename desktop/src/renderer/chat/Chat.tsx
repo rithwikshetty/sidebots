@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { FilePlus2 } from "lucide-react";
 import type { AgentWithLatest, Message } from "@server/contract.ts";
-import { MAX_FILES } from "@client/files.ts";
+import { MAX_FILES, voiceNote } from "@client/files.ts";
 import { workBeside } from "@client/suggestions.ts";
 import { changeOrSay, problem } from "../lib/alerts.ts";
 import { markRead, send, stop, updateDraft, useAgent, useDraft, useMessages, useOnline, useOutgoing } from "../lib/store.ts";
 import { useLooking, useWrites } from "../lib/view.ts";
+import { quiet } from "../lib/sound.ts";
 import { voice } from "../lib/voice.ts";
 import { typing } from "../lib/window.ts";
 import { confirm } from "../ui/Confirm.tsx";
@@ -55,6 +56,19 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
     field.current?.focus();
   }
 
+  /** Sends a voice note as it is. With something already in the field, it joins that for the person to look over. */
+  function onNote(said: string, sound: File) {
+    let alone = false;
+    updateDraft(agent.id, (current) => {
+      const note = voiceNote(current, said, sound);
+      alone = note.alone;
+      if (note.refused) problem("Can't add that", new Error(note.refused));
+      return note.draft;
+    });
+    if (alone && online) onSend();
+    else field.current?.focus();
+  }
+
   const onStop = () => void stop(agent.id).catch((failure) => problem("Couldn't stop", failure));
 
   // The field takes the cursor as the chat opens, and each time the person asks to write.
@@ -74,7 +88,13 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
 
   useMarkRead(agent);
 
-  useEffect(() => () => voice.endWith(agent.id), [agent.id]);
+  useEffect(
+    () => () => {
+      voice.endWith(agent.id);
+      quiet();
+    },
+    [agent.id],
+  );
 
   // Esc lets go of the message being replied to wherever focus is in the chat, unless something open in it, as a menu, takes Esc first.
   const cancelReply = (event: KeyboardEvent<HTMLElement>) => {
@@ -130,6 +150,7 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
           onCancelReply={() => updateDraft(agent.id, { replyTo: null })}
           beside={workBeside(agent, messages)}
           onSend={onSend}
+          onNote={onNote}
           onStop={agent.working || waitingOn ? onStop : undefined}
           online={online}
         />

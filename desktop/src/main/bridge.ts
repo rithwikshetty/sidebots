@@ -4,8 +4,10 @@
 
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, Notification, app, dialog, ipcMain, powerMonitor, shell } from "electron";
-import { CHANNELS, type Connection, type DictationStatus, type MenuAction, type Notice, type OpenChat, type Phone, type PhonePairing, type Startup } from "../bridge.ts";
+import { type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, Notification, app, dialog, ipcMain, powerMonitor, safeStorage, shell } from "electron";
+import { CHANNELS, type BrowserMove, type BrowserState, type Connection, type DictationStatus, type MenuAction, type Notice, type NoticeAnswer, type OpenChat, type Phone, type PhonePairing, type Place, type Startup } from "../bridge.ts";
+import type { Browser } from "./browser.ts";
+import type { computersAt } from "./computers.ts";
 import type { Watch } from "./connection.ts";
 import { dictation } from "./dictation.ts";
 import type { Host, Status } from "./host.ts";
@@ -21,11 +23,14 @@ import { show } from "./window.ts";
 const AWAY_AFTER_SECONDS = 2 * 60;
 const LOOK_MS = 1_000;
 
+// The buttons on an ask's notification, in order.
+const ANSWERS = ["Allow", "Don't allow"];
+
 /** A device as the server's `devices --json` command lists it. */
-type Device = { id: string; name: string; kind: "phone" | "desktop"; paired_at: number };
+type Device = { remote?: boolean; id: string; name: string; kind: "phone" | "desktop"; paired_at: number };
 
 /** Tells the window something on a channel. */
-export function tell(window: BrowserWindow, channel: string, value?: boolean | Connection | OpenChat | MenuAction | DictationStatus): void {
+export function tell(window: BrowserWindow, channel: string, value?: boolean | BrowserState | Connection | OpenChat | NoticeAnswer | MenuAction | DictationStatus): void {
   if (!window.isDestroyed()) window.webContents.send(channel, value);
 }
 
@@ -35,10 +40,12 @@ export function tell(window: BrowserWindow, channel: string, value?: boolean | C
  * opens is put first. `welcome` says the app was opened as setup ended for
  * someone new.
  */
-export function answerWindow({ window, host, watch, key, fetch, userData, welcome }: {
+export function answerWindow({ window, host, computers, watch, browser, key, fetch, userData, welcome }: {
   window: BrowserWindow;
   host: Host;
+  computers: ReturnType<typeof computersAt>;
   watch: Watch;
+  browser: Browser;
   key: () => string | undefined;
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   userData: string;
@@ -79,20 +86,43 @@ export function answerWindow({ window, host, watch, key, fetch, userData, welcom
     if (!(await host.openSetup())) throw new Error("Set Sidebots up from its menu bar app on this computer.");
   });
 
+  answer(CHANNELS.computers, async () => computers.list(await host.name()));
+  answer(CHANNELS.addComputer, async (link) => {
+    const id = await computers.add(String(link), await host.name(), safeStorage, globalThis.fetch);
+    if (computers.restarting) {
+      app.relaunch();
+      app.quit();
+    }
+    return id;
+  });
+  answer(CHANNELS.removeComputer, (id, untold) => computers.remove(String(id), safeStorage, globalThis.fetch, untold === true));
+  answer(CHANNELS.switchComputer, (id) => {
+    computers.select(String(id));
+    app.relaunch();
+    app.quit();
+  });
+  const localOnly = () => {
+    if (computers.active) throw new Error("Switch to this Mac to manage its phones.");
+  };
   answer(CHANNELS.listPhones, async (): Promise<Phone[]> => {
+    localOnly();
     const devices = JSON.parse(await host.command(["devices", "--json"])) as Device[];
-    return devices.filter((device) => device.kind === "phone").map(({ id, name, paired_at }) => ({ id, name, pairedAt: paired_at }));
+    return devices.filter((device) => device.kind === "phone" || device.remote).map(({ id, name, paired_at, remote }) => ({ id, name, pairedAt: paired_at, remote }));
   });
   answer(CHANNELS.pairPhone, async (): Promise<PhonePairing> => {
+    localOnly();
     const status = JSON.parse(await host.command(["status", "--json"])) as Status;
     // A computer gets the address phones reach it at from the relay, once it is online. The server can't make a link before then.
     if (!status.address) throw new Error("This computer is still getting ready for phones. It needs an internet connection.");
     const { link, expires_at } = JSON.parse(await host.command(["pair", status.people[0]?.name ?? "", "--json"])) as { link: string; expires_at: number };
     return { link, expiresAt: expires_at };
   });
-  answer(CHANNELS.removePhone, async (id) => void (await host.command(["remove-device", String(id)])));
+  answer(CHANNELS.removePhone, async (id) => {
+    localOnly();
+    await host.command(["remove-device", String(id)]);
+  });
 
-  answer(CHANNELS.dictate, () => dictation.start((status) => tell(window, CHANNELS.dictationStatus, status)));
+  answer(CHANNELS.dictate, (note) => dictation.start(note === true, (status) => tell(window, CHANNELS.dictationStatus, status)));
   hear(CHANNELS.stopDictation, dictation.stop);
   hear(CHANNELS.cancelDictation, dictation.cancel);
   window.on("hide", dictation.cancel);
@@ -100,12 +130,17 @@ export function answerWindow({ window, host, watch, key, fetch, userData, welcom
   window.webContents.on("render-process-gone", dictation.cancel);
   window.webContents.on("destroyed", dictation.cancel);
 
+  answer(CHANNELS.readBrowser, () => browser.state());
+  answer(CHANNELS.moveBrowser, (move) => browser.move(move as BrowserMove));
+  hear(CHANNELS.placeBrowser, (place) => browser.place(place as Place | null));
+
   hear(CHANNELS.cancelSignIn, () => session.cancel());
   window.on("closed", () => session.cancel());
   window.webContents.on("did-start-navigation", (event) => {
     if (event.isMainFrame && !event.isSameDocument) {
       session.cancel();
       dictation.cancel();
+      browser.place(null);
     }
   });
   answer(CHANNELS.signIn, async (url, redirect) => {
@@ -122,8 +157,9 @@ export function answerWindow({ window, host, watch, key, fetch, userData, welcom
   });
 
   /** Reads a file an agent sent from the server: its own name, the folder of the agent's and the attachment's that is its alone, and what it holds. */
+  const target = computers.active ? new URL("https://" + computers.active.host) : host.port;
   const attachment = async (agentId: unknown, path: unknown): Promise<{ name: string; folder: string; bytes: Uint8Array }> => {
-    const address = typeof agentId === "string" && typeof path === "string" ? attachmentAddress(host.port, agentId, path) : undefined;
+    const address = typeof agentId === "string" && typeof path === "string" ? attachmentAddress(target, agentId, path) : undefined;
     const read = address ? await fetch(address, { headers: { Authorization: `Bearer ${key()}` } }).catch(() => undefined) : undefined;
     if (!read?.ok) throw new Error("Sidebots couldn't read that file.");
     return { name: attachmentName(path as string)!, folder: join(agentId as string, basename(path as string)), bytes: new Uint8Array(await read.arrayBuffer()) };
@@ -143,7 +179,7 @@ export function answerWindow({ window, host, watch, key, fetch, userData, welcom
   });
   /** The person's edited copy of a text file an agent sent: the copy's own name, and the text as UTF-8. */
   const editedCopy = (agentId: unknown, path: unknown, edited: unknown): { name: string; bytes: Uint8Array } => {
-    const name = typeof agentId === "string" && typeof path === "string" && attachmentAddress(host.port, agentId, path) ? attachmentName(path) : undefined;
+    const name = typeof agentId === "string" && typeof path === "string" && attachmentAddress(target, agentId, path) ? attachmentName(path) : undefined;
     const bytes = typeof edited === "string" ? Buffer.from(edited, "utf8") : undefined;
     if (!name || !textFormat(name) || !bytes || bytes.length > MAX_BYTES) throw new Error("That copy can't be saved.");
     return { name: editedName(name), bytes };
@@ -155,19 +191,31 @@ export function answerWindow({ window, host, watch, key, fetch, userData, welcom
     writeFileSync(filePath, bytes);
     return true;
   });
+  answer(CHANNELS.chooseFolder, async () => {
+    if (computers.active) throw new Error("Enter the path on " + computers.active.machine + ".");
+    const { filePaths } = await dialog.showOpenDialog(window, { properties: ["openDirectory", "createDirectory"], buttonLabel: "Choose" });
+    return filePaths[0] ?? null;
+  });
 
   // A notification is kept until it goes, since one nothing holds can't be clicked, with the agent it is about.
   const shown = new Map<Notification, string>();
   hear(CHANNELS.showNotice, (value) => {
-    const { title, body, agentId, messageId } = value as Notice;
+    const { title, body, agentId, messageId, answerable } = value as Notice;
     if (!Notification.isSupported() || typeof title !== "string" || typeof body !== "string") return;
-    const notification = new Notification({ title, body });
-    shown.set(notification, agentId);
-    notification.on("close", () => shown.delete(notification));
-    notification.on("click", () => {
+    const notification = new Notification({ title, body, ...(answerable === true ? { actions: ANSWERS.map((text) => ({ type: "button" as const, text })) } : {}) });
+    const open = () => {
       shown.delete(notification);
       show(window);
       tell(window, CHANNELS.openChat, { agentId, messageId });
+    };
+    shown.set(notification, agentId);
+    notification.on("close", () => shown.delete(notification));
+    notification.on("click", open);
+    // A notification on a locked screen can be reached by anyone, so an answer given there opens the chat instead.
+    notification.on("action", ({ actionIndex }) => {
+      if (!ANSWERS[actionIndex] || powerMonitor.getSystemIdleState(AWAY_AFTER_SECONDS) === "locked") return open();
+      shown.delete(notification);
+      tell(window, CHANNELS.answerNotice, { agentId, messageId, allow: ANSWERS[actionIndex] === "Allow" });
     });
     notification.show();
   });

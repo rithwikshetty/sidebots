@@ -14,6 +14,9 @@ let package = Package(
       swiftSettings: [.swiftLanguageMode(.v5)],
       // The app carries Sparkle in Contents/Frameworks.
       linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
-    )
+    ),
+    .testTarget(name: "SidebotsTests", dependencies: ["Sidebots"], path: "Tests/SidebotsTests", swiftSettings: [.swiftLanguageMode(.v5)]),
+    // The phone's Today widget, whose rules need no phone to test.
+    .testTarget(name: "GlanceTests", path: "Tests/GlanceTests", swiftSettings: [.swiftLanguageMode(.v5)]),
   ]
 )

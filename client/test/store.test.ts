@@ -122,7 +122,7 @@ function app(t: TestContext, saved: object = {}, disk?: Record<string, string>) 
   };
   const streams: (() => Promise<Response> | Response)[] = [];
   const opened: AbortSignal[] = [];
-  const kept: Record<string, string> = disk ?? { "cache-10": JSON.stringify(saved) };
+  const kept: Record<string, string> = disk ?? { "cache-11": JSON.stringify(saved) };
   const heard = { front: (_dropped = false) => {}, refused: 0, signIn: null as string | null | Promise<string | null>, cancelled: 0, changed: (_listener: () => void) => () => {} };
   const store = createStore<string>({
     async request<T>(path: string, init: { method?: string; body?: unknown } = {}) {
@@ -158,7 +158,7 @@ function app(t: TestContext, saved: object = {}, disk?: Record<string, string>) 
   /** What the store has saved, once the wait before a save has passed. */
   const savedNow = () => {
     t.mock.timers.tick(300);
-    return JSON.parse(kept["cache-10"]);
+    return JSON.parse(kept["cache-11"]);
   };
   const asked = () => calls.map((call) => `${call.method} ${call.path}`);
   return { store, calls, asked, answers, streams, opened, heard, savedNow, restart: () => app(t, {}, kept), tick: (ms: number) => t.mock.timers.tick(ms) };
@@ -182,6 +182,9 @@ test("a store starts from the copy the app saved, and saves what it learns under
     usage: { used: [], days: [], accounts: [] },
     catalogs: {},
     connections: null,
+    facts: null,
+    commitments: null,
+    pinned: {},
     pending: {},
   });
 });
@@ -1087,6 +1090,25 @@ test("a dismissed session makes no connection and a successful one survives an o
   assert.deepEqual(store.useConnections(), [{ ...gmail, account: "me@example.com" }]);
 });
 
+test("a tool server is listed once it is added, signed in to on its own page, and gone once it is removed", async (t) => {
+  const { store, calls, answers, heard } = app(t, { connections: [gmail] });
+  const server: Connected = { ...gmail, connection: "mcp-linear-1a2b3c", name: "Linear", kind: "server" };
+  const redirect = "app.sidebots:/oauth2redirect";
+  const page = new URLSearchParams({ client_id: "c", redirect_uri: redirect, response_type: "code", state: "one", code_challenge: "x", code_challenge_method: "S256" });
+  answers["POST /connections"] = () => server;
+  assert.deepEqual(await store.addServer("Linear", "https://mcp.linear.app/mcp"), server);
+  assert.deepEqual(calls.at(-1), { method: "POST", path: "/connections", body: { name: "Linear", url: "https://mcp.linear.app/mcp" } });
+  assert.deepEqual(store.useConnections(), [gmail, server]);
+  answers["POST /connections/mcp-linear-1a2b3c/sign-in"] = () => ({ url: `https://linear.app/oauth/authorize?${page}`, redirect });
+  answers["PUT /connections/mcp-linear-1a2b3c"] = () => ({ ...server, account: "mcp.linear.app" });
+  heard.signIn = `${redirect}?code=two&state=one`;
+  await store.connect("mcp-linear-1a2b3c");
+  assert.equal(store.useConnections()?.[1].account, "mcp.linear.app");
+  answers["DELETE /connections/mcp-linear-1a2b3c"] = () => ({});
+  await store.removeConnection(store.useConnections()![1]);
+  assert.deepEqual(store.useConnections(), [gmail]);
+});
+
 test("removing one account keeps the others connected, and removing the last disconnects the app", async (t) => {
   const both: Connected = { ...gmail, account: "me@example.com", accounts: [{ account: "me@example.com" }, { account: "work+mail@example.com" }] };
   const left: Connected = { ...gmail, account: "me@example.com", accounts: [{ account: "me@example.com" }] };
@@ -1631,7 +1653,7 @@ test("clearing the store lets go of everything it kept", async (t) => {
   const { store, savedNow } = app(t, { agents: [agent("mochi")], messages: { mochi: [row("hello")] }, pending: { mochi: { muted: true } } });
   store.clear();
   assert.deepEqual([store.useAgents(), store.useMessages("mochi"), store.useOnline()], [[], [], true]);
-  assert.deepEqual(savedNow(), { agents: [], messages: {}, caughtUp: {}, avatars: [], about: {}, usage: null, catalogs: {}, connections: null, pending: {} });
+  assert.deepEqual(savedNow(), { agents: [], messages: {}, caughtUp: {}, avatars: [], about: {}, usage: null, catalogs: {}, connections: null, facts: null, commitments: null, pinned: {}, pending: {} });
 });
 
 test("an agent's page lists a suggestion the person starts as its work, and follows where the work stands", async (t) => {
@@ -2020,4 +2042,44 @@ test("Send again and a new draft wait through a rejected model change until the 
   assert.deepEqual(calls.map(({ method }) => method), ["PATCH", "GET"]);
   assert.equal(store.useAgent("mochi")?.model, "opus");
   assert.equal(store.useDraft("mochi", "text"), "wait");
+});
+
+test("a failed pin cannot roll back the next reply and a late list cannot undo a pin", async (t) => {
+  const { store, answers, streams } = app(t, { agents: [agent("mochi")], messages: { mochi: [row("first")] }, caughtUp: { mochi: 0 } });
+  const events = stream();
+  streams.push(() => events.response);
+  answers["GET /agents"] = () => [agent("mochi")];
+  store.startSync();
+  await settle();
+  const late = Promise.withResolvers<Message>();
+  answers["POST /agents/mochi/messages/first/pin"] = () => late.promise;
+  const pending = store.togglePin("mochi", "first", true);
+  events.say({ agent: agent("mochi", { chat_changes: 1 }), message: row("second", { order: 1 }) });
+  await settle();
+  late.reject(new Error("offline"));
+  await assert.rejects(pending, /offline/);
+  assert.deepEqual(store.useMessages("mochi").map(m => m.body), ["first", "second"]);
+  const old = Promise.withResolvers<Message[]>();
+  answers["GET /agents/mochi/pinned"] = () => old.promise;
+  const list = store.loadPinned("mochi");
+  const pinned = row("first", { pinned: true });
+  answers["GET /agents/mochi/pinned"] = () => [pinned];
+  events.say({ agent: agent("mochi", { chat_changes: 2 }), message: pinned });
+  await settle();
+  old.resolve([]);
+  await list;
+  assert.deepEqual(store.usePinned("mochi"), [pinned]);
+  store.stopSync();
+});
+
+test("late fact and commitment saves cannot put another computer's data into a cleared store", async (t) => {
+  const { store, answers } = app(t);
+  const saving = Promise.withResolvers<object>();
+  answers["POST /facts"] = answers["POST /commitments"] = () => saving.promise;
+  const writes = [store.saveFact({ key: "Drink", value: "Tea" }), store.addCommitment({ title: "Buy tea" })];
+  store.clear();
+  saving.resolve({ id: "old" });
+  await Promise.all(writes);
+  assert.equal(store.useCommitments(), null);
+  assert.equal(store.useFacts(), null);
 });

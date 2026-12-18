@@ -24,7 +24,7 @@ export class Mismatch extends Error {
 }
 
 /** Fails with a `Mismatch` when the server speaks another version of the contract than this app. Every answer of the server's carries its version. */
-function sameContract(answer: Response): void {
+export function sameContract(answer: Response): void {
   const side = behind(answer);
   if (side) throw new Mismatch(side);
 }
@@ -36,12 +36,13 @@ export type Pairing = ReturnType<typeof createPairing>;
  * the server lists this device as, `command` runs one of the server's
  * commands, and `fetch` reaches the server.
  */
-export function createPairing({ file, port, name, command, fetch }: { file: string; port: number; name: () => Promise<string>; command: (args: string[]) => Promise<string>; fetch: (url: string, init: RequestInit) => Promise<Response> }) {
-  const server = `127.0.0.1:${port}`;
+export function createPairing({ file, port, name, command, fetch, remote }: { remote?: { host: string; key: () => string | undefined }; file: string; port: number; name: () => Promise<string>; command: (args: string[]) => Promise<string>; fetch: (url: string, init: RequestInit) => Promise<Response> }) {
+  const server = remote?.host ?? `127.0.0.1:${port}`;
+  const origin = (remote ? "https://" : "http://") + server;
   /** Calls the server. It fails in words for the person when nothing answers. */
   const call = (path: string, init: RequestInit) =>
-    fetch(`http://${server}${path}`, init).catch(() => {
-      throw new Error(NOT_RUNNING);
+    fetch(origin + path, { ...init, signal: AbortSignal.timeout(10000), redirect: "error" }).catch(() => {
+      throw new Error(remote ? "Can’t reach Sidebots on " + remote.host + "." : NOT_RUNNING);
     });
   /** The keys in the file, by server. A file that is missing or can't be read as keys holds none, so the app pairs again. */
   const kept = (): Record<string, string> => {
@@ -52,7 +53,7 @@ export function createPairing({ file, port, name, command, fetch }: { file: stri
       return {};
     }
   };
-  let key: string | undefined = kept()[server];
+  let key: string | undefined = remote ? undefined : kept()[server];
 
   /** Keeps the key for this server beside the keys for any others. The file is swapped in whole, and only this account can read it. */
   const keep = (paired: string) => {
@@ -64,10 +65,12 @@ export function createPairing({ file, port, name, command, fetch }: { file: stri
 
   /** Whether the server knows the key the app holds. It fails when the server can't be reached or speaks another version of the contract. */
   const known = async (): Promise<boolean> => {
+    if (remote) key ??= remote.key();
     if (!key) return false;
     const answer = await call("/status", { headers: { Authorization: `Bearer ${key}` } });
     sameContract(answer);
-    return answer.status !== 401;
+    if (answer.status !== 401 && !answer.ok) throw new Error("The computer did not answer.");
+    return answer.ok;
   };
 
   return {
@@ -84,6 +87,7 @@ export function createPairing({ file, port, name, command, fetch }: { file: stri
      */
     async ensure(person: string): Promise<void> {
       if (await known()) return;
+      if (remote) throw new Error("Pair this computer again.");
       const { link } = JSON.parse(await command(["pair", person, "--host", server, "--json"])) as { link: string };
       const answer = await call("/pair", {
         method: "POST",

@@ -8,6 +8,7 @@ import { useSyncExternalStore } from "react";
 import { call } from "@client/api.ts";
 import { createStore } from "@client/store.ts";
 import { NOT_RUNNING, UPDATE, type Connection } from "../../bridge.ts";
+import { activeName } from "./computers.ts";
 
 export type { AgentChanges } from "@client/store.ts";
 export type { Behind } from "@client/api.ts";
@@ -15,7 +16,9 @@ export { UPDATE } from "../../bridge.ts";
 
 // The desktop's words for a call that never reached Sidebots.
 const WORDS = {
-  unreachable: "Can't reach Sidebots on this computer.",
+  get unreachable() {
+    return `Can't reach Sidebots on ${activeName()}.`;
+  },
   notRunning: NOT_RUNNING,
   update: UPDATE,
 };
@@ -60,6 +63,9 @@ export const {
   useUsage,
   useCatalogs,
   useConnections,
+  useCommitments,
+  useFacts,
+  usePinned,
   useSignIn,
   useBehind,
   onAgents,
@@ -81,15 +87,28 @@ export const {
   loadAbout,
   loadUsage,
   loadConnections,
+  loadCommitments,
+  addCommitment,
+  updateCommitment,
+  deleteCommitment,
+  loadFacts,
+  saveFact,
+  deleteFact,
+  loadPinned,
+  togglePin,
+  addServer,
   connect,
   removeConnection,
   setLocalConnection,
   saveJob,
   runJob,
+  makeWebhookKey,
   removeJob,
   saveSharedMemory,
   saveInstructions,
-  findMessages,
+  searchAll,
+  loadSkills,
+  loadSkill,
   markRead,
 } = store;
 
@@ -117,7 +136,7 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** Where the app stands with the Sidebots server on this computer, as the main process works it out. */
+/** Where the app stands with the Sidebots server on the computer in use, as the main process works it out. */
 export function useConnection(): Connection {
   return useSyncExternalStore(subscribe, () => connection);
 }

@@ -1,13 +1,18 @@
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
-import { ArrowUpRight, CalendarClock } from "lucide-react-native";
-import type { AgentWithLatest, Job } from "@server/contract";
+import { ArrowUpRight, CalendarClock, Square, Volume2 } from "lucide-react-native";
+import type { AgentWithLatest, Job, Message } from "@server/contract";
 import { listTime } from "@client/time";
 import { AvatarView } from "@/components/AvatarView";
+import { IconButton } from "@/components/IconButton";
+import { readAloud, useReading } from "@/lib/sound";
 import { useTheme } from "@/lib/theme";
 
-export function Byline({ agent, job, time }: { agent: AgentWithLatest; job?: Job; time: number }) {
+/** Over an agent's message: who sent it or the job it came from, when, and a button that reads its words aloud. */
+export function Byline({ agent, job, message, children }: { agent: AgentWithLatest; job?: Job; message: Message; children?: ReactNode }) {
+  const time = message.created_at;
+  const reading = useReading(message.id);
   const theme = useTheme();
   const router = useRouter();
   return (
@@ -31,6 +36,12 @@ export function Byline({ agent, job, time }: { agent: AgentWithLatest; job?: Job
         </>
       )}
       <Text style={[styles.time, { color: theme.ink2 }]}>{listTime(time, time)}</Text>
+      {message.body && !message.question ? (
+        <View style={[styles.read, !job && styles.readEnd]}>
+          <IconButton icon={reading ? Square : Volume2} label={reading ? "Stop reading" : "Read aloud"} size={28} iconSize={reading ? 14 : 17} hitSlop={8} color={reading ? theme.tintInk : theme.ink2} onPress={() => void readAloud(message)} />
+        </View>
+      ) : null}
+      <View style={!job && (!message.body || message.question != null) && styles.end}>{children}</View>
     </View>
   );
 }
@@ -45,6 +56,10 @@ const styles = StyleSheet.create({
   byline: { flexDirection: "row", alignItems: "center", gap: 8, alignSelf: "stretch" },
   name: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
   time: { fontSize: 13, fontVariant: ["tabular-nums"] },
+  end: { marginLeft: "auto" },
+  // The button keeps the line as tall as its words, and its icon in line with the column's edge.
+  read: { marginVertical: -4, marginRight: 4 },
+  readEnd: { marginLeft: "auto" },
   job: { flexDirection: "row", alignItems: "center", gap: 8, marginRight: "auto", flexShrink: 1, minHeight: 30 },
   jobTitle: { fontSize: 20, lineHeight: 26, fontWeight: "600", letterSpacing: -0.55, flexShrink: 1 },
   user: { maxWidth: "85%", paddingHorizontal: 14, paddingVertical: 9, borderRadius: 18, borderCurve: "continuous" },

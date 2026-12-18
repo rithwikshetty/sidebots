@@ -91,9 +91,10 @@ function searchPath(again = false): Promise<string> {
   return read.path;
 }
 
-/** What a provider's program runs with: this process's environment, with the PATH its program was found on, so a launcher finds what it launches. */
+/** What a provider's program runs with: this process's environment, with the PATH its program was found on, so a launcher finds what it launches. A proxy set there stays out of the way to the gateway on this computer, which the program uses the person's tool servers through. */
 export async function environment(): Promise<NodeJS.ProcessEnv> {
-  return { ...process.env, PATH: await searchPath() };
+  const direct = [process.env.NO_PROXY ?? process.env.no_proxy, "127.0.0.1"].filter(Boolean).join(",");
+  return { ...process.env, PATH: await searchPath(), NO_PROXY: direct, no_proxy: direct };
 }
 
 /** The first program by a command's name in the folders of a PATH. */

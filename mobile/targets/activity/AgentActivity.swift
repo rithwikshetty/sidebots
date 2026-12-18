@@ -6,6 +6,8 @@ import WidgetKit
 struct ActivityWidgets: WidgetBundle {
   var body: some Widget {
     AgentActivity()
+    TodayWidget()
+    DictateControl()
   }
 }
 

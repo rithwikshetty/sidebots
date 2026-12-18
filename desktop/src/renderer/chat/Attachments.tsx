@@ -9,6 +9,7 @@ import { IconButton } from "../ui/Button.tsx";
 import { ContextMenu } from "../ui/Menu.tsx";
 import { Spinner } from "../ui/Spinner.tsx";
 import { FILE_ICONS, attachmentUrl, openFile, saveFile, useSentFile } from "./files.ts";
+import { SoundCard } from "./SoundCard.tsx";
 import { PAGE_TALLEST, PageFrame, measuredHeight, pageHeight } from "./PageFrame.tsx";
 import { TextPreview } from "./TextPreview.tsx";
 
@@ -155,9 +156,13 @@ export function PageCard({ agentId, path, onShown }: { agentId: string; path: st
  * where a copy can be edited. A click on any other file opens it in the
  * computer's own app for it, or shows it in its folder when it is a kind that
  * could run something. A right-click offers Open and Save as, and Preview
- * for a text file.
+ * for a text file. A sound plays where it is.
  */
 export function FileCard({ agentId, path }: { agentId: string; path: string }) {
+  return fileKind(fileName(path)) === "audio" ? <SoundCard agentId={agentId} path={path} /> : <OpenedFile agentId={agentId} path={path} />;
+}
+
+function OpenedFile({ agentId, path }: { agentId: string; path: string }) {
   const [busy, setBusy] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const name = fileName(path);

@@ -1,7 +1,8 @@
 import { memo, useState, type KeyboardEvent } from "react";
-import { ChevronRight, Laptop, Plus, Search, Settings, Sun } from "lucide-react";
+import { ChevronRight, Laptop, Monitor, Plus, Search, Settings, Sun } from "lucide-react";
 import { needsYou, today } from "@client/today.ts";
 import { cn } from "../lib/cn.ts";
+import { useActiveComputer, useActiveName } from "../lib/computers.ts";
 import { UPDATE, useAgents, useAvatars, useBehind, useConnection, useOnline, type Behind } from "../lib/store.ts";
 import { closeChat, openChat, openNewAgent, openSearch, closeSearch, openSettings, useOpenChat, useSearching } from "../lib/view.ts";
 import { mac, shortcut, useToday } from "../lib/window.ts";
@@ -12,11 +13,9 @@ import { AgentRow } from "./SidebarRow.tsx";
 import { SidebarSearch } from "./SidebarSearch.tsx";
 import { TopBar } from "./TopBar.tsx";
 
-/** What the sidebar says in place of the agents when the server on this computer or this app is behind. */
-const BEHIND_NOTE: Record<Behind, string> = {
-  computer: "It's older than this app. Your agents show here again once it's updated.",
-  app: "Sidebots on this computer is newer than this app. Your agents show here again once it's updated.",
-};
+/** What the sidebar says in place of the agents when the server on the `named` computer or this app is behind. */
+const behindNote = (behind: Behind, named: string) =>
+  `${behind === "computer" ? "It's older than this app." : `Sidebots on ${named} is newer than this app.`} Your agents show here again once it's updated.`;
 
 /**
  * The person's agents, in a column at the left of the window. Its top bar
@@ -88,6 +87,7 @@ function AgentList({ behind, showHidden, onShowHidden }: { behind: Behind | null
   const agents = useAgents();
   const online = useOnline();
   const open = useOpenChat()?.agentId;
+  const named = useActiveName();
   const shown = agents.filter((agent) => !agent.hidden);
   const hidden = agents.filter((agent) => agent.hidden);
   const row = (agent: (typeof agents)[number]) => <AgentRow key={agent.id} agent={agent} online={online} selected={agent.id === open} onOpen={() => openChat(agent.id)} />;
@@ -96,7 +96,7 @@ function AgentList({ behind, showHidden, onShowHidden }: { behind: Behind | null
     return (
       <div className="flex flex-1 flex-col justify-center gap-1.5 px-6 text-center">
         <h2 className="text-base font-semibold">{UPDATE[behind]}</h2>
-        <p className="text-sm text-ink2">{BEHIND_NOTE[behind]}</p>
+        <p className="text-sm text-ink2">{behindNote(behind, named)}</p>
       </div>
     );
   }
@@ -134,12 +134,15 @@ function moveFocus(event: KeyboardEvent<HTMLDivElement>) {
 }
 
 /**
- * The computer, whether the app reaches it, and Settings. While the main
+ * The computer in use and whether the app reaches it, which a click opens
+ * Settings at the computers from, and Settings. While the main
  * process can't reach the server, its words for why and Retry show above
  * them, and the list above gives up the room, so no row moves.
  */
 function Foot() {
   const connection = useConnection();
+  const computer = useActiveComputer();
+  const Icon = computer?.host ? Monitor : Laptop;
   const online = useOnline();
   const behind = useBehind();
   const reached = online && !behind;
@@ -153,17 +156,26 @@ function Foot() {
           <RetryButton size="sm" />
         </div>
       ) : null}
-      <div className="flex items-center gap-2 py-4 pr-3 pl-4">
-        <Laptop aria-hidden className="size-4.5 shrink-0" />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-sm font-semibold" data-testid="machine">
-            {connection.phase === "ready" ? connection.machine : "Your computer"}
-          </span>
-          <span className="flex items-center gap-1.5 text-xs text-ink2" data-testid="reach">
-            <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full transition-colors duration-200", reached ? "bg-ok" : "bg-ink3")} />
-            <span className="truncate">{behind ? UPDATE[behind] : online ? "Connected" : "Out of reach"}</span>
-          </span>
-        </div>
+      <div className="flex items-center gap-1 py-2.5 pr-3 pl-2">
+        <Tooltip label="Computers" side="top">
+          <button
+            type="button"
+            onClick={() => openSettings("computers")}
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors duration-150 ease-out hover:bg-hover focus-visible:-outline-offset-2 active:bg-press"
+            data-testid="computers-button"
+          >
+            <Icon aria-hidden className="size-4.5 shrink-0" />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate text-sm font-semibold" data-testid="machine">
+                {computer?.machine ?? "Your computer"}
+              </span>
+              <span className="flex items-center gap-1.5 text-xs text-ink2" data-testid="reach">
+                <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full transition-colors duration-200", reached ? "bg-ok" : "bg-ink3")} />
+                <span className="truncate">{behind ? UPDATE[behind] : online ? "Connected" : "Out of reach"}</span>
+              </span>
+            </span>
+          </button>
+        </Tooltip>
         <IconButton icon={Settings} label="Settings" shortcut={shortcut(",")} tooltipSide="top" onClick={() => openSettings()} data-testid="settings-button" />
       </div>
     </footer>

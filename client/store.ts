@@ -3,8 +3,8 @@
 // instantly and can be read offline. Each app makes one store, and gives it
 // the few things a phone and a desktop do differently.
 
-import { KEEPALIVE_MS, PAGE, WORK_LISTED, SIGN_IN_MS, signInState, signInReply, isSuggestion } from "../server/src/contract.ts";
-import type { About, Agent, AgentWithLatest, AskReply, Avatar, Catalogs, Connected, Connection, Effort, Found, Job, JobFields, Message, Model, Plan, Provider, SignIn, StreamEvent, Usage } from "../server/src/contract.ts";
+import { KEEPALIVE_MS, PAGE, WORK_LISTED, SIGN_IN_MS, isServer, signInState, signInReply, isSuggestion } from "../server/src/contract.ts";
+import type { About, Agent, AgentWithLatest, AskReply, Avatar, Catalogs, Commitment, CommitmentInput, CommitmentPatch, Connected, ConnectionId, Effort, Fact, FactCategory, Job, JobFields, Message, Model, Plan, Provider, SearchAll, SignIn, Skill, StreamEvent, Usage, WebhookKey } from "../server/src/contract.ts";
 import { ApiError, behind, type Behind } from "./api.ts";
 import { preview } from "./messages.ts";
 
@@ -37,6 +37,12 @@ type State = {
   catalogs: Catalogs;
   /** The apps the person's agents can use as them, as the computer last listed them. Null until the app has asked. */
   connections: Connected[] | null;
+  /** Open loops and commitments tracked for the person. Null until loaded. */
+  commitments: Commitment[] | null;
+  /** Durable structured facts remembered for the person. Null until loaded. */
+  facts: Fact[] | null;
+  /** Pinned messages per agent, fetched when requested. */
+  pinned: Record<string, Message[]>;
   /**
    * Changes to agents that the server hasn't taken yet. The app shows them
    * at once and keeps them on the device, over whatever the server says,
@@ -49,7 +55,7 @@ type State = {
 };
 
 /** What the person can change about an agent. */
-export type AgentChanges = { name?: string; avatarId?: string; provider?: Provider; model?: Model; effort?: Effort; fast?: boolean; muted?: boolean; hidden?: boolean; color?: string | null; allowed_connections?: Connection[] | null };
+export type AgentChanges = { name?: string; avatarId?: string; provider?: Provider; model?: Model; effort?: Effort; fast?: boolean; muted?: boolean; hidden?: boolean; color?: string | null; allowed_connections?: ConnectionId[] | null };
 
 /** What a store needs of the app that makes it. `Picked` is a file as that app's pickers give it. */
 export type Platform<Picked> = {
@@ -80,13 +86,13 @@ export type Platform<Picked> = {
 };
 
 // The number changes when the shape of what is saved does.
-const CACHE_KEY = "cache-10";
-const DRAFTS_KEY = "drafts-1";
+export const CACHE_KEY = "cache-11";
+export const DRAFTS_KEY = "drafts-1";
 const SAVE_DELAY_MS = 300;
 // The computer says something on the stream within every keepalive, and a slow connection may bring it late. A stream quiet for longer than this has dropped.
 const QUIET_MS = KEEPALIVE_MS + 10_000;
 const NO_MESSAGES: Message[] = [];
-const EMPTY = { agents: [], messages: {}, holes: {}, caughtUp: {}, avatars: [], about: {}, usage: null, catalogs: {}, connections: null, pending: {} };
+const EMPTY = { agents: [], messages: {}, holes: {}, caughtUp: {}, avatars: [], about: {}, usage: null, catalogs: {}, connections: null, commitments: null, facts: null, pinned: {}, pending: {} };
 
 /** The chats, with only the newest page of each that isn't `open`. The messages before it page back from the computer. */
 function newestOf(messages: State["messages"], open: (agentId: string) => boolean): State["messages"] {
@@ -237,6 +243,18 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     return useSyncExternalStore(subscribe, () => state.connections);
   }
 
+  function useCommitments(): Commitment[] | null {
+    return useSyncExternalStore(subscribe, () => state.commitments);
+  }
+
+  function useFacts(): Fact[] | null {
+    return useSyncExternalStore(subscribe, () => state.facts);
+  }
+
+  function usePinned(agentId: string): Message[] {
+    return useSyncExternalStore(subscribe, () => state.pinned[agentId] ?? NO_MESSAGES);
+  }
+
   function useOnline(): boolean {
     return useSyncExternalStore(subscribe, () => state.online);
   }
@@ -323,6 +341,14 @@ export function createStore<Picked>(platform: Platform<Picked>) {
       connectionsVersion++;
       return set({ connections: event.connections });
     }
+    if ("commitments" in event) {
+      commitmentsVersion++;
+      return set({ commitments: event.commitments });
+    }
+    if ("facts" in event) {
+      factsVersion++;
+      return set({ facts: event.facts });
+    }
     if ("plan" in event) {
       const { plan } = event;
       for (const heard of plansHeard) heard.set(plan.provider, plan);
@@ -337,11 +363,12 @@ export function createStore<Picked>(platform: Platform<Picked>) {
       const at = state.caughtUp[agent.id];
       const chat = known && message && (at === undefined || agent.chat_changes > at) ? upsert(known, message, state.holes[agent.id]) : known;
       const inStep = chat !== known && at === agent.chat_changes - 1;
-      const stays = !message && state.agents.some((item) => item.id === agent.id);
+      const stays = (!message || event.pinOnly) && state.agents.some((item) => item.id === agent.id);
       const about = message && state.about[message.agent_id];
       set({
         agents: stays ? state.agents.map((item) => (item.id === agent.id ? withPending(agent) : item)) : [withPending(agent), ...state.agents.filter((item) => item.id !== agent.id)],
         messages: chat && chat !== known ? { ...state.messages, [agent.id]: chat } : state.messages,
+        pinned: message && (at === undefined || agent.chat_changes > at) ? withPin(agent.id, message) : state.pinned,
         caughtUp: inStep ? { ...state.caughtUp, [agent.id]: agent.chat_changes } : state.caughtUp,
         about: about ? { ...state.about, [message.agent_id]: withWork(about, message) } : state.about,
       });
@@ -352,15 +379,17 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   /** Lets go of everything the app kept of an agent that is gone. */
   function forget(agentId: string): void {
     abouts.delete(agentId);
+    pinLoads.delete(agentId);
     instructionsVersion.delete(agentId);
     if (savedDrafts.delete(agentId)) saveDrafts();
     drafts.delete(agentId);
     outgoing.delete(agentId);
     const { [agentId]: _messages, ...messages } = state.messages;
+    const { [agentId]: _pinned, ...pinned } = state.pinned;
     const { [agentId]: _caughtUp, ...caughtUp } = state.caughtUp;
     const { [agentId]: _about, ...about } = state.about;
     const { [agentId]: _pending, ...pending } = state.pending;
-    set({ agents: state.agents.filter((agent) => agent.id !== agentId), messages, caughtUp, about, pending });
+    set({ agents: state.agents.filter((agent) => agent.id !== agentId), messages, pinned, caughtUp, about, pending });
   }
 
   /**
@@ -572,11 +601,14 @@ export function createStore<Picked>(platform: Platform<Picked>) {
       outgoing.delete(id);
     }
     if (removedDraft) saveDrafts();
-    set({ pending: ofKept(state.pending), messages: ofKept(state.messages), caughtUp: ofKept(state.caughtUp), about: ofKept(state.about) });
+    set({ pending: ofKept(state.pending), pinned: ofKept(state.pinned), messages: ofKept(state.messages), caughtUp: ofKept(state.caughtUp), about: ofKept(state.about) });
     set({ agents: agents.map(withPending), avatars });
     // The apps the agents can use come too, for the logo an ask for one wears. A computer that has none leaves the list as it was.
     void loadConnections().catch(() => undefined);
     void loadCatalogs().catch(() => undefined);
+    if (state.commitments !== null) void loadCommitments().catch(() => undefined);
+    if (state.facts !== null) void loadFacts().catch(() => undefined);
+    for (const id of Object.keys(state.pinned)) void loadPinned(id).catch(() => undefined);
     for (const id of pages.keys()) {
       if (kept.has(id) && state.about[id]) void loadAbout(id).catch(() => undefined);
     }
@@ -878,6 +910,9 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   /** Fetches where the person's plan or API credit goes: what their agents used lately, and what is left of their plan as its provider last said. What the provider says next comes on the event stream. */
   async function loadUsage(): Promise<void> {
     void loadCatalogs().catch(() => undefined);
+    if (state.commitments !== null) void loadCommitments().catch(() => undefined);
+    if (state.facts !== null) void loadFacts().catch(() => undefined);
+    for (const id of Object.keys(state.pinned)) void loadPinned(id).catch(() => undefined);
     const heard = new Map<Provider, Plan>();
     plansHeard.add(heard);
     try {
@@ -888,7 +923,9 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   }
 
   let connectionsVersion = 0;
-  let signingIn: { connection: Connection; status: string; cancel?: () => void } | null = null;
+  let commitmentsVersion = 0;
+  let factsVersion = 0;
+  let signingIn: { connection: ConnectionId; status: string; cancel?: () => void } | null = null;
 
   function signing(next: typeof signingIn) {
     signingIn = next;
@@ -912,12 +949,20 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     if (state.connections) set({ connections: state.connections.map((each) => (each.connection === now.connection ? now : each)) });
   }
 
+  /** Adds a remote tool server for all the person's agents, and answers with it as it stands. One that isn't connected yet asks for a sign-in, which `connect` opens. */
+  async function addServer(name: string, url: string): Promise<Connected> {
+    const added = await request<Connected>("/connections", { method: "POST", body: { name, url } });
+    connectionsVersion++;
+    if (state.connections) set({ connections: [...state.connections.filter((each) => each.connection !== added.connection), added] });
+    return added;
+  }
+
   /**
    * Connects one of the person's apps for all their agents. The app's own
    * sign-in opens, and the computer makes the connection from the address the
    * sign-in ends on. A person who closes the sign-in has connected nothing.
    */
-  async function connect(connection: Connection): Promise<void> {
+  async function connect(connection: ConnectionId): Promise<void> {
     if (signingIn) throw new Error("Finish the open sign-in before starting another.");
     const path = `/connections/${connection}`;
     const start = `${path}/sign-in`;
@@ -935,7 +980,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
           resolve(null);
           platform.cancelSignIn();
         };
-        signing({ connection, status: `Finish signing in to ${connection === "notion" ? "Notion" : "Google"}…`, cancel });
+        signing({ connection, status: `Finish signing in to ${isServer(connection) ? (state.connections?.find((each) => each.connection === connection)?.name ?? "the server") : connection === "notion" ? "Notion" : "Google"}…`, cancel });
         timer = setTimeout(() => {
           reject(new Error("Sign-in timed out. Try again."));
           platform.cancelSignIn();
@@ -957,14 +1002,20 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     }
   }
 
-  /** Removes a connection, or one specific account from a multi-account connection. */
+  /** Removes a connection, or one specific account from a multi-account connection. A server the person added goes from the list. */
   async function removeConnection(connected: Connected, account?: string): Promise<void> {
+    if (connected.kind === "server") {
+      await request(`/connections/${connected.connection}`, { method: "DELETE" });
+      connectionsVersion++;
+      if (state.connections) set({ connections: state.connections.filter((each) => each.connection !== connected.connection) });
+      return;
+    }
     const query = account ? `?account=${encodeURIComponent(account)}` : "";
     keepConnection(await request<Connected>(`/connections/${connected.connection}${query}`, { method: "DELETE" }));
   }
 
   /** Enables or disables a local macOS connection (Apple Reminders, Notes or Contacts). */
-  async function setLocalConnection(connection: Connection, enabled: boolean): Promise<void> {
+  async function setLocalConnection(connection: ConnectionId, enabled: boolean): Promise<void> {
     keepConnection(await request<Connected>(`/connections/${connection}/local`, { method: "PUT", body: { enabled } }));
   }
 
@@ -1008,14 +1059,125 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     if (!live) void loadAbout(agentId).catch(() => {});
   }
 
+  /** Makes the key to a job's webhook, which is told this one time. The key it had stops working. */
+  const makeWebhookKey = (agentId: string, jobId: string) => request<WebhookKey>(`/agents/${agentId}/jobs/${jobId}/webhook`, { method: "POST" });
+
   async function removeJob(agentId: string, jobId: string): Promise<void> {
     await request(`/agents/${agentId}/jobs/${jobId}`, { method: "DELETE" });
     changeJobs(agentId, (jobs) => jobs.filter((job) => job.id !== jobId));
   }
 
-  /** The messages that contain `text`, in any of the person's chats, newest first. */
-  function findMessages(text: string): Promise<Found[]> {
-    return request<Found[]>(`/search?text=${encodeURIComponent(text)}`);
+  /** Unified FTS5 search across messages, structured facts, and commitments. */
+  function searchAll(text: string): Promise<SearchAll> {
+    return request<SearchAll>(`/search/all?text=${encodeURIComponent(text)}`);
+  }
+
+  /** The skills an agent works with, its own first, without their instructions. */
+  function loadSkills(agentId: string): Promise<Skill[]> {
+    return request<Skill[]>(`/agents/${agentId}/skills`);
+  }
+
+  /** A skill's instructions, as markdown. */
+  async function loadSkill(agentId: string, id: string): Promise<string> {
+    return (await request<{ body: string }>(`/agents/${agentId}/skills/${encodeURIComponent(id)}`)).body;
+  }
+
+  async function loadCommitments(): Promise<void> {
+    const version = ++commitmentsVersion;
+    const commitments = await request<Commitment[]>("/commitments");
+    if (version === commitmentsVersion) set({ commitments });
+  }
+
+  async function addCommitment(input: CommitmentInput): Promise<Commitment> {
+    const version = commitmentsVersion;
+    const created = await request<Commitment>("/commitments", { method: "POST", body: input });
+    if (version === commitmentsVersion) {
+      commitmentsVersion++;
+      set({ commitments: [created, ...(state.commitments ?? [])] });
+    }
+    return created;
+  }
+
+  async function updateCommitment(id: string, patch: CommitmentPatch): Promise<Commitment> {
+    const version = commitmentsVersion;
+    const updated = await request<Commitment>(`/commitments/${id}`, { method: "PATCH", body: patch });
+    if (version === commitmentsVersion && state.commitments) {
+      commitmentsVersion++;
+      set({ commitments: state.commitments.map((item) => item.id === id ? updated : item) });
+    }
+    return updated;
+  }
+
+  async function deleteCommitment(id: string): Promise<void> {
+    const version = commitmentsVersion;
+    await request(`/commitments/${id}`, { method: "DELETE" });
+    if (version === commitmentsVersion && state.commitments) {
+      commitmentsVersion++;
+      set({ commitments: state.commitments.filter((item) => item.id !== id) });
+    }
+  }
+
+  async function loadFacts(): Promise<void> {
+    const version = ++factsVersion;
+    const facts = await request<Fact[]>("/facts");
+    if (version === factsVersion) set({ facts });
+  }
+
+  async function saveFact(input: { category?: FactCategory; key: string; value: string }, id?: string): Promise<Fact> {
+    const version = factsVersion;
+    const saved = await request<Fact>(id ? `/facts/${id}` : "/facts", { method: id ? "PATCH" : "POST", body: input });
+    if (version !== factsVersion) return saved;
+    factsVersion++;
+    const current = state.facts ?? [];
+    const next = current.some((item) => item.id === saved.id)
+      ? current.map((item) => (item.id === saved.id ? saved : item))
+      : [...current, saved];
+    set({ facts: next });
+    return saved;
+  }
+
+  async function deleteFact(id: string): Promise<void> {
+    const version = factsVersion;
+    await request(`/facts/${id}`, { method: "DELETE" });
+    if (version === factsVersion && state.facts) {
+      factsVersion++;
+      set({ facts: state.facts.filter((item) => item.id !== id) });
+    }
+  }
+
+  const pinLoads = new Map<string, symbol>();
+
+  function withPin(agentId: string, message: Message): State["pinned"] {
+    const current = state.pinned[agentId];
+    if (pinLoads.has(agentId)) void loadPinned(agentId).catch(() => undefined);
+    if (!current || (!message.pinned && !current.some((item) => item.id === message.id))) return state.pinned;
+    const items = current.filter((item) => item.id !== message.id);
+    if (message.pinned) items.splice(items.findLastIndex((item) => item.order > message.order) + 1, 0, message);
+    return { ...state.pinned, [agentId]: items };
+  }
+
+  async function loadPinned(agentId: string): Promise<Message[]> {
+    const load = Symbol();
+    pinLoads.set(agentId, load);
+    try {
+      const items = await request<Message[]>(`/agents/${agentId}/pinned`);
+      if (pinLoads.get(agentId) === load) set({ pinned: { ...state.pinned, [agentId]: items } });
+      return state.pinned[agentId] ?? NO_MESSAGES;
+    } finally {
+      if (pinLoads.get(agentId) === load) pinLoads.delete(agentId);
+    }
+  }
+
+  async function togglePin(agentId: string, messageId: string, pinned: boolean): Promise<Message> {
+    const original = state.messages[agentId]?.find((item) => item.id === messageId);
+    const pins = state.pinned[agentId];
+    const updated = await request<Message>(`/agents/${agentId}/messages/${messageId}/pin`, { method: pinned ? "POST" : "DELETE" });
+    const chat = state.messages[agentId];
+    if (original && chat?.includes(original)) {
+      set({ messages: { ...state.messages, [agentId]: chat.map((item) => item === original ? { ...item, pinned } : item) } });
+    }
+    if (pins === state.pinned[agentId]) set({ pinned: withPin(agentId, updated) });
+    return updated;
   }
 
   /** Tells the server the person has read everything in this chat so far. */
@@ -1133,6 +1295,9 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     signingIn?.cancel?.();
     catalogsVersion++;
     connectionsVersion++;
+    commitmentsVersion++;
+    factsVersion++;
+    pinLoads.clear();
     abouts.clear();
     memoryVersion++;
     instructionsVersion.clear();
@@ -1154,6 +1319,9 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     useUsage,
     useCatalogs,
     useConnections,
+    useCommitments,
+    useFacts,
+    usePinned,
     useSignIn,
     useOnline,
     useBehind,
@@ -1176,15 +1344,28 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     loadAbout,
     loadUsage,
     loadConnections,
+    loadCommitments,
+    addCommitment,
+    updateCommitment,
+    deleteCommitment,
+    loadFacts,
+    saveFact,
+    deleteFact,
+    loadPinned,
+    togglePin,
+    addServer,
     connect,
     removeConnection,
     setLocalConnection,
     saveJob,
     runJob,
+    makeWebhookKey,
     removeJob,
     saveSharedMemory,
     saveInstructions,
-    findMessages,
+    searchAll,
+    loadSkills,
+    loadSkill,
     markRead,
     startSync,
     stopSync,

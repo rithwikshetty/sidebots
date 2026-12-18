@@ -1,11 +1,15 @@
 import { ContextMenu as BaseContext } from "@base-ui/react/context-menu";
 import { Menu as Base } from "@base-ui/react/menu";
+import { ChevronRight } from "lucide-react";
 import type { ComponentType, KeyboardEvent, ReactElement, ReactNode } from "react";
 import { cn } from "../lib/cn.ts";
 import { Kbd } from "./Kbd.tsx";
 
-/** One thing a menu does: its words, its icon, and what it does once chosen, with a `note` under its words when it needs saying what it does. A `danger` one can't be undone. A line between groups is `"separator"`. */
-export type MenuEntry = { label: string; note?: string; icon?: ComponentType<{ className?: string; strokeWidth?: number }>; onSelect: () => void; danger?: boolean; shortcut?: string[] } | "separator";
+/** One thing a menu does: its words, its icon, and what it does once chosen, with a `note` under its words when it needs saying what it does. A `danger` one can't be undone. One with `entries` opens them in a menu beside it. A line between groups is `"separator"`. */
+export type MenuEntry =
+  | { label: string; note?: string; icon?: ComponentType<{ className?: string; strokeWidth?: number }>; onSelect: () => void; danger?: boolean; shortcut?: string[] }
+  | { label: string; icon?: ComponentType<{ className?: string; strokeWidth?: number }>; entries: MenuEntry[] }
+  | "separator";
 
 const POPUP =
   "min-w-44 origin-(--transform-origin) rounded-lg bg-raised p-1 text-ink shadow-menu outline-none transition-[opacity,scale] duration-150 ease-out data-ending-style:scale-[0.97] data-ending-style:opacity-0 data-starting-style:scale-[0.97] data-starting-style:opacity-0";
@@ -17,6 +21,21 @@ function Entries({ entries }: { entries: MenuEntry[] }) {
   return entries.map((entry, index) =>
     entry === "separator" ? (
       <Base.Separator key={`separator-${index}`} className="mx-2 my-1 h-px bg-line" />
+    ) : "entries" in entry ? (
+      <Base.SubmenuRoot key={entry.label}>
+        <Base.SubmenuTrigger className={cn(ITEM, "data-popup-open:not-data-highlighted:bg-hover")}>
+          {entry.icon ? <entry.icon strokeWidth={2} /> : null}
+          <span className="flex-1 truncate">{entry.label}</span>
+          <ChevronRight className="size-3.5!" strokeWidth={2.25} />
+        </Base.SubmenuTrigger>
+        <Base.Portal>
+          <Base.Positioner sideOffset={2} alignOffset={-4} className="z-50 outline-none">
+            <Base.Popup data-floating className={POPUP}>
+              <Entries entries={entry.entries} />
+            </Base.Popup>
+          </Base.Positioner>
+        </Base.Portal>
+      </Base.SubmenuRoot>
     ) : (
       <Base.Item
         key={entry.label}

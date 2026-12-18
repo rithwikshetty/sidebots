@@ -35,7 +35,7 @@ The agents, the messages and the Claude sign-in stay on the person's computer, a
 
 **Pairing a phone.** The person opens the phone app, which opens on a welcome screen that says what Sidebots is and how to pair. Its button opens the camera, laid out as the chat's camera, with one line of instruction, and the phone asks for the camera then. The person points it at the QR code that Pair a phone shows, in the window's Settings or in the menu bar panel. The app then says "Paired with Rithwik's MacBook Pro" over the agents that run there, and Continue leads to a screen that says what notifications bring, with "Allow notifications", which has the phone ask, and "Not now". A phone that has answered that before skips the second screen. The app then goes to the chat of the agent the person tapped on the first screen, or to what it opens on each time. A QR code works once and for ten minutes. A link button above the camera takes the same code as text.
 
-**The panel.** The menu bar icon shows whether Sidebots is running and reachable. A click opens a panel laid out like the system's own menu bar panels. A header says whether phones can reach the computer, with a green, orange or red dot. Then "Open Sidebots", which opens the window. Then come the paired phones, each with when it paired and a button to remove it. That button turns into Remove in the phone's own row, so the panel asks without opening a window. Then "Pair a phone…", how the agents sign in to each provider with Change (or Sign in when signed out), "Let agents open your files" with Turn on while Sidebots hasn't Full Disk Access, an "Open at login" switch, a "Share usage counts" switch, "Check for updates…", and Quit, which quits the window's app too.
+**The panel.** The menu bar icon shows whether Sidebots is running and reachable. A click opens a panel laid out like the system's own menu bar panels. A header says whether phones can reach the computer, with a green, orange or red dot. Then "Open Sidebots", which opens the window, and "Quick capture", which also opens with ⌥Space when enabled. Then come the paired phones and remote computers, each with when it paired and a button to remove it. That button turns into Remove in the device's own row, so the panel asks without opening a window. Then "Pair a phone…", how the agents sign in to each provider with Change (or Sign in when signed out), "Let agents open your files" with Turn on while Sidebots hasn't Full Disk Access, an "Open at login" switch, a switch to enable ⌥Space, a "Share usage counts" switch, "Check for updates…", and Quit, which quits the window's app too.
 
 **Removing a phone.** Remove takes effect at once. The phone's next request is refused, and the app goes back to the welcome screen with a line saying the computer removed it. Its saved chats are cleared. A person can also leave from the phone, with Disconnect in the app's side menu, which is how a phone moves to a different computer.
 
@@ -178,7 +178,7 @@ A custom rule on the zone blocks any request whose host is a machine's address a
 
 ### Notifications
 
-The notice the server builds is today's: title, body, badge, agent id and message id. The server encrypts it as JSON with AES-256-GCM under the phone's notification key and sends the relay the device token, the environment, the app the token is for when it isn't the published app, the ciphertext and the message id.
+The notice the server builds has a title, body, badge, agent id and message id, and says when it is an ask the phone can answer from the notification. The server encrypts it as JSON with AES-256-GCM under the phone's notification key and sends the relay the device token, the environment, the app the token is for when it isn't the published app, the ciphertext and the message id.
 
 The relay sends Apple an alert with the title "Sidebots", the body "New message", `mutable-content` set, the message id as the collapse id and the ciphertext beside them. It keeps nothing.
 
@@ -192,7 +192,9 @@ The same route ends a Live Activity. In place of the ciphertext and the message 
 
 An unpaired app opens on a welcome screen, whose button opens the pairing screen. The pairing screen is the chat's camera with `expo-camera`'s scanner turned on, and a link button that asks for the code as its link. The app handles the `sidebots://pair` link, so a link opened anywhere on the phone pairs it.
 
-`lib/api` keeps the host in the app's store and the two keys in the Keychain, and puts the device key on every request: calls, the event stream, uploads, and the image loads for avatars and attachments, which pass it to `expo-image` as a header. A 401 clears the pairing and the saved chats and shows the pairing screen.
+`lib/api` keeps the host in the app's store and the two keys in the Keychain, and puts the device key on every request: calls, the event stream, uploads, and the image loads for avatars and attachments, which pass it to `expo-image` as a header. A 401 clears the pairing and the saved chats and shows the pairing screen. It also puts the host in the Keychain group the app's extensions share.
+
+The share extension, the widgets and Siri's intents call the server themselves, with that host and the phone's own key. Their Swift is in `mobile/native`, which each target and the Mac app link to: `SidebotsClient` asks the server, `PixelAvatar` draws an avatar from its spritesheet, and `Glance` picks what the Today widget shows. The intents in `targets/activity/_shared` are built into the app as well as the widget extension, since Siri looks for them there. The demo computer is inside the app, so its host is never shared.
 
 ### Contract version
 

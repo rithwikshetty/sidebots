@@ -96,3 +96,9 @@ test("a call can wait for the computer to unlock the voice key", async (t) => {
   response.resolve(answer({ id: "call" }));
   assert.deepEqual(await delivery, { id: "call" });
 });
+
+test("a pairing link accepts a host and port, never credentials, paths or query parameters", () => {
+  const read = (host: string) => readPairingLink("sidebots://pair?code=abc&host=" + encodeURIComponent(host));
+  assert.deepEqual(read("Example.COM:8743"), { host: "example.com:8743", code: "abc" });
+  for (const host of ["a@evil.com", "ok.com/other", "ok.com?abc", "ok.com#frag", "ok.com\\other", "host:99999", "https://host"]) assert.equal(read(host), null);
+});

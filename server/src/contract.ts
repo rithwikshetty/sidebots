@@ -8,7 +8,7 @@
  * its own. The app sends its own in the same header, and the server refuses
  * to pair an app on another version.
  */
-export const CONTRACT_VERSION = 12;
+export const CONTRACT_VERSION = 13;
 export const CONTRACT_HEADER = "Sidebots-Contract";
 export const KEY_TIMEOUT_MS = 30_000;
 
@@ -41,7 +41,9 @@ export type AskReply = boolean | { choice: string } | { secret: string };
  * do a piece of work suggests it the same way: the `kind` is `work`, `what`
  * names the work, `why` is the agent's reason for offering it now, `detail`
  * is what the agent will do, and the person says yes by starting it. One
- * with a `connection` starts once the person has signed in to that app.
+ * with a `connection` starts once the person has signed in to that app. One
+ * with `takeover` hands the person the shared browser: they say yes by
+ * handing it back.
  */
 export type Question = {
   kind: "command" | "page" | "file" | "tool" | "connection" | "work" | "choice" | "secret";
@@ -54,6 +56,7 @@ export type Question = {
   why?: string;
   recovery?: boolean;
   connection?: Connection;
+  takeover?: boolean;
 };
 
 /** Text as a markdown code block. The fence is longer than any run of backticks inside it, so nothing in the text can close it. */
@@ -109,6 +112,8 @@ export type Message = {
    * Null for every other message.
    */
   switched: Switched | null;
+  /** Whether the person pinned this message for quick reference. */
+  pinned?: boolean;
   /** Its place among the messages on the computer. A message made later has a higher one, whatever the clock said when each was made. */
   order: number;
   created_at: number;
@@ -239,16 +244,29 @@ export const CONNECTIONS = {
   },
 } as const;
 export type Connection = keyof typeof CONNECTIONS;
-export type ConnectionKind = (typeof CONNECTIONS)[Connection]["kind"];
+/**
+ * The id of a connection a person added themselves: a remote tool server, as
+ * MCP has them, that Sidebots knows only by its address.
+ */
+export type ServerId = `mcp-${string}`;
+export type ConnectionId = Connection | ServerId;
+export const isServer = (id: string): id is ServerId => id.startsWith("mcp-");
+/** The longest name a person gives a server, in characters. */
+export const SERVER_NAME_CHARS = 40;
+/** The mark of a server a person added, a plug in the colour of the text around it. */
+export const SERVER_LOGO: Logo = { color: null, path: "M8 2a1 1 0 0 1 1 1v4h6V3a1 1 0 1 1 2 0v4h1a1 1 0 0 1 1 1v3a7 7 0 0 1-6 6.93V21a1 1 0 1 1-2 0v-3.07A7 7 0 0 1 5 11V8a1 1 0 0 1 1-1h1V3a1 1 0 0 1 1-1z" };
+export type ConnectionKind = (typeof CONNECTIONS)[Connection]["kind"] | "server";
 export type ConnectedAccount = { account: string };
 /**
  * A connection as the app lists it, with its name, its logo and what it
  * allows, so an app lists one it has never heard of. `account` is the primary
  * account the person connected it as, or null while it isn't connected.
- * `accounts` holds all connected accounts for multi-account OAuth apps.
+ * `accounts` holds all connected accounts for multi-account OAuth apps. A
+ * server the person added has the host it is at as its account, once the
+ * person has signed in or when it needs no sign-in.
  */
 export type Connected = {
-  connection: Connection;
+  connection: ConnectionId;
   name: string;
   allows: string;
   logo: Logo;
@@ -260,6 +278,8 @@ export type Connected = {
 export type SignIn = { url: string; redirect: string };
 export const GOOGLE_CLIENT = "161867342001-s22m1k5cbkf1vg7s9qhsb66cqhs12ehh.apps.googleusercontent.com";
 export const SIGN_IN_MS = 10 * 60_000;
+/** Where a sign-in comes back to with an app that has no address of its own for Sidebots. Every build of either app takes it. */
+export const SIGN_IN_REDIRECT = "app.sidebots:/oauth2redirect";
 export const SIGN_IN = {
   google: {
     authorize: "https://accounts.google.com/o/oauth2/v2/auth",
@@ -268,21 +288,27 @@ export const SIGN_IN = {
   },
   notion: {
     authorize: "https://mcp.notion.com/authorize",
-    redirect: () => "app.sidebots:/oauth2redirect",
+    redirect: () => SIGN_IN_REDIRECT,
     issuer: "https://mcp.notion.com",
   },
 };
 
-export function signInState({ url, redirect }: SignIn, connection?: Connection): string {
+/**
+ * Checks a sign-in's page before an app opens it, and answers its state. The
+ * page of an app of `CONNECTIONS` is that app's maker's own. The page of a
+ * server the person added can be any https one. Without a `connection` the
+ * page may be any of these.
+ */
+export function signInState({ url, redirect }: SignIn, connection?: ConnectionId): string {
   const page = new URL(url);
-  const notion = url.startsWith(`${SIGN_IN.notion.authorize}?`);
-  const provider = notion ? SIGN_IN.notion : SIGN_IN.google;
+  const google = connection === undefined ? url.startsWith(`${SIGN_IN.google.authorize}?`) : connection !== "notion" && !isServer(connection);
+  const at = google ? SIGN_IN.google.authorize : connection === "notion" ? SIGN_IN.notion.authorize : `https://${page.host}${page.pathname}`;
   const one = (name: string) => page.searchParams.getAll(name).length === 1 ? page.searchParams.get(name) : null;
   const client = one("client_id");
   const state = one("state");
-  if (!url.startsWith(`${provider.authorize}?`) || (connection && (connection === "notion") !== notion) || page.hash ||
-      !client || (!notion && !/^[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(client)) ||
-      redirect !== provider.redirect(client) || one("redirect_uri") !== redirect || !state ||
+  if (!url.startsWith(`${at}?`) || page.hash ||
+      !client || (google && !/^[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(client)) ||
+      redirect !== (google ? SIGN_IN.google.redirect(client) : SIGN_IN_REDIRECT) || one("redirect_uri") !== redirect || !state ||
       one("response_type") !== "code" || one("code_challenge_method") !== "S256" || !one("code_challenge")) {
     throw new Error("Sidebots couldn't verify the sign-in page. Start again.");
   }
@@ -323,7 +349,7 @@ export type Agent = {
   muted: boolean;
   hidden: boolean;
   color: string | null;
-  allowed_connections: Connection[] | null;
+  allowed_connections: ConnectionId[] | null;
   session_id: string | null;
   read_at: number;
   chat_changes: number;
@@ -472,6 +498,56 @@ export function avatarStateOf(agent: AgentWithLatest): AvatarState {
 }
 /** A message found by a search, with the name of the agent whose chat it is in. */
 export type Found = { id: string; agent_id: string; agent: string; sender: Sender; body: string; created_at: number };
+
+export type CommitmentOwner = "me" | "other";
+export type CommitmentStatus = "open" | "done" | "snoozed";
+export type Commitment = {
+  id: string;
+  person_id: string;
+  agent_id: string | null;
+  title: string;
+  owner: CommitmentOwner;
+  counterparty: string | null;
+  due_at: number | null;
+  status: CommitmentStatus;
+  snoozed_until: number | null;
+  notes: string | null;
+  source_message_id: string | null;
+  created_at: number;
+  updated_at: number;
+};
+export function commitmentStatus(item: Commitment, now = Date.now()): CommitmentStatus {
+  return item.status === "snoozed" && (item.snoozed_until ?? 0) <= now ? "open" : item.status;
+}
+export type CommitmentInput = {
+  title: string;
+  owner?: CommitmentOwner;
+  counterparty?: string | null;
+  due_at?: number | null;
+  notes?: string | null;
+  agent_id?: string | null;
+  source_message_id?: string | null;
+};
+export type CommitmentPatch = Partial<Pick<Commitment, "title" | "owner" | "counterparty" | "due_at" | "status" | "snoozed_until" | "notes">>;
+
+export const FACT_CATEGORIES = {
+  preference: "Preferences",
+  person: "People",
+  project: "Projects",
+  routine: "Routines",
+  other: "Other",
+} as const;
+export type FactCategory = keyof typeof FACT_CATEGORIES;
+export type Fact = {
+  id: string;
+  person_id: string;
+  category: FactCategory;
+  key: string;
+  value: string;
+  source_agent_id: string | null;
+  updated_at: number;
+};
+export type SearchAll = { messages: Found[]; facts: Fact[]; commitments: Commitment[] };
 export type CustomSchedule = {
   type: "custom";
   unit: "day" | "week" | "month" | "year";
@@ -484,7 +560,16 @@ export type CustomSchedule = {
   until?: string;
   count?: number;
 };
-export type Schedule = { type: "every"; minutes: number } | { type: "daily"; time: string; weekdays?: number[] } | { type: "once"; at: number } | CustomSchedule;
+/**
+ * What starts a job that keeps no time: a file added to a folder on the
+ * computer, by the folder's path, or a call to the job's own webhook. `filter`
+ * keeps the webhook to calls whose body has the values it names, as
+ * `webhookFilter` reads them.
+ */
+export type EventSchedule = { type: "folder"; path: string } | { type: "webhook"; filter?: string };
+export type Schedule = { type: "every"; minutes: number } | { type: "daily"; time: string; weekdays?: number[] } | { type: "once"; at: number } | CustomSchedule | EventSchedule;
+/** Whether a job starts when something arrives, and not at a time. */
+export const startsOnEvent = (schedule: Schedule): schedule is EventSchedule => schedule.type === "folder" || schedule.type === "webhook";
 /** Where a job's runs stand: it hasn't run, it runs now, or how its last run ended. */
 export type JobRun = "never" | "running" | "succeeded" | "failed";
 /** Where a job's runs stand, in words. */
@@ -493,12 +578,17 @@ export const JOB_RUN: Record<JobRun, string> = { never: "Never run", running: "R
  * Work an agent does by itself. `title` names it, `what` is the agent's own
  * instructions for a run, and a job that isn't `enabled` stays saved but
  * doesn't run. A repeating job can have one condition its scheduled runs
- * wait for: `gmail_query`, new mail that matches a Gmail search, or
- * `meeting_minutes`, a meeting on the person's calendar that starts within
- * that many minutes and that no run has prepared for yet. `next_at` is when
- * it next runs, or null when nothing is to come, as for a job that ran its one
- * time. The rest is its last run: when it started, how it stands, why it
- * failed, and how many runs it has had.
+ * wait for: `gmail_query`, new mail that matches a Gmail search,
+ * `unanswered_days`, mail the person sent that many days ago with no answer
+ * since, `meeting_minutes`, a meeting on the person's calendar that starts
+ * within that many minutes and that no run has prepared for yet, or
+ * `meeting_ended_minutes`, a meeting that ended that many minutes ago.
+ * `next_at` is when it next runs, or null when nothing is to come, as for a
+ * job that ran its one time or one that waits for something to arrive.
+ * `waiting` counts the files or calls that arrived and that no run has
+ * finished with. `webhook_url` is where a job's webhook takes calls, and null
+ * until it has a key. The rest is its last run: when it started, how it
+ * stands, why it failed, and how many runs it has had.
  */
 export type Job = {
   id: string;
@@ -508,8 +598,12 @@ export type Job = {
   schedule: Schedule;
   gmail_query?: string | null;
   meeting_minutes?: number | null;
+  meeting_ended_minutes?: number | null;
+  unanswered_days?: number | null;
   enabled: boolean;
   next_at: number | null;
+  waiting?: number;
+  webhook_url?: string | null;
   created_at: number;
   last_run_at: number | null;
   last_run_status: JobRun;
@@ -518,9 +612,17 @@ export type Job = {
   scheduled_runs?: number;
 };
 /** What the person or the agent sets of a job as they make one or change it. */
-export type JobFields = Pick<Job, "title" | "what" | "schedule" | "gmail_query" | "meeting_minutes" | "enabled">;
+export type JobFields = Pick<Job, "title" | "what" | "schedule" | "gmail_query" | "meeting_minutes" | "meeting_ended_minutes" | "unanswered_days" | "enabled">;
+/** A webhook's address and the key its sender proves itself with. The computer keeps only the key's hash, so this is the one time it is shown. */
+export type WebhookKey = { url: string; key: string };
 /** Something an agent has learned, from its memory folder. */
 export type Memory = { name: string; description: string; body: string };
+/**
+ * A skill an agent can follow: the folder it is in, what it is called and when
+ * to use it. One in the agent's own folder is its `own`, and any other is for
+ * all the person's agents on that provider.
+ */
+export type Skill = { id: string; name: string; description: string; own: boolean };
 /** How many of the suggestions the person started an agent's page lists. */
 export const WORK_LISTED = 20;
 export const SHARED_MEMORY_CHARS = 4000;
@@ -571,6 +673,76 @@ export type Plan = { provider: Provider; apiKey: boolean; limits: Limit[] };
  */
 export type Usage = { used: Used[]; days: Day[]; accounts: Plan[] };
 
+/**
+ * Something on a page in the shared browser that an agent can use. `to` is
+ * where a link goes. `value` is what a field holds, and `options` what can be
+ * picked in it. One that is `private`, as a password field or the button that
+ * signs in with it, is only for the person, and its value is never told.
+ */
+export type BrowserElement = { ref: string; role: "link" | "button" | "field" | "choice" | "switch"; name: string; to?: string; value?: string; options?: string[]; private?: true };
+/** A page in the shared browser as an agent reads it. `more` is where the rest of a long page's text starts. */
+export type BrowserPage = { revision: number; url: string; title: string; text: string; more?: number; elements: BrowserElement[] };
+/**
+ * What an agent does in the shared browser. An element goes with the name it
+ * had when the person allowed it, so nothing else is pressed in its place.
+ * `handOver` gives the page to the person, and `resume` takes it back with the
+ * files they downloaded, or without them when they said no. `keep` finishes or
+ * drops a download that waits. `release` ends the agent's use.
+ */
+export type BrowserAction =
+  | { do: "open"; url: string }
+  | { do: "read"; from?: number }
+  | { do: "press"; revision: number; element: BrowserElement }
+  | { do: "fill"; revision: number; fields: { element: BrowserElement; value: string }[]; submit: boolean }
+  | { do: "keep"; id: string; allowed: boolean }
+  | { do: "handOver"; reason: string }
+  | { do: "resume"; allowed: boolean }
+  | { do: "release" };
+/** An action on its way to the desktop app, with the agent it is for and the sites the person has allowed it. */
+export type BrowserCommand = { id: string; agent_id: string; sites: string[]; action: BrowserAction };
+/**
+ * How an action ended. `beyond` names an address on a site the person hasn't
+ * allowed, `download` a file that waits for a yes, `private` something only
+ * the person may do, `changed` an element that isn't what it was, and
+ * `interrupted` a page the person took over and handed back meanwhile.
+ */
+export type BrowserResult =
+  | { outcome: "handed" }
+  | { outcome: "done" | "private" | "changed" | "interrupted"; page: BrowserPage }
+  | { outcome: "beyond"; url: string }
+  | { outcome: "download"; id: string; name: string }
+  | { outcome: "failed"; words: string };
+/** The site an address is on, as the person allows one: its host, with no `www.`. Nothing for an address that isn't a web page's. */
+export function siteOf(address: string): string | undefined {
+  const url = URL.canParse(address) ? new URL(address) : undefined;
+  return url && (url.protocol === "https:" || url.protocol === "http:") ? url.host.replace(/^www\./, "") : undefined;
+}
+
+/** Whether a file is a voice note, by the name the apps give one. */
+export const isVoiceNote = (path: string): boolean => /(^|[/-])Voice-note\.m4a$/.test(path);
+export const VOICE_NOTE = "Voice-note.m4a";
+
+/**
+ * The names `text` mentions with an @, each once, and whether the text starts
+ * with it, after no more than other mentions. A longer name wins over one it
+ * starts with, and a name inside a word or an address is none.
+ */
+export function mentions(text: string, names: string[]): { name: string; leads: boolean }[] {
+  const found = new Map<string, boolean>();
+  const longest = [...names].sort((one, other) => other.length - one.length);
+  let lead = true;
+  let after = 0;
+  for (const { index } of text.matchAll(/(?<![\p{L}\p{N}_@.])@/gu)) {
+    const rest = text.slice(index + 1).toLowerCase();
+    const name = longest.find((each) => rest.startsWith(each.toLowerCase()) && !/^[\p{L}\p{N}_]/u.test(rest.slice(each.length)));
+    if (!name) continue;
+    lead &&= /^[\s,&]*(and\s+)?$/i.test(text.slice(after, index));
+    after = index + 1 + name.length;
+    if (!found.has(name)) found.set(name, lead);
+  }
+  return [...found].map(([name, leads]) => ({ name, leads }));
+}
+
 /** The days of the week, by their number in a schedule, where 0 is Sunday. */
 export const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 /** The days of the week in the order a week is set out, Monday first. */
@@ -578,6 +750,25 @@ export const WEEK = [1, 2, 3, 4, 5, 6, 0];
 
 function weekdayWords(weekdays: number[]): string {
   return WEEK.filter((day) => weekdays.includes(day)).map((day) => WEEKDAYS[day]).join(", ");
+}
+
+/** A folder's path as a person reads it, with their home folder as `~`. */
+export const folderWords = (path: string) => path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
+
+const FILTER_CHARS = 500;
+/**
+ * What a webhook's filter asks of a call's body: each field by its path, as
+ * `data.status`, and the value it must have. It is written `type=paid
+ * data.status="on hold"`, and every one must match. Null when it can't be read.
+ */
+export function webhookFilter(text: string): [field: string, value: string][] | null {
+  if (text.length > FILTER_CHARS) return null;
+  const wanted: [string, string][] = [];
+  const rest = text.replace(/([\w.-]+)=(?:"([^"]*)"|([^\s"]+))(?=\s|$)/g, (_, field: string, quoted: string | undefined, bare: string) => {
+    wanted.push([field, quoted ?? bare]);
+    return "";
+  });
+  return rest.trim() ? null : wanted;
 }
 
 /** A schedule in words, such as "Every 5 min", "Daily at 08:00", "Weekdays at 08:00" or "Mon, Wed at 08:00". */
@@ -607,6 +798,8 @@ export function scheduleWords(schedule: Schedule): string {
     if (count) words += `, ${count} ${count === 1 ? "run" : "runs"}`;
     return words;
   }
+  if (schedule.type === "folder") return `When a file is added to ${folderWords(schedule.path)}`;
+  if (schedule.type === "webhook") return schedule.filter ? `When its webhook is called with ${schedule.filter}` : "When its webhook is called";
   const at = new Date(schedule.at);
   const two = (value: number) => String(value).padStart(2, "0");
   return `Once, ${at.getDate()} ${at.toLocaleString("en", { month: "short" })} at ${two(at.getHours())}:${two(at.getMinutes())}`;
@@ -676,8 +869,9 @@ function nextCustom(schedule: CustomSchedule, after: number, clock?: ScheduleClo
   return null;
 }
 
-/** When a job next runs after `after`. A job that runs once has no run after its time. */
+/** When a job next runs after `after`. A job that runs once has no run after its time, and one that waits for something to arrive has no time. */
 export function nextRun(schedule: Schedule, after: number, runs = 0, clock?: ScheduleClock): number | null {
+  if (startsOnEvent(schedule)) return null;
   if (schedule.type === "every") return after + schedule.minutes * 60_000;
   if (schedule.type === "once") return schedule.at > after ? schedule.at : null;
   if (schedule.type === "custom" && schedule.count !== undefined && runs >= schedule.count) return null;
@@ -739,6 +933,8 @@ export function scheduleProblem(schedule: Schedule, now: number): string | null 
     return null;
   }
   if (schedule?.type === "once") return Number.isFinite(schedule.at) && schedule.at > now ? null : "That time has passed. Pick a time still to come.";
+  if (schedule?.type === "folder") return typeof schedule.path === "string" && /^(~|~?\/.*)$/.test(schedule.path) && !schedule.path.includes("\0") ? null : "Give the folder's full path, such as ~/Receipts.";
+  if (schedule?.type === "webhook") return schedule.filter === undefined || (typeof schedule.filter === "string" && webhookFilter(schedule.filter)) ? null : "Write the filter as field=value, such as type=invoice.paid, with a space between two.";
   return "Choose how often the job runs or give it a single time.";
 }
 
@@ -761,6 +957,26 @@ export function oneLine(message: Pick<Message, "body" | "question">): string {
   return message.question ? `${message.question.title}: ${message.question.what}` : plainText(message.body);
 }
 
+// The asks a plain yes or no settles. A connection, a choice, a secret and a suggestion are answered in the app.
+const APPROVALS: readonly Question["kind"][] = ["command", "page", "file", "tool"];
+// How many lines of an ask a notification may hold. Past a few, what Allow lets happen could sit out of sight.
+const ASK_LINES = 12;
+
+/**
+ * An ask as a notification that can also answer it shows it: its plain words,
+ * then the thing itself, in full. It is null when the person has to open the
+ * chat to decide: for an ask that isn't a waiting yes or no, for one longer
+ * than `room` characters or a few lines, and for one with characters that
+ * draw nothing or turn text around, since it wouldn't read as what it does.
+ */
+export function askInFull({ ask, question }: Pick<Message, "ask" | "question">, room: number): string | null {
+  if (ask !== "waiting" || !question || !APPROVALS.includes(question.kind) || !question.detail.trim()) return null;
+  const facts = question.facts.filter(([, value]) => !question.detail.includes(value)).map(([label, value]) => `${label}: ${value}`);
+  const lines = [`${question.title}: ${question.what}`, ...facts, question.detail, ...(question.why ? [question.why] : [])].join("\n").split("\n");
+  const shown = lines.join("\n");
+  return shown.length <= room && lines.length <= ASK_LINES && !lines.some((line) => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(line)) ? shown : null;
+}
+
 /**
  * What the event stream sends. A message that was added, changed status or
  * had its ask closed comes with its agent as the chat list shows it. An
@@ -771,7 +987,17 @@ export function oneLine(message: Pick<Message, "body" | "question">): string {
  * provider says where the plan's limits stand or that the login is an API
  * key.
  */
-export type StreamEvent = { shared_memory: string } | { instructions: string; agentId: string } | { message: Message | null; agent: AgentWithLatest } | { deleted: string } | { plan: Plan } | { connections: Connected[] } | { job: Job } | { removedJob: string; agentId: string };
+export type StreamEvent =
+  | { shared_memory: string }
+  | { instructions: string; agentId: string }
+  | { message: Message | null; agent: AgentWithLatest; pinOnly?: true }
+  | { deleted: string }
+  | { plan: Plan }
+  | { connections: Connected[] }
+  | { job: Job }
+  | { removedJob: string; agentId: string }
+  | { commitments: Commitment[] }
+  | { facts: Fact[] };
 /** How often the computer pings the event stream, in milliseconds, so a device can tell an open stream from one that dropped without a word. */
 export const KEEPALIVE_MS = 25_000;
 /** How many of a chat's messages the computer answers with at a time, which is as many as a device keeps of a chat that isn't on screen. */

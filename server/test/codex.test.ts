@@ -97,6 +97,7 @@ function setup({ signedIn = true, keyLogin = false } = {}) {
     stop: new AbortController(),
     searchHistory: (search) => `Found ${search}.`,
     scheduleJob: () => "",
+    checkFolder: async () => null,
     listJobs: () => "",
     cancelJob: () => "",
     runJobNow: () => "",
@@ -171,7 +172,8 @@ test("a turn starts a thread with the agent's tools, on the newest model of its 
   // Every tool is there from the start, `send_update` too, since a thread keeps the tools it started with.
   const tools = (started.dynamicTools as { name: string; inputSchema: { properties: object } }[]).map((tool) => tool.name);
   assert.deepEqual(tools, [
-    ...["ask_user", "request_secret", "search_history", "schedule_job", "list_jobs", "cancel_job", "run_job_now", "suggest", "list_agents", "ask_agent", "send_files", "connect"],
+    ...["ask_user", "request_secret", "search_history", "track_commitment", "list_commitments", "update_commitment", "remember_fact", "forget_fact", "list_facts"],
+    ...["schedule_job", "list_jobs", "cancel_job", "run_job_now", "suggest", "list_agents", "ask_agent", "send_files", "connect"],
     ...["gmail_search", "gmail_read", "gmail_attachment", "gmail_draft", "gmail_modify", "gmail_send"],
     ...["calendar_events", "calendar_event", "calendar_list", "calendar_add_event", "calendar_change_event", "calendar_remove_event"],
     ...["drive_search", "drive_read", "drive_download", "drive_create"],
@@ -288,9 +290,9 @@ test("a tool that acts as the person outside the machine asks them first, and on
   assert.deepEqual(used, []);
 });
 
-test("a thread is given the tool servers of the person's connections as it starts and as it resumes, each with its token, as Codex's settings name one", async () => {
+test("a thread is given the tool servers of the person's connections as it starts and as it resumes, each with the turn's pass, as Codex's settings name one", async () => {
   const { driver, turn, requests } = setup();
-  const servers = async () => ({ notion: { url: "https://mcp.notion.com/mcp", token: "access-1" } });
+  const servers = async () => ({ notion: { name: "Notion", url: "http://127.0.0.1:1/notion/one", token: "pass" } });
   const { sessionId } = await driver.runTurn(turn("hello", { servers }));
   // A thread reads its servers as it starts and as it resumes, so one made since the last turn is there.
   await driver.runTurn(turn("hello", { sessionId, servers }));
@@ -300,7 +302,7 @@ test("a thread is given the tool servers of the person's connections as it start
       "memories.generate_memories": false,
       "features.apps": false,
       "apps.connector_947e0d954944416db111db556030eea6.enabled": false,
-      mcp_servers: { notion: { url: "https://mcp.notion.com/mcp", http_headers: { Authorization: "Bearer access-1" } } },
+      mcp_servers: { notion: { url: "http://127.0.0.1:1/notion/one", http_headers: { Authorization: "Bearer pass" } } },
     });
   }
 });
@@ -430,7 +432,7 @@ test("unmanaged MCP servers from config/read are disabled in a nested mcp_server
   );
   await driver.runTurn(
     turn("hello", {
-      servers: async () => ({ notion: { url: "https://mcp.notion.com/mcp", token: "tok" } }),
+      servers: async () => ({ notion: { name: "Notion", url: "http://127.0.0.1:1/notion/one", token: "tok" } }),
       allowedServers: () => ({ notion: "Workspace A" }),
     }),
   );
@@ -442,7 +444,7 @@ test("unmanaged MCP servers from config/read are disabled in a nested mcp_server
     "foo.bar": { enabled: false },
     "@scope/srv": { enabled: false },
     "my server": { enabled: false },
-    sidebots_sidebots_notion: { url: "https://mcp.notion.com/mcp", http_headers: { Authorization: "Bearer tok" } },
+    sidebots_sidebots_notion: { url: "http://127.0.0.1:1/notion/one", http_headers: { Authorization: "Bearer tok" } },
   });
 
   // Replacing the Notion workspace mid-turn also aborts Codex so the previous workspace token is dropped.
@@ -454,7 +456,7 @@ test("unmanaged MCP servers from config/read are disabled in a nested mcp_server
   const run = live.driver.runTurn(
     live.turn("hold", {
       stop,
-      servers: async () => ({ notion: { url: "https://mcp.notion.com/mcp", token: "tok" } }),
+      servers: async () => ({ notion: { name: "Notion", url: "http://127.0.0.1:1/notion/one", token: "tok" } }),
       allowedServers: () => ({ notion: workspace }),
       onServersChanged: (listener) => {
         notifyServers = listener;

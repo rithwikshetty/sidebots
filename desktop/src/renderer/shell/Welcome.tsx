@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Connection } from "@server/contract.ts";
+import type { ConnectionId } from "@server/contract.ts";
 import { useAgents, useAvatars, useConnections } from "../lib/store.ts";
 import { openChat } from "../lib/view.ts";
 import { ConnectionRow } from "../settings/Connections.tsx";
@@ -10,7 +10,7 @@ import { Button } from "../ui/Button.tsx";
 import { Screen } from "./Screens.tsx";
 
 // The apps the first agent's brief reads, which its first message offers too.
-const READS: Connection[] = ["calendar", "gmail"];
+const READS: ConnectionId[] = ["calendar", "gmail"];
 
 /**
  * What someone new sees once the computer has set them up, before their

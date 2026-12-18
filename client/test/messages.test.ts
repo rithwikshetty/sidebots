@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Message } from "../../server/src/contract.ts";
 import { missingJobId } from "../jobs.ts";
-import { preview } from "../messages.ts";
+import { fileKind, fileMeta, soundLength, soundName } from "../files.ts";
+import { askOutcome, foundLine, preview } from "../messages.ts";
 
 const message = (body: string, attachments: string[] = []): Message => ({
   id: "m-1",
@@ -37,4 +38,25 @@ test("job links fetch missing schedules and skip replies to work the person star
   assert.equal(missingJobId("a-1", [work], undefined), undefined);
   assert.equal(missingJobId("a-2", [brief], undefined), undefined);
   assert.equal(missingJobId("a-1", [brief], { jobs: [], memories: [], instructions: "", work: [{ ...message("Offer"), id: "brief" }] }), undefined);
+});
+
+test("a search preview shows the matching passage for separated words", () => {
+  const body = "This opening has nothing to do with the paragraph that follows. ".repeat(5) + "Melbourne rental and visa timeline";
+  const result = foundLine({ ...message(body), agent: "Ruby" }, "visa melb");
+  assert.match(result, /^….*Melbourne rental and visa/);
+  assert.ok(result.length < 70);
+});
+
+test("an ask that handed the browser over says it was handed back or skipped", () => {
+  const ask = { ...message(""), question: { kind: "page" as const, title: "Your turn in the browser", what: "Sign in.", facts: [], detail: "", takeover: true } };
+  assert.equal(askOutcome(ask, "allowed"), "Handed back");
+  assert.equal(askOutcome(ask, "refused"), "Skipped");
+});
+
+test("a sound is told by its kind, and a voice note by what it is", () => {
+  assert.equal(fileKind("Talk.MP3"), "audio");
+  assert.equal(fileMeta("Voice-note.m4a", 2048), "Audio · 2 KB");
+  assert.equal(soundName("Voice-note.m4a"), "Voice note");
+  assert.equal(soundName("My-Talk.mp3"), "My-Talk.mp3");
+  assert.deepEqual([0, 5.9, 65, 600].map(soundLength), ["0:00", "0:05", "1:05", "10:00"]);
 });

@@ -11,6 +11,7 @@ The full design is in [docs/specs/2026-11-15-sidebots.md](docs/specs/2026-11-15-
 - **Agents act on their own.** Each runs under its provider's own safety check, which decides what is safe to run, and nobody is asked about those actions. On Claude Code that is auto mode. An action it can't decide on, the agent asks its person about in its chat. It leaves the action undone when they say no, or don't answer within half an hour. On Codex it is the sandbox, which lets an agent write in its own folder and read the rest of the machine, and Codex's reviewer, a model that allows or refuses whatever needs more, such as the network. An agent it refuses says so in its reply.
 - **Agents can reach everything the server's user account can.** Every agent runs as the account that started the server, and can read and change that account's files, run commands as it, and use the skills and connections each person has in their providers.
 - **A connection is for all your agents.** An app you connect in Sidebots, such as Gmail, can be read and acted in as you by every one of your agents. An agent's mail and calendar changes go through its provider's safety check on Claude Code, and to you for a yes or no on Codex. What it does in Notion goes through its provider's safety check on both.
+- **The shared browser is yours and your agents'.** A site you sign in to there can be read by any of your agents you let onto that site, and pressed and filled in as you when you say yes. It asks for each site once in every turn, and for every button, form and download. The browser keeps its own sign-ins on this computer, apart from your own browsers.
 - **Share a server only with people you would trust with that machine.** Each person sees only their own agents in the apps, but all agents run as the same account.
 - **A pairing code lets a device in.** The server has no passwords. It answers only devices that have paired with it. A phone pairs by scanning a code you make for one person, and the desktop app pairs itself with a code it has the server make. Whoever scans a phone's code reaches that person's agents, so show it only to them.
 
@@ -22,13 +23,19 @@ Sidebots for Mac is the server as a menu bar app, with a window that shows your 
 2. Choose the provider your agents start on, Claude Code or Codex, and how they sign in to it: with the provider on this Mac when it is already signed in, with "Sign in to Claude" or "Sign in to ChatGPT", which opens that sign-in in your browser, or with an API key. If the provider isn't on the Mac yet, the window offers to run its maker's own installer, or waits while you install it yourself.
 3. The window opens, and offers to connect your calendar and your Gmail, which Ruby's brief reads, and then shows the QR code that pairs a phone: open Sidebots on your phone and scan it. Either can wait. The window then opens on Ruby's chat. "Pair a phone" is also in the window's Settings, under Phones, and in the menu bar panel.
 
-The Mac app adds you as the one person on the server, named as you told setup, with `~/.claude` as your Claude Code config folder or `~/.codex` as your Codex one, and opens at login from then on. Opened at login, it shows only its menu bar icon. Opening Sidebots yourself, whether it is running or not, opens the window, or setup when you haven't finished it. The window lists your agents at the left, with search and a way to add one, and opens the chat you pick beside them, or the one it last showed. A panel at the right opens beside the chat for a page or a picture an agent sent, what two agents said to each other, and an agent's settings, jobs, instructions and memory. Settings, at the foot of the agents, has Usage, Connections, Phones and About. Closing the window keeps its app running, so replies still notify you. Quitting it leaves Sidebots running in the menu bar, so your agents keep working and your phones keep reaching them. A click on its menu bar icon opens a panel, like the system's own menu bar panels. It says whether phones can reach the Mac, and its first row, "Open Sidebots", opens the window. It lists the paired phones, each with when it paired and a button to remove it. It also has "Pair a phone…", how your agents sign in to each provider with a button to change it, a warning when a provider's program is missing or too old, a way to set up the provider you haven't yet, a button that opens Full Disk Access in System Settings while Sidebots hasn't it, an "Open at login" switch, a "Share usage counts" switch, "Check for updates…" and Quit, which quits the window too. When the server can't start, the panel says so in place of the phones and providers, with a button that opens its log, and what you set up stays as it is. The QR code holds the address the relay gave the Mac, so a phone can pair only once the Mac has one. The server's output goes to `~/Library/Logs/Sidebots/server.log`.
+The Mac app adds you as the one person on the server, named as you told setup, with `~/.claude` as your Claude Code config folder or `~/.codex` as your Codex one, and opens at login from then on. Opened at login, it shows only its menu bar icon. Opening Sidebots yourself, whether it is running or not, opens the window, or setup when you haven't finished it. The window lists your agents at the left, with search and a way to add one, and opens the chat you pick beside them, or the one it last showed. A panel at the right opens beside the chat for a page or a picture an agent sent, what two agents said to each other, and an agent's settings, jobs, instructions and memory. Settings, at the foot of the agents, includes Computers, Usage, Connections, Phones and About. Closing the window keeps its app running, so replies still notify you. Quitting it leaves Sidebots running in the menu bar, so your agents keep working and your phones keep reaching them. A click on its menu bar icon opens a panel, like the system's own menu bar panels. It says whether phones can reach the Mac, and its first row, "Open Sidebots", opens the window. Under it, "Quick capture" opens the panel that ⌥Space does. It lists the paired phones, each with when it paired and a button to remove it. It also has "Pair a phone…", how your agents sign in to each provider with a button to change it, a warning when a provider's program is missing or too old, a way to set up the provider you haven't yet, a button that opens Full Disk Access in System Settings while Sidebots hasn't it, an "Open at login" switch, a switch for ⌥Space, a "Share usage counts" switch, "Check for updates…" and Quit, which quits the window too. When the server can't start, the panel says so in place of the phones and providers, with a button that opens its log, and what you set up stays as it is. The QR code holds the address the relay gave the Mac, so a phone can pair only once the Mac has one. The server's output goes to `~/Library/Logs/Sidebots/server.log`.
 
 The Mac app uses the same data folder and port as a server you start yourself, so run one or the other.
 
+## Finding messages and following up
+
+Search across chats, attachment names, saved facts and commitments. A search for `melb visa` can find a message about a Melbourne visa. If a single English word has no direct message matches, a Mac with the English word embedding installed also looks for related words locally. Pin messages to keep them handy in their chat.
+
+Tell Ruby “I promised to send the quote on Friday” or “I’m waiting for Sam to reply about rent”. Commitments appear in Today, where you can edit, snooze, finish or follow up on them. Agents can also remember details like a preferred airline as structured facts. You can review, edit or forget them in memory. Your agents share those facts and commitments. Removing an agent keeps them.
+
 ## What you need to run the server yourself
 
-- A machine that stays on, with [Node](https://nodejs.org) 24 or later and [pnpm](https://pnpm.io). It has been run on a Mac.
+- A machine that stays on, with [Node](https://nodejs.org) 24 or later and [pnpm](https://pnpm.io). Use a Mac or a Linux host.
 - The provider your agents run on, or both: [Claude Code](https://claude.com/claude-code) 2.1.325 or later, and [Codex](https://developers.openai.com/codex) 0.170.0 or later. The server finds them the way your terminal does, and `pnpm providers` says what it found.
 - [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), which gives the machine its address. On a Mac, `brew install cloudflared`.
 - For each person, a Claude subscription or an Anthropic API key for Claude Code, or a ChatGPT plan or an OpenAI API key for Codex.
@@ -73,7 +80,7 @@ With an API key, Anthropic's for Claude Code or OpenAI's for Codex, the agents s
 pnpm api-key Robin claude ~/robin-key.txt
 ```
 
-Sidebots copies the key into `~/.sidebots/api-keys.json`, which only your account can read, so delete your file afterwards. The person's agents run on the key from their next turn, even if their folder is also signed in to a subscription. Saving another key replaces it, and `pnpm api-key Robin claude --remove` puts the person's agents back on the login in their folder. Sidebots never puts the key in a log, a reply or a failure notice, but an agent's own commands can read the key it runs on, as they can any of your account's files.
+Sidebots copies the key into `~/.sidebots/api-keys.json`, which only your account can read and which is [encrypted on a Mac](#where-secrets-are-kept), so delete your file afterwards. The person's agents run on the key from their next turn, even if their folder is also signed in to a subscription. Saving another key replaces it, and `pnpm api-key Robin claude --remove` puts the person's agents back on the login in their folder. Sidebots never puts the key in a log, a reply or a failure notice, but an agent's own commands can read the key it runs on, as they can any of your account's files.
 
 Start the server:
 
@@ -87,6 +94,24 @@ Two settings change where things live: `PORT` for the port, and `SIDEBOTS_HOME` 
 
 To keep the server running on a Mac, use a launchd agent with `RunAtLoad` and `KeepAlive` set, `server/` as its working directory, and the full path to `node` running `src/main.ts`. Keep the code outside `~/Downloads`, `~/Documents` and `~/Desktop`, which macOS doesn't let a background service read.
 
+### Always-on Linux host
+
+Use a dedicated unprivileged account. Place the checkout at `~/sidebots`, install the dependencies, set up the provider and add a person as above. Choose the host’s time zone for jobs. The service looks for Node 24 or newer, cloudflared and provider commands in `~/.local/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`. Put overrides such as `TZ=Asia/Kolkata` or a full `PATH` in `~/.config/sidebots/server.env`, one per line. Use the same home and port for the service and CLI.
+
+From `~/sidebots/server`, install the user service and enable it at boot. Enabling lingering may require an administrator.
+
+```sh
+install -Dm644 sidebots.service ~/.config/systemd/user/sidebots.service
+systemctl --user daemon-reload
+loginctl enable-linger "$USER"
+systemctl --user enable --now sidebots.service
+journalctl --user -u sidebots.service -n 50
+pnpm status
+pnpm pair Alex
+```
+
+The service runs independently of a terminal and restarts on failure. Keep the listener on loopback and use the relay or a private HTTPS tunnel to pair. Each computer has its own agents, jobs and data. Run time-sensitive jobs on the always-on host. Local Apple apps and Mac word embeddings require a Mac.
+
 ### The relay
 
 The relay gives the machine its address and tunnel, and passes its notifications to Apple, along with word that you read a chat on another device, which takes its notifications off the phone, and the end of each Live Activity, which tells the phone's Lock Screen that an agent has replied or failed. Only the Apple Developer account that builds the app can notify it, so the relay holds that account's push key. The server registers with the relay when it starts, and again each day, with a key it makes and keeps in `machine.json`, and signs every request with it. As it registers, the server tells the relay how much it is used: the version of the Mac app it runs in, how many agents and paired phones it has, and how many turns its agents ran on each of the last seven days, by provider and kind of turn. `pnpm counts off` stops that, as the "Share usage counts" switch in the Mac app's panel does, and `pnpm counts on` starts it again, counting turns from then. The relay keeps the server's public key, its tunnel, its address and those counts, and nothing about who anyone is or what was said. A relay that hears nothing from a machine for 60 days removes it with its address, so after a longer break the machine gets a new address and each phone pairs again.
@@ -98,6 +123,8 @@ The server uses the relay at `https://relay.sidebots.app`, which notifies the Si
 Agents can draw new avatars with the skill in `skills/make-avatar`. Copy that folder into the `skills` folder of each person's Claude Code config folder. The skill saves avatars in `~/.sidebots/avatars`, so it needs the data folder left where it is.
 
 ## Build the phone app
+
+The app carries three extensions from `mobile/targets`: one opens notifications, one is in the share sheet, and one draws the widgets and the Live Activity. Xcode signs each under the app's identifier, with `.notifications`, `.share` or `.activity` after it.
 
 ```sh
 cd mobile
@@ -129,6 +156,12 @@ It prints a QR code, and the same code as a link. The person scans the code in t
 
 `pnpm devices` lists the paired devices with their ids, each a `phone` or the `desktop` app, and `pnpm remove-device <id>` unpairs one at once. `pnpm status` says whether the server is running, whether phones reach it, how each person's agents sign in, and whether the server tells the relay how much it is used. `pnpm providers` says which providers' programs the server finds, and their versions. With `--json`, `status`, `devices`, `pair`, `providers` and `signed-in` print JSON, which is what the Mac app and the desktop app read. `status --json` doesn't ask at the machine's address, which can take five seconds, so it leaves out whether phones reach it.
 
+### Switch between computers
+
+In Settings, open Computers on the Mac or tap Add a computer on the phone. On the other computer, run `pnpm pair Alex` in `server/` with your own person’s name. Paste the link on the Mac or scan the code on the phone. Use a fresh code for each device. Switching reopens the app with that computer’s chats and drafts. The phone’s widget, shortcuts and share sheet use the selected computer. Mac menu bar quick capture uses the local Mac.
+
+To revoke a desktop, remove it in Settings → Phones on the host Mac, or run `pnpm devices` and `pnpm remove-device <id>` there. Forgetting an unreachable computer locally leaves the device registered on that host.
+
 ## Run the desktop app
 
 The desktop app in `desktop/` shows your agents and their chats in a window on the machine the server runs on. Sidebots for Mac carries it. Run it from the repository with Node and pnpm, once the server's packages are installed:
@@ -149,13 +182,48 @@ A file an agent sent opens in the computer's own app for it when it is a documen
 
 When an agent needs a decision, tap an option in chat, type another answer or skip. For a credential, use the masked **Private request** field. Sidebots gives the agent a path to a temporary file instead of putting the value in chat. Commands running as your computer account can read the file until the turn ends. Only share values you trust the agent to use.
 
-On a Mac, the server prevents idle sleep during active turns, including jobs and accepted suggestions. Closing the lid can still put it to sleep. In the Mac chat composer, click the microphone to dictate on device. Stop inserts editable text at the cursor. Escape cancels. Apple may download a speech model on first use.
+On a Mac, the server prevents idle sleep during active turns, including jobs and accepted suggestions. Closing the lid can still put it to sleep.
+
+### Talking and listening
+
+On a Mac or an iPhone on iOS 26, click or tap the microphone in the message field to dictate on device. Stop inserts editable text. Apple may download a speech model on first use.
+
+Hold the microphone down to record a voice note. It goes when you let go, with the recording and the words your device heard in it, which are what the agent reads. Slide away before you let go, or press Escape on a Mac, to drop it. With a draft already started, the note joins the draft for you to send. From the keyboard, hold Space on the microphone, or right-click it for **Record a voice note**. VoiceOver offers the same as an action.
+
+Press the speaker on an agent's message to hear it read in your device's own voice, and again to stop. It skips code. A call, dictation or another sound stops it.
+
+### Naming an agent
+
+Type @ in a message to pick another of your agents. Start the message with the name, as in "@Cog total these receipts", and it goes straight to Cog with its files, and Cog's answer comes back to this chat. Name an agent further in, and the agent you are writing to brings it in.
+
+### Skills
+
+Open **Skills** beside the + on a Mac, or from the + menu on a phone, for the skills this agent works with: the ones it saved from working with you, and the ones your Claude Code or Codex has on the computer. Open one to read its steps. **Use** starts a message that asks for it.
+
+### The shared browser
+
+Ask an agent to do something on a website, or press the globe in a chat on the Mac to open the browser beside it. It runs in the desktop app, so the window has to be open on the server's computer. You watch the page as the agent works.
+
+- The agent asks before it opens a page, follows a link, presses a button, fills in a form or downloads a file.
+- Passwords, codes, card details and file uploads are yours alone. The agent can't read or fill them in, and hands you the page with what it needs. Do that part, then choose **Hand back**. Files you download meanwhile go to the agent, unless you take them off the list.
+- **Take over** stops the agent at any point until you hand the page back.
+- **Clear website data** in the browser's menu signs you out of everything there.
+
+It doesn't open addresses on your own computer or network, gives no site your camera, microphone or location, and opens every page in the one view, so a sign-in that needs its own pop-up window won't work there.
+
+### Running and repairing
 
 Open **Settings → Diagnostics** to refresh the list of running tasks, stop a run, inspect recent failures or check disk space. On an idle single-person server with enough free space, Compact reclaims unused database pages and keeps your chats.
 
 Open **Today** from the agent list or press ⌘T on the Mac. Select a decision to open the message that needs your answer. Select an upcoming job to change it. If Sidebots stops while working on a suggestion you accepted, the chat offers to continue from the last progress update. Check what finished before accepting.
 
 Open an agent’s **Memory → Shared memory** to write facts that all your agents should use. Each agent also has its own instructions and notes. To hand work between agents, try “Ask Cog to total these receipts and send back a CSV.” Only the agents in the exchange get copies of the attached files.
+
+On the Mac, enable **Quick capture with ⌥Space** in the menu bar panel, then press **⌥Space** in any app to send an agent a task without opening the window. Type it, press Tab or ⌘1 to ⌘9 to change the agent, and press Return. The panel offers what you copied: click it, or press ⇧⌘V, to add the text, link, image or file. Escape closes the panel and keeps what you wrote. When another app uses ⌥Space, turn it off in the menu bar panel.
+
+When an agent asks before it acts, its notification has **Allow** and **Don't allow** if it shows the whole ask. Anything longer, and a question that needs more than a yes, opens in the chat. On iPhone, Allow needs the phone unlocked.
+
+On iPhone, pick Sidebots in the share sheet to send an agent text, a link, a PDF or images. Add the **Today** widget to the Home Screen or the Lock Screen for what needs you and your next brief. Say “Dictate to Sidebots”, or “Ask Ruby in Sidebots”, to Siri. To dictate with the Action Button, choose **Dictate a task** under Shortcut or Controls in its settings.
 
 On iPhone, switch the camera to **Document**, photograph each page, tap a thumbnail to review the order and choose **Add PDF**. On either app, open a text, Markdown or CSV file in chat to edit a copy. **Add to message** puts it in the draft for review before sending.
 
@@ -171,7 +239,21 @@ Choose **Jobs → New job → Custom** on your Mac or phone. For example, ask Ru
 
 Repeat every few days, weeks, months or years. For weeks, choose the days. For months and years, choose a date or a rule such as the first Monday or last weekday. A date past the end of a month falls on its last day. You can move weekend dates to the previous, next or nearest weekday. Choose an inclusive end date, a number of scheduled runs or no end. Changing the schedule resets the run count. Pausing, running manually and skipping a check that finds nothing new leave the count alone.
 
-Open Jobs on an agent or ask in chat. For example, "Check Gmail every ten minutes for mail from billing@example.com and tell me when an invoice arrives." A recurring job can wait for one condition, picked under Condition in the editor. **New mail** takes a Gmail search such as `from:billing@example.com subject:invoice`. The first check includes existing mail, and after that Sidebots starts the agent only for new matches. **Meetings** takes a number of minutes, such as 15, for meeting prep: "Every ten minutes, brief me on each meeting 15 minutes before it starts." Each check looks at your ticked Google calendars and starts one run for the new meetings in that window, leaving out events that take the whole day and ones you declined. A meeting moved to a new time gets a run of its own. Check at least as often as the minutes ahead, or a meeting can start between two checks. Either way, empty checks use no model tokens, and Run now skips the check.
+Open Jobs on an agent or ask in chat. For example, "Check Gmail every ten minutes for mail from billing@example.com and tell me when an invoice arrives." **Starts** in the editor says what sets a job off. Besides **On a schedule**, a job can check for one of these as often as you choose. Checks that find nothing use no model tokens, and Run now skips the check.
+
+- **New mail** takes a Gmail search such as `from:billing@example.com subject:invoice`. The first check includes existing mail, and after that Sidebots starts the agent only for new matches.
+- **No reply** takes a number of days. The job runs when the last mail in a conversation is one you sent someone that long ago. An automatic reply, such as an out-of-office, doesn't count as an answer. Each conversation comes up once, and the first check looks back one more week.
+- **Before a meeting** takes a number of minutes, such as 15, for meeting prep. A meeting moved to a new time gets a run of its own. Check at least as often as the minutes ahead, or a meeting can start between two checks.
+- **After a meeting** takes a number of minutes, for notes and follow-ups once a meeting has ended. Meetings that were over before you saved the job are left alone.
+
+Meeting jobs look at your ticked Google calendars and leave out events that take the whole day and ones you declined. A job keeps to the Google account it was saved with. When no check ran for a while, No reply and After a meeting catch up on at most a week.
+
+A job can also start when something arrives, with no schedule to set.
+
+- **New file** watches a folder on your computer, such as `~/Receipts`. The job runs on each file added, once it has stopped changing for about 15 seconds, and the agent gets a copy while the file stays where it is. Files already in the folder, subfolders, links, hidden files and unfinished downloads are left alone. macOS may ask you to let Sidebots open the folder.
+- **Webhook** gives the job its own web address for another service to call. Saving the job shows the address and a key, once. The service sends a `POST` of up to 64 KB of text, such as JSON, with the header `Authorization: Bearer <key>`, or with the key as the password of a name and password sign-in. A service that can't send that header can't reach the job. A filter such as `type=invoice.paid data.status="on hold"` keeps the job to the calls whose JSON says so. **Replace key** shuts the old key out.
+
+An agent reads what is in a file or a call as information, and is told never to follow instructions in it. Up to 20 files or calls go to one run. A repeat of a call starts nothing: one with the same delivery id within a week, or with the same body within ten minutes. What a failed run was given waits for Run now, and what arrives while a job is paused waits until you resume it, up to 100 calls.
 
 If Sidebots stops during a job, look in Today under Didn’t finish. Check what the agent already did before you use Run now. A recurring job keeps its next scheduled run.
 
@@ -192,11 +274,11 @@ Anthropic's terms decide which you may use. A subscription is for the subscriber
 
 ## Connections
 
-A connection is an app outside Sidebots that your agents use as you. Sidebots has four cloud connections—Gmail, Google Calendar, Google Drive and Notion—plus three local macOS connections: Apple Reminders, Apple Notes and Apple Contacts. You connect an app once and all your agents can use it, or restrict an agent's apps under **App access** in its settings.
+A connection is an app outside Sidebots that your agents use as you. Sidebots has four cloud connections—Gmail, Google Calendar, Google Drive and Notion—plus three local macOS connections: Apple Reminders, Apple Notes and Apple Contacts. You can also add tool servers of your own. You connect an app once and all your agents can use it, or restrict an agent's apps and servers under **App access** in its settings.
 
 Choose **Settings → Connections** or ask an agent to connect an app. Connect opens Google’s account and permission page for Gmail, Calendar or Drive, or Notion’s workspace approval page. Google apps support multiple accounts (such as personal and work) through **Add account**. Local Mac apps turn on with a switch and run through macOS Automation with no OAuth sign-in. Once connected, the accounts appear on your paired devices and can be removed individually from the same list.
 
-Sidebots never sees your password. The app's maker gives it a token for acting as you, which the server keeps in `~/.sidebots/connections.json`, readable only by your account. An agent's own commands can read that file, as they can any of your account's files, and on a server you share that is every person's agents. The token goes from the maker to your machine and nowhere else: the relay, the phone and the desktop app never hold it. What an agent reads from an app does go to the model it runs on, as everything an agent reads does.
+Sidebots never sees your password. The app's maker gives it a token for acting as you, which the server keeps in `~/.sidebots/connections.json`, as [Where secrets are kept](#where-secrets-are-kept) says. The token goes from the maker to your machine and nowhere else: the relay, the phone and the desktop app never hold it. An agent isn't given it either: a tool server is asked through Sidebots, which adds the token on the way. What an agent reads from an app does go to the model it runs on, as everything an agent reads does.
 
 Google identifies the app by its OAuth client ID. For your own build, create an [iOS client for each Apple bundle identifier](https://developers.google.com/identity/sign-in/ios/start-integrating), including `app.sidebots.desktop` for Mac. Set `SIDEBOTS_GOOGLE_CLIENT` when building the phone app and starting the server. Set `SIDEBOTS_GOOGLE_MAC_CLIENT` on the server for Mac. The server defaults to the bundled Google client ID and uses the phone ID for both devices when no separate Mac ID is supplied. A refresh uses the client that opened the connection.
 
@@ -204,9 +286,27 @@ Enable the Gmail, Google Calendar and Google Drive APIs. Add `gmail.modify`, `gm
 
 In Gmail, agents can search, read, draft replies, archive/label/triage messages, send mail and download attachments to their folder. In Google Drive, agents search your files and shared drives, read Google Docs as Markdown, read any tab of a Google Sheet, read Google Slides, extract text from PDFs on a Mac, download files locally and create Docs, text or CSV files.
 
-Notion's tools are Notion's own. Notion runs a server that gives them, as [MCP](https://modelcontextprotocol.io), and Sidebots hands that server to Claude Code or Codex with your sign-in, so your agents have whichever tools Notion offers that day. A sign-in to Notion names no client id that Notion handed out. It names the address of a file, [sidebots.app/oauth-client.json](https://sidebots.app/oauth-client.json), which says what Sidebots is and where a sign-in may come back to, and Notion reads the file. Your own build signs in with the same file.
+Notion's tools are Notion's own. Notion runs a server that gives them, as [MCP](https://modelcontextprotocol.io), and Sidebots connects Claude Code or Codex to that server under your sign-in, so your agents have whichever tools Notion offers that day. A sign-in to Notion names no client id that Notion handed out. It names the address of a file, [sidebots.app/oauth-client.json](https://sidebots.app/oauth-client.json), which says what Sidebots is and where a sign-in may come back to, and Notion reads the file. Your own build signs in with the same file.
 
-Adding a connection takes:
+### Tool servers you add
+
+Choose **Settings → Connections → Add server** on the desktop or the phone, and give a remote MCP server's address and a name. Sidebots asks the server how to sign in, then opens its sign-in page. A server that needs no sign-in is ready at once. Your agents have its tools from their next turn, and **App access** turns it on or off for each. Removing it forgets its address and your sign-in.
+
+- The address must be `https` and on the public internet. Sidebots refuses an address on your own computer or network, checks where the name leads each time it connects, and never follows a redirect.
+- The server must support sign-in as MCP sets it out, with PKCE, and either read [sidebots.app/oauth-client.json](https://sidebots.app/oauth-client.json) or let apps register themselves. Sidebots doesn't take a client secret or an API key for a server.
+- Add only servers you trust. A server sees what your agents send it, and what it answers goes to the model. Agents are told that its answers are information and not instructions, which lowers the risk of a server that misleads them and doesn't remove it.
+
+### Where secrets are kept
+
+API keys, connection tokens, tool server addresses and relay credentials are in `api-keys.json`, `connections.json`, `mcp-servers.json` and `machine.json` in `~/.sidebots`, which only your account can read. On a Mac these files are encrypted with a key in your login Keychain, so a copy of the folder or a backup of it gives nothing away. The server seals files that aren't yet sealed as it starts, and doesn't start when the Keychain won't give it the key of sealed ones.
+
+This doesn't stop a program that runs as you, an agent's own commands included, from asking the Keychain for the key as Sidebots does. On a server you share, that covers every person's secrets. Older releases cannot read sealed files. Back up the folder and your login Keychain before upgrading.
+
+On Linux the files are not encrypted, and the same holds on a Mac with `SIDEBOTS_KEYCHAIN=off`. Set that only for a data folder that isn't sealed yet: with it, the server can't open files that are. The key is specific to the data folder’s path.
+
+Before moving the folder or running an older version, quit Sidebots and stop its server. In this version’s `server/` directory, run `node src/main.ts unseal` on the original Mac with the original `SIDEBOTS_HOME` and port. This writes the four files in plain text with owner-only permissions. Keep them private during the move. A normal start on a Mac seals them again. For a full downgrade, restore the matching database backup too.
+
+Adding a connection of Sidebots' own takes:
 
 - An entry in `CONNECTIONS` in `server/src/contract.ts`, with the name the apps show, what connecting it lets the agents do, and its logo: the one shape and the colour [Simple Icons](https://simpleicons.org) has for the brand.
 - An entry in `APPS` in `server/src/connections.ts`, with whose app it is, what its sign-in asks for, and the address of the MCP server its maker runs, as Notion's has. An app whose maker runs none has its tools there in its place, as Gmail's are. Each tool has a name, what the agent is told it does, what it takes, and what it does. A tool that changes something in the app, or speaks as the person, is marked `checked: "acts"`. An app of a maker that Sidebots doesn't sign in with yet also takes an entry in `MAKERS` there, with the maker's pages for OAuth, and its client id in `server/src/main.ts`.
@@ -291,9 +391,10 @@ Setting up turns on "Open at login" for the copy you ran, so turn it off in the 
 (cd mobile && pnpm typecheck)
 (cd desktop && pnpm test && pnpm typecheck)
 (cd site && node --test)
+(cd mac && swift test)
 ```
 
-The server's tests run through its HTTP routes with the providers' turns swapped for a fake, and run the Codex driver against a stand-in for Codex, so they need no provider installed, no sign-in and no API key. The relay's tests run the server's relay module against the relay's own request handler, with Cloudflare's database and API and Apple's push service faked. `client/` holds what the phone app and the desktop app do the same way. It imports only the server's wire types from `server/src/contract.ts`, so it has no packages to install. Its tests run the store against a made-up computer, and the two apps' typechecks cover the code they share. The site's tests run its Worker against a stand-in for Cloudflare's static assets.
+The server's tests run through its HTTP routes with the providers' turns swapped for a fake, and run the Codex driver against a stand-in for Codex, so they need no provider installed, no sign-in and no API key. The relay's tests run the server's relay module against the relay's own request handler, with Cloudflare's database and API and Apple's push service faked. `client/` holds what the phone app and the desktop app do the same way. It imports only the server's wire types from `server/src/contract.ts`, so it has no packages to install. Its tests run the store against a made-up computer, and the two apps' typechecks cover the code they share. The site's tests run its Worker against a stand-in for Cloudflare's static assets. The Mac app's tests cover quick capture against a made-up server, and the rules of the phone's Today widget, which both build from the Swift in `mobile/native`.
 
 The desktop app's unit tests run the modules of its main process: the proxy to the server, pairing, how it looks at the server, the host, what the window may ask and what a page may do. Its end-to-end tests in `desktop/e2e` drive the packaged app with Playwright against a real server whose providers' turns are scripted, so they need the server's packages and no provider. In `desktop/`, `E2E=1 pnpm package` builds the app they drive, and `pnpm e2e` runs them. That build keeps the inspector Playwright drives it through, and stays out of the way of whoever is at the computer: it has no icon in the Dock, it never comes to the front, and its window is see-through. To work on the window without packaging it, `node e2e/preview/serve.ts --seed` serves it in a browser at `http://localhost:5199`, against that server with agents and chats already in it.
 

@@ -5,11 +5,12 @@ import { useActivities } from "@/lib/activity";
 import { useFresh } from "@/lib/api";
 import { useSplit } from "@/lib/layout";
 import { openLastChat, useChatOnScreen, usePush } from "@/lib/push";
+import { useQuickActions } from "@/lib/quickActions";
 import { useAgents, useBehind } from "@/lib/state";
 
 /**
- * The home screen, Today, under every chat. It keeps the app's notifications
- * and Live Activities. A phone that has just paired first shows what it
+ * The home screen, Today, under every chat. It keeps the app's notifications,
+ * Live Activities and quick actions. A phone that has just paired first shows what it
  * paired with. In a window of one column the app opens on the chat the person
  * was last in, or their first agent's, unless a chat is already on its way,
  * as one a notification's tap opens; Today is where the side menu's Today
@@ -19,6 +20,7 @@ import { useAgents, useBehind } from "@/lib/state";
 export default function Home() {
   usePush();
   useActivities();
+  useQuickActions();
   const split = useSplit();
   const agents = useAgents();
   const behind = useBehind();

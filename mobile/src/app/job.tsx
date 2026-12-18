@@ -1,18 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { Keyboard, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View, type TextInputInstance } from "react-native";
+import { Keyboard, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View, type TextInputInstance } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
-import { CalendarClock, ChevronDown, Clock3, Repeat2 } from "lucide-react-native";
-import { WEEK, WEEKDAYS, type Job } from "@server/contract";
-import { CONDITIONS, DAYS, ENDS, GMAIL_SEARCH_NOTE, KINDS, MEETING_NOTE, ORDINALS, WEEKENDS, clock, draftChecks, jobChanges, jobDraft, localDate, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, zoneNote, type CustomDraft, type JobDraft, type RepeatChoice } from "@client/jobs";
+import { CalendarCheck, CalendarClock, ChevronDown, ChevronsUpDown, Clock3, FolderInput, Mail, MailQuestionMark, Repeat2, Webhook } from "lucide-react-native";
+import { WEEK, WEEKDAYS, type Job, type WebhookKey } from "@server/contract";
+import { DAYS, ENDS, KINDS, ORDINALS, PAUSED_ARRIVALS_NOTE, TRIGGERS, WEBHOOK_WORDS, WEEKENDS, arrives, clock, draftChecks, jobChanges, jobDraft, localDate, pickTrigger, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, zoneNote, type CustomDraft, type JobDraft, type RepeatChoice, type Trigger } from "@client/jobs";
 import { MessageMenuView } from "../../modules/message-menu/src";
 import { Choices } from "@/components/Choices";
 import { FadingText } from "@/components/FadingText";
 import { SectionTitle } from "@/components/Section";
-import { SheetEdits, TYPING_SCROLL } from "@/components/SheetBar";
+import { SheetDone, SheetEdits, TYPING_SCROLL } from "@/components/SheetBar";
 import { TextButton } from "@/components/TextButton";
-import { confirmDeleteJob, problem } from "@/lib/alerts";
-import { loadAbout, runJob, saveJob, useAbout } from "@/lib/state";
+import { confirmDeleteJob, confirmReplaceKey, problem } from "@/lib/alerts";
+import { loadAbout, makeWebhookKey, runJob, saveJob, useAbout } from "@/lib/state";
 import { useTheme } from "@/lib/theme";
 
 /** A time of day as a picker holds it: today at that time. */
@@ -28,7 +28,8 @@ const timeValue = (time: string) => {
  * name, what the agent does on each run, when it runs and whether it runs.
  * Save sends what changed since the form opened, so a change made elsewhere
  * meanwhile stays, and leaves a schedule it still has as it was, so its next
- * run stays. Times of day are the computer's, in its time zone. A job that
+ * run stays. A job saved with a new webhook shows its address and its key
+ * before the sheet closes. Times of day are the computer's, in its time zone. A job that
  * is saved can also be run now, beside its schedule, or deleted.
  */
 export default function JobSheet() {
@@ -68,20 +69,25 @@ function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
   const [draft, setDraft] = useState(() => jobDraft(job, Date.now(), zone));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [hooked, setHooked] = useState<{ job: Job; made: WebhookKey | null } | null>(null);
   const change = (patch: Partial<JobDraft>) => setDraft((current) => ({ ...current, ...patch }));
 
   useEffect(() => {
     if (!about) loadAbout(agentId).catch(() => {});
   }, [about, agentId]);
 
-  const preview = draft.kind === "custom" ? schedulePreview(draft, opened, zone) : null;
+  const preview = draft.kind === "custom" && !arrives(draft.trigger) ? schedulePreview(draft, opened, zone) : null;
   const note = draft.kind === "daily" || draft.kind === "custom" ? zoneNote(zone) : null;
   const save = async () => {
     Keyboard.dismiss();
     setBusy(true);
     try {
-      await saveJob(agentId, jobChanges(draft, opened), job?.id);
-      router.back();
+      const saved = await saveJob(agentId, jobChanges(draft, opened), job?.id);
+      if (saved.webhook_url !== null) return router.back();
+      // Without a key yet, the webhook's own Make key asks for it again.
+      const made = await makeWebhookKey(agentId, saved.id).catch(() => null);
+      setHooked({ job: saved, made });
+      setBusy(false);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Couldn't save it.");
       setBusy(false);
@@ -104,6 +110,20 @@ function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
   const field = [styles.field, { color: theme.ink, borderBottomColor: theme.line }];
   const title = [styles.title, { color: theme.ink2 }];
   const action = draftChecks(draft) ? "Check" : "Run";
+  if (hooked) {
+    return (
+      <>
+        <Stack.Title>Connect the service</Stack.Title>
+        <SheetDone />
+        <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={[styles.page, styles.connect]}>
+          <Text style={[styles.lead, { color: theme.ink }]}>
+            <Text style={styles.strong}>{hooked.job.title}</Text> is saved. Give the service this address and key, and it can start the job.
+          </Text>
+          <WebhookSetup job={hooked.job} made={hooked.made} />
+        </ScrollView>
+      </>
+    );
+  }
   return (
     <>
       <Stack.Title>{job ? "Edit job" : "New job"}</Stack.Title>
@@ -135,88 +155,67 @@ function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
           accessibilityLabel="Instructions"
           style={[field, styles.instructions]}
         />
-        <SectionTitle style={title}>Schedule</SectionTitle>
-        <Choices options={KINDS} value={draft.kind} onChange={(kind) => change({ kind })} />
-        {draft.kind === "custom" ? (
-          <CustomRepeat custom={draft.custom} change={(patch) => change({ custom: { ...draft.custom, ...patch } })} />
-        ) : draft.kind === "daily" ? (
-          <>
-            <View style={styles.row}>
-              <Clock3 size={18} color={theme.ink2} />
-              <Text style={[styles.label, { color: theme.ink }]}>{action} at</Text>
-              <DateTimePicker
-                value={timeValue(draft.time)}
-                mode="time"
-                display="compact"
-                accentColor={theme.tint}
-                onValueChange={(_, picked) => change({ time: clock(picked) })}
-              />
-            </View>
-            <Weekdays weekdays={draft.weekdays} onChange={(weekdays) => change({ weekdays })} />
-          </>
-        ) : draft.kind === "once" ? (
-          <View style={styles.row}>
-            <Clock3 size={18} color={theme.ink2} />
-            <Text style={[styles.label, { color: theme.ink }]}>Run on</Text>
-            <DateTimePicker value={new Date(draft.at)} mode="datetime" display="compact" minimumDate={new Date()} accentColor={theme.tint} onValueChange={(_, picked) => change({ at: picked.getTime() })} />
-          </View>
+        <SectionTitle style={title}>Starts</SectionTitle>
+        <TriggerMenu value={draft.trigger} onChange={(trigger) => change(pickTrigger(draft, trigger, opened))} />
+        <TriggerFields draft={draft} change={change} />
+        {draft.trigger !== "webhook" ? null : opened?.schedule.type === "webhook" ? (
+          <WebhookSetup job={opened} />
         ) : (
-          <View style={styles.row}>
-            <Repeat2 size={18} color={theme.ink2} />
-            <Text style={[styles.label, { color: theme.ink }]}>{action} every</Text>
-            <NumberField label="Minutes" value={draft.minutes} onChange={(minutes) => change({ minutes })} />
-            <Text style={[styles.unit, { color: theme.ink2 }]}>{draft.minutes === "1" ? "minute" : "minutes"}</Text>
-          </View>
+          <Text style={[styles.note, { color: theme.ink2, marginTop: 6 }]}>{WEBHOOK_WORDS.unsaved}</Text>
         )}
-        {note ? <Text style={[styles.note, { color: theme.ink2 }]}>{note}</Text> : null}
-        {preview ? (
-          preview.problem ? <Text accessibilityRole="alert" style={[styles.note, { color: theme.danger }]}>{preview.problem}</Text> : (
-            <>
-              <SectionTitle style={title}>{preview.title}</SectionTitle>
-              <Text style={[styles.note, { color: theme.ink2 }]}>{preview.dates.join("\n") || "None remaining"}</Text>
-              {preview.remaining ? <Text style={[styles.note, { color: theme.ink2, marginTop: 6 }]}>{preview.remaining}</Text> : null}
-            </>
-          )
-        ) : null}
-        {draft.kind !== "once" ? (
+        {arrives(draft.trigger) ? null : (
           <>
-            <SectionTitle style={title}>Condition</SectionTitle>
-            <Choices options={CONDITIONS} value={draft.condition} onChange={(condition) => change({ condition })} />
-            {draft.condition === "gmail" ? (
-              <>
-                <TextInput
-                  value={draft.gmailQuery}
-                  onChangeText={(gmailQuery) => change({ gmailQuery })}
-                  placeholder="from:billing@example.com"
-                  placeholderTextColor={theme.ink2}
-                  selectionColor={theme.tintInk}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  clearButtonMode="while-editing"
-                  accessibilityLabel="Gmail search"
-                  style={[field, styles.condition]}
-                />
-                <Text style={[styles.note, { color: theme.ink2, marginTop: 6 }]}>{GMAIL_SEARCH_NOTE}</Text>
-              </>
-            ) : draft.condition === "meeting" ? (
+            <SectionTitle style={title}>Schedule</SectionTitle>
+            <Choices options={draft.trigger === "schedule" ? KINDS : CHECKS} value={draft.kind} onChange={(kind) => change({ kind })} />
+            {draft.kind === "custom" ? (
+              <CustomRepeat custom={draft.custom} change={(patch) => change({ custom: { ...draft.custom, ...patch } })} />
+            ) : draft.kind === "daily" ? (
               <>
                 <View style={styles.row}>
-                  <CalendarClock size={18} color={theme.ink2} />
-                  <Text style={[styles.label, { color: theme.ink }]}>Before each meeting by</Text>
-                  <NumberField label="Minutes before each meeting" value={draft.meetingMinutes} onChange={(meetingMinutes) => change({ meetingMinutes })} />
-                  <Text style={[styles.unit, { color: theme.ink2 }]}>{draft.meetingMinutes === "1" ? "minute" : "minutes"}</Text>
+                  <Clock3 size={18} color={theme.ink2} />
+                  <Text style={[styles.label, { color: theme.ink }]}>{action} at</Text>
+                  <DateTimePicker
+                    value={timeValue(draft.time)}
+                    mode="time"
+                    display="compact"
+                    accentColor={theme.tint}
+                    onValueChange={(_, picked) => change({ time: clock(picked) })}
+                  />
                 </View>
-                <Text style={[styles.note, { color: theme.ink2 }]}>{MEETING_NOTE}</Text>
+                <Weekdays weekdays={draft.weekdays} onChange={(weekdays) => change({ weekdays })} />
               </>
+            ) : draft.kind === "once" ? (
+              <View style={styles.row}>
+                <Clock3 size={18} color={theme.ink2} />
+                <Text style={[styles.label, { color: theme.ink }]}>Run on</Text>
+                <DateTimePicker value={new Date(draft.at)} mode="datetime" display="compact" minimumDate={new Date()} accentColor={theme.tint} onValueChange={(_, picked) => change({ at: picked.getTime() })} />
+              </View>
+            ) : (
+              <View style={styles.row}>
+                <Repeat2 size={18} color={theme.ink2} />
+                <Text style={[styles.label, { color: theme.ink }]}>{action} every</Text>
+                <NumberField label="Minutes" value={draft.minutes} onChange={(minutes) => change({ minutes })} />
+                <Text style={[styles.unit, { color: theme.ink2 }]}>{draft.minutes === "1" ? "minute" : "minutes"}</Text>
+              </View>
+            )}
+            {note ? <Text style={[styles.note, { color: theme.ink2 }]}>{note}</Text> : null}
+            {preview ? (
+              preview.problem ? <Text accessibilityRole="alert" style={[styles.note, { color: theme.danger }]}>{preview.problem}</Text> : (
+                <>
+                  <SectionTitle style={title}>{preview.title}</SectionTitle>
+                  <Text style={[styles.note, { color: theme.ink2 }]}>{preview.dates.join("\n") || "None remaining"}</Text>
+                  {preview.remaining ? <Text style={[styles.note, { color: theme.ink2, marginTop: 6 }]}>{preview.remaining}</Text> : null}
+                </>
+              )
             ) : null}
           </>
-        ) : null}
+        )}
         <View style={styles.row}>
           <Text style={[styles.label, { color: theme.ink }]}>Enabled</Text>
           <Switch value={draft.enabled} onValueChange={(enabled) => change({ enabled })} trackColor={{ true: theme.tint }} accessibilityLabel="Enabled" />
         </View>
         <Text style={[styles.note, { color: theme.ink2 }]}>
-          {draft.enabled ? "Each run starts a separate session and posts the result in your chat." : "A paused job stays saved but doesn’t run on schedule."}
+          {draft.enabled ? "Each run starts a separate session and posts the result in your chat." : arrives(draft.trigger) ? `A paused job stays saved but doesn’t run. ${PAUSED_ARRIVALS_NOTE}` : "A paused job stays saved but doesn’t run on schedule."}
         </Text>
         {error ? <FadingText accessibilityRole="alert" style={[styles.error, { color: theme.danger }]}>{error}</FadingText> : null}
         {job ? (
@@ -230,6 +229,121 @@ function JobForm({ agentId, job }: { agentId: string; job: Job | null }) {
           </View>
         ) : null}
       </ScrollView>
+    </>
+  );
+}
+
+// How often a job can look for what starts it.
+const { once: _, ...CHECKS } = KINDS;
+
+const TRIGGER_ICONS = { schedule: [Clock3, "clock"], gmail: [Mail, "envelope"], unanswered: [MailQuestionMark, "envelope.badge"], meeting: [CalendarClock, "calendar.badge.clock"], ended: [CalendarCheck, "calendar"], folder: [FolderInput, "folder.badge.plus"], webhook: [Webhook, "link"] } as const;
+
+/** What starts the job: its name and when that is, across the page, which opens the system's menu of the others. */
+function TriggerMenu({ value, onChange }: { value: Trigger; onChange: (trigger: Trigger) => void }) {
+  const theme = useTheme();
+  const { name, when } = TRIGGERS[value];
+  const [Icon] = TRIGGER_ICONS[value];
+  return (
+    <MessageMenuView
+      opensOnTap
+      label={`Starts, ${name}. ${when}`}
+      actions={(Object.keys(TRIGGERS) as Trigger[]).map((id) => ({ id, title: TRIGGERS[id].name, subtitle: TRIGGERS[id].when, systemImage: TRIGGER_ICONS[id][1], checked: id === value }))}
+      onAction={({ nativeEvent }) => onChange(nativeEvent.id as Trigger)}
+    >
+      <View style={[styles.trigger, { backgroundColor: theme.field }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
+        <Icon size={20} color={theme.tintInk} />
+        <View style={styles.triggerWords}>
+          <Text style={[styles.strong, { color: theme.ink }]}>{name}</Text>
+          <Text style={[styles.note, { color: theme.ink2 }]}>{when}</Text>
+        </View>
+        <ChevronsUpDown size={16} color={theme.ink2} />
+      </View>
+    </MessageMenuView>
+  );
+}
+
+/** What the picked trigger needs said: the search, the minutes or days, the folder or the filter, with what it does under it. */
+function TriggerFields({ draft, change }: { draft: JobDraft; change: (patch: Partial<JobDraft>) => void }) {
+  const theme = useTheme();
+  const { note } = TRIGGERS[draft.trigger];
+  const number = (words: string, label: string, value: string, unit: string, onChange: (value: string) => void) => (
+    <View style={styles.row}>
+      <Text style={[styles.label, { color: theme.ink }]}>{words}</Text>
+      <NumberField label={label} value={value} onChange={onChange} />
+      <Text style={[styles.unit, { color: theme.ink2 }]}>{value === "1" ? unit : `${unit}s`}</Text>
+    </View>
+  );
+  const text = (label: string, value: string, placeholder: string, onChange: (value: string) => void) => (
+    <TextInput
+      value={value}
+      onChangeText={onChange}
+      placeholder={placeholder}
+      placeholderTextColor={theme.ink2}
+      selectionColor={theme.tintInk}
+      autoCapitalize="none"
+      autoCorrect={false}
+      clearButtonMode="while-editing"
+      accessibilityLabel={label}
+      style={[styles.field, styles.condition, { color: theme.ink, borderBottomColor: theme.line }]}
+    />
+  );
+  return (
+    <>
+      {draft.trigger === "gmail" ? text("Gmail search", draft.gmailQuery, "from:billing@example.com", (gmailQuery) => change({ gmailQuery }))
+        : draft.trigger === "unanswered" ? number("No reply for", "Days without a reply", draft.unansweredDays, "day", (unansweredDays) => change({ unansweredDays }))
+        : draft.trigger === "meeting" ? number("Before each meeting by", "Minutes before each meeting", draft.meetingMinutes, "minute", (meetingMinutes) => change({ meetingMinutes }))
+        : draft.trigger === "ended" ? number("After each meeting by", "Minutes after each meeting", draft.endedMinutes, "minute", (endedMinutes) => change({ endedMinutes }))
+        : draft.trigger === "folder" ? text("Folder on your computer", draft.folder, "~/Receipts", (folder) => change({ folder }))
+        : draft.trigger === "webhook" ? text("Filter", draft.webhookFilter, "Every call", (webhookFilter) => change({ webhookFilter }))
+        : null}
+      {note ? <Text style={[styles.note, { color: theme.ink2, marginTop: 6 }]}>{note}</Text> : null}
+    </>
+  );
+}
+
+/** Text to hand to a service, whole and selectable, with a way to send it on or copy it from the system's share sheet. */
+function Handed({ label, text }: { label: string; text: string }) {
+  const theme = useTheme();
+  return (
+    <>
+      <SectionTitle style={[styles.title, { color: theme.ink2 }]}>{label}</SectionTitle>
+      <View style={[styles.handed, { backgroundColor: theme.field }]}>
+        <Text selectable accessibilityLabel={`${label}, ${text}`} style={[styles.code, { color: theme.ink }]}>{text}</Text>
+        <Pressable onPress={() => void Share.share({ message: text }).catch(() => undefined)} accessibilityRole="button" accessibilityLabel={`Share ${label.toLowerCase()}`} style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
+          <Text style={[styles.unit, { color: theme.tintInk }]}>Share</Text>
+        </Pressable>
+      </View>
+    </>
+  );
+}
+
+/** A job's webhook, for the service that calls it: its address, and its key as it is made, which shows this one time. `made` is a key made as the job was saved. */
+function WebhookSetup({ job, made = null }: { job: Job; made?: WebhookKey | null }) {
+  const theme = useTheme();
+  const [key, setKey] = useState(made);
+  const [busy, setBusy] = useState(false);
+  const address = key?.url ?? job.webhook_url;
+  const make = () => {
+    setBusy(true);
+    makeWebhookKey(job.agent_id, job.id)
+      .then(setKey, (failure) => problem("Couldn’t make a key", failure))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <>
+      {address ? <Handed label="Address" text={address} /> : <Text style={[styles.label, { color: theme.ink, marginTop: 12 }]}>{WEBHOOK_WORDS.noKey}</Text>}
+      {key ? (
+        <>
+          <Handed label="Key" text={key.key} />
+          <Text style={[styles.note, { color: theme.ink, marginTop: 6 }]}>{WEBHOOK_WORDS.once}</Text>
+        </>
+      ) : null}
+      {address ? <Text style={[styles.note, { color: theme.ink2, marginTop: 6 }]}>{WEBHOOK_WORDS.sender}</Text> : null}
+      {key ? null : (
+        <Pressable onPress={() => (address ? confirmReplaceKey(make) : make())} disabled={busy} accessibilityRole="button" style={({ pressed }) => [styles.action, (pressed || busy) && styles.pressed]}>
+          <Text style={[styles.label, { color: theme.tintInk }]}>{address ? "Replace key" : "Make key"}</Text>
+        </Pressable>
+      )}
     </>
   );
 }
@@ -356,6 +470,13 @@ const styles = StyleSheet.create({
   name: { fontSize: 22, lineHeight: 28, fontWeight: "600" },
   instructions: { minHeight: 88, textAlignVertical: "top" },
   condition: { marginTop: 8 },
+  trigger: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 60, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 14, borderCurve: "continuous" },
+  triggerWords: { flex: 1, gap: 1 },
+  strong: { fontSize: 16, lineHeight: 21, fontWeight: "600" },
+  connect: { paddingTop: 20 },
+  lead: { fontSize: 16, lineHeight: 23 },
+  handed: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 50, paddingVertical: 4, paddingHorizontal: 14, borderRadius: 14, borderCurve: "continuous" },
+  code: { flex: 1, fontFamily: "Menlo", fontSize: 13, lineHeight: 19 },
   row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, rowGap: 6, paddingVertical: 12, minHeight: 54 },
   label: { flexGrow: 1, flexShrink: 1, fontSize: 16, lineHeight: 21 },
   days: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", paddingVertical: 6 },

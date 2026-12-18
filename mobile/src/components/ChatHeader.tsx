@@ -25,6 +25,7 @@ const COUNT_MAX_SCALE = 1.3;
 
 /** What the chat's menu offers. The image is one of the system's symbols. */
 const MENU_ACTIONS: MessageMenuAction[] = [
+  { id: "pins", title: "Pinned messages", systemImage: "pin" },
   { id: "fresh-start", title: "Fresh start", subtitle: "Clears what the agent has in mind. Your chat and its memory stay.", systemImage: "sparkles" },
 ];
 
@@ -32,7 +33,7 @@ const MENU_ACTIONS: MessageMenuAction[] = [
  * The top of a chat. Its phone calls the agent, and rests while a call with
  * another agent is on; a call with this one shows in the call bar below.
  */
-export function ChatHeader({ name, avatarId, avatarState, dimmed, unread = 0, call, onMenu, onAbout, onCall, onJobs, onFreshStart }: {
+export function ChatHeader({ name, avatarId, avatarState, dimmed, unread = 0, call, onMenu, onAbout, onCall, onJobs, onPins, onFreshStart }: {
   name: string;
   avatarId: string;
   avatarState: AvatarState;
@@ -43,6 +44,7 @@ export function ChatHeader({ name, avatarId, avatarState, dimmed, unread = 0, ca
   onAbout: () => void;
   onCall: () => void;
   onJobs: () => void;
+  onPins: () => void;
   onFreshStart: () => void;
 }) {
   const theme = useTheme();
@@ -104,7 +106,7 @@ export function ChatHeader({ name, avatarId, avatarState, dimmed, unread = 0, ca
           actions={MENU_ACTIONS}
           opensOnTap
           label="Chat menu"
-          onAction={({ nativeEvent }) => nativeEvent.id === "fresh-start" && onFreshStart()}
+          onAction={({ nativeEvent }) => (nativeEvent.id === "pins" ? onPins() : onFreshStart())}
           style={styles.button}>
           <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
             <Ellipsis size={22} color={theme.ink} />

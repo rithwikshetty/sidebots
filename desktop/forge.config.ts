@@ -34,7 +34,7 @@ const config: ForgeConfig = {
     icon: "../mac/AppIcon.icns",
     appCategoryType: "public.app-category.productivity",
     asar: true,
-    extendInfo: { LSMinimumSystemVersion: "26.0", NSMicrophoneUsageDescription: "Sidebots uses the microphone for on-device dictation and voice calls with agents." },
+    extendInfo: { LSMinimumSystemVersion: "26.0", NSMicrophoneUsageDescription: "Sidebots uses the microphone for on-device dictation, voice notes and voice calls with agents." },
     extraResource: process.platform === "darwin" ? [signIn, dictation] : [],
   },
   plugins: [
@@ -52,8 +52,8 @@ const config: ForgeConfig = {
     new FusesPlugin({
       version: FuseVersion.V1,
       [FuseV1Options.RunAsNode]: false,
-      // The app uses no cookies; leaving this on makes Chromium ask macOS for a Keychain entry it never needs.
-      [FuseV1Options.EnableCookieEncryption]: false,
+      // The shared browser keeps the person signed in to sites, so its cookies are encrypted with a key from the system's keychain. The tests in e2e sign in to nothing, and would be asked for that key.
+      [FuseV1Options.EnableCookieEncryption]: process.env.E2E !== "1",
       [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
       // Playwright drives the app through Node's inspector, so a build made with E2E=1 for the tests in e2e keeps it.
       [FuseV1Options.EnableNodeCliInspectArguments]: process.env.E2E === "1",

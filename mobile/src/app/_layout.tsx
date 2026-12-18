@@ -117,12 +117,19 @@ export default function Layout() {
                           <Stack.Screen name="new-agent" options={{ ...SHEET_BAR, presentation: "formSheet", sheetAllowedDetents: [0.62, 1], sheetGrabberVisible: true }} />
                           {/* The drawer where what an agent answers with is chosen, which comes up over its chat and pulls up to show all of a long list. */}
                           <Stack.Screen name="model/[id]" options={{ ...SHEET_BAR, presentation: "formSheet", sheetAllowedDetents: [0.75, 1], sheetGrabberVisible: true }} />
+                          {/* The drawer of the skills an agent works with, which puts the one chosen in the message being written. */}
+                          <Stack.Screen name="skills/[id]" options={{ ...SHEET_BAR, presentation: "formSheet", sheetAllowedDetents: [0.75, 1], sheetGrabberVisible: true }} />
                           {/* An agent's page and Settings, each a sheet over what is behind with screens of its own, which bring their bars. */}
                           <Stack.Screen name="agent/[id]" options={{ presentation: "modal" }} />
                           <Stack.Screen name="settings" options={{ presentation: "modal" }} />
-                          {/* A job and an exchange between two agents, each a sheet of one screen. */}
+                          {/* A job, a commitment, a fact, a chat's pins and an exchange between two agents, each a sheet of one screen. */}
                           <Stack.Screen name="job" options={{ ...SHEET_BAR, presentation: "modal" }} />
+                          <Stack.Screen name="commitment" options={{ ...SHEET_BAR, presentation: "modal" }} />
+                          <Stack.Screen name="fact" options={{ ...SHEET_BAR, presentation: "modal" }} />
+                          <Stack.Screen name="pins" options={{ ...SHEET_BAR, presentation: "modal" }} />
                           <Stack.Screen name="exchange" options={{ ...SHEET_BAR, ...CLEAR_BAR, presentation: "modal" }} />
+                          {/* The scanner over Settings that adds a computer, up as the camera is. */}
+                          <Stack.Screen name="add-computer" options={{ presentation: "fullScreenModal", animation: "fade", contentStyle: { backgroundColor: theme.viewer }, statusBarStyle: "light" }} />
                           <Stack.Screen
                             name="camera"
                             // Full screen and a quick fade, so the camera is up the moment it's chosen. The status bar is light on its black.

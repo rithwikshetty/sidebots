@@ -3,12 +3,14 @@
 // answers the same calls.
 
 import { useSyncExternalStore } from "react";
-import { CryptoDigestAlgorithm, digestStringAsync } from "expo-crypto";
+import { reloadAppAsync } from "expo";
+import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
 import { deviceName } from "expo-device";
 import * as SecureStore from "expo-secure-store";
 import Storage from "expo-sqlite/kv-store";
+import { CACHE_KEY, DRAFTS_KEY } from "@client/store";
 import type { Paired } from "@server/contract";
-import { ApiError, call, type Behind } from "@client/api";
+import { ApiError, call, readPairingLink, type Behind } from "@client/api";
 import { DEMO_HOST, demoFetch, demoFile, demoSheet, isDemo } from "./demo";
 
 export { ApiError, readPairingLink, type Behind } from "@client/api";
@@ -18,7 +20,7 @@ const MACHINE_KEY = "machine";
 // Set while the phone waits to pair again after its computer removed it.
 const REMOVED_KEY = "removed";
 const DEVICE_KEY = "device-key";
-// The notification extension reads this one by its name, from the Keychain group it shares with the app.
+// The notification extension reads this one by its name, from the Keychain group it shares with the app. The other extensions resolve the active computer there.
 const NOTIFICATION_KEY = "notification-key";
 // Readable while the phone is locked, once it has been unlocked since it started, as a notification needs.
 const KEYCHAIN = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK };
@@ -37,14 +39,93 @@ export type Pairing = { host: string; key: string; notificationKey: string; mach
 /** A file on the computer: its address, and the header that lets this phone fetch it. */
 export type Remote = { uri: string; headers: Record<string, string> };
 
-// The address and the computer's name are in the app's store and the key in the Keychain, so a phone has paired when it holds the address and the key.
-function kept(): { host: string; key: string; machine: string | null } | null {
+export type Computer = { id: string; machine: string; host: string };
+const COMPUTERS_KEY = "paired-computers";
+const ACTIVE_KEY = "active-computer";
+let computers: Computer[] = JSON.parse(Storage.getItemSync(COMPUTERS_KEY) ?? "[]");
+let active = Storage.getItemSync(ACTIVE_KEY);
+
+function saveComputer(computer: Pairing, id: string): void {
+  const { machine, host } = computer;
+  SecureStore.setItem("computer." + id, JSON.stringify(computer), KEYCHAIN);
+  computers = [...computers, { id, machine, host }];
+  Storage.setItemSync(COMPUTERS_KEY, JSON.stringify(computers));
+}
+
+function savedComputer(id: string): Pairing | null {
+  const value = SecureStore.getItem("computer." + id);
+  return value ? JSON.parse(value) as Pairing : null;
+}
+
+function kept(): Pairing | null {
+  if (active) return savedComputer(active);
   const host = Storage.getItemSync(HOST_KEY);
-  const key = host ? SecureStore.getItem(DEVICE_KEY) : null;
-  return host && key ? { host, key, machine: Storage.getItemSync(MACHINE_KEY) } : null;
+  const key = host && SecureStore.getItem(DEVICE_KEY);
+  const notificationKey = host && SecureStore.getItem(NOTIFICATION_KEY);
+  if (!host || !key || !notificationKey) return null;
+  const computer = { host, key, machine: Storage.getItemSync(MACHINE_KEY) ?? host, notificationKey };
+  saveComputer(computer, "original");
+  Storage.setItemSync(ACTIVE_KEY, active = "original");
+  return computer;
 }
 
 let pairing = kept();
+SecureStore.setItem(ACTIVE_KEY, pairing && pairing.host !== DEMO_HOST ? active! : "", KEYCHAIN);
+let switching = false;
+
+export function computerKey(key: string, id = active): string {
+  return id && id !== "original" ? id + "." + key : key;
+}
+
+export function useComputers() {
+  useSyncExternalStore(onPairing, () => computers);
+  return { computers, active };
+}
+
+export async function addComputer(link: string): Promise<string> {
+  const target = readPairingLink(link);
+  if (!target) throw new Error("Paste the pairing link from the other computer.");
+  const computer = await requestPairing(target);
+  const id = randomUUID();
+  saveComputer(computer, id);
+  listeners.forEach((listener) => listener());
+  return id;
+}
+
+function activate(id: string, computer: Pairing): void {
+  SecureStore.setItem(DEVICE_KEY, computer.key, KEYCHAIN);
+  SecureStore.setItem(NOTIFICATION_KEY, computer.notificationKey, KEYCHAIN);
+  SecureStore.setItem(ACTIVE_KEY, computer.host === DEMO_HOST ? "" : id, KEYCHAIN);
+  Storage.setItemSync(ACTIVE_KEY, id);
+  Storage.removeItemSync(REMOVED_KEY);
+}
+
+export async function switchComputer(id: string): Promise<void> {
+  if (id === active || switching) return;
+  const next = computers.some(item => item.id === id) && savedComputer(id);
+  if (!next) throw new Error("Pair that computer again.");
+  switching = true;
+  try {
+    if (pairing) {
+      const { uri, headers } = remote("/push-token");
+      await send(uri, headers.Authorization, { method: "DELETE" }).catch(() => undefined);
+    }
+    activate(id, next);
+    await reloadAppAsync("Switch Sidebots computer");
+  } catch (error) {
+    switching = false;
+    if (active && pairing) activate(active, pairing);
+    else {
+      Storage.removeItemSync(ACTIVE_KEY);
+      SecureStore.setItem(ACTIVE_KEY, "", KEYCHAIN);
+      if (removed) Storage.setItemSync(REMOVED_KEY, "yes");
+      SecureStore.setItem(NOTIFICATION_KEY, "", KEYCHAIN);
+      await SecureStore.deleteItemAsync(DEVICE_KEY);
+    }
+    throw error;
+  }
+}
+
 let removed = Storage.getItemSync(REMOVED_KEY) !== null;
 let fresh = false;
 const listeners = new Set<() => void>();
@@ -82,20 +163,23 @@ export function wasRemoved(): boolean {
  * that one's place.
  */
 export async function requestPairing({ host, code }: { host: string; code: string }): Promise<Pairing> {
-  const lost = SecureStore.getItem(DEVICE_KEY);
+  const target = readPairingLink("sidebots://pair?host=" + encodeURIComponent(host) + "&code=" + encodeURIComponent(code));
+  if (!target) throw new Error("That isn't a Sidebots pairing code.");
+  host = target.host;
+  const lost = !computers.length && SecureStore.getItem(DEVICE_KEY);
   const replaces = lost ? await digestStringAsync(CryptoDigestAlgorithm.SHA256, lost) : undefined;
   const paired = await send<Paired>(`https://${host}/pair`, `Pairing ${code}`, { method: "POST", body: { name: deviceName ?? "Phone", replaces } });
-  return { host, ...paired };
+  return { ...paired, host };
 }
 
 /** Keeps a pairing, from which point every call goes to that computer. The phone is fresh until the person has seen what it paired with. */
 export function keepPairing({ host, key, notificationKey, machine }: Pairing): void {
-  Storage.setItemSync(HOST_KEY, host);
-  Storage.setItemSync(MACHINE_KEY, machine);
-  SecureStore.setItem(DEVICE_KEY, key, KEYCHAIN);
-  SecureStore.setItem(NOTIFICATION_KEY, notificationKey, KEYCHAIN);
-  Storage.removeItemSync(REMOVED_KEY);
-  pairing = { host, key, machine };
+  if (pairing) throw new Error("Use Add computer in Settings.");
+  const id = randomUUID();
+  saveComputer({ host, key, notificationKey, machine }, id);
+  activate(id, { host, key, notificationKey, machine });
+  active = id;
+  pairing = { host, key, machine, notificationKey };
   removed = false;
   fresh = true;
   listeners.forEach((listener) => listener());
@@ -112,20 +196,48 @@ export function greeted(): void {
   listeners.forEach((listener) => listener());
 }
 
+function forgetComputer(id: string): void {
+  computers = computers.filter((computer) => computer.id !== id);
+  Storage.setItemSync(COMPUTERS_KEY, JSON.stringify(computers));
+  void SecureStore.deleteItemAsync("computer." + id);
+  for (const key of [CACHE_KEY, DRAFTS_KEY]) Storage.removeItemSync(computerKey(key, id));
+}
+
+export async function disconnectComputer(id: string, untold = false): Promise<void> {
+  if (switching || !computers.some(item => item.id === id)) return;
+  if (active === id) return disconnect(untold);
+  const computer = !untold && savedComputer(id);
+  if (computer) await revoke(computer);
+  forgetComputer(id);
+  listeners.forEach((listener) => listener());
+}
+
+async function revoke(computer: Pairing): Promise<void> {
+  try {
+    await send("https://" + computer.host + "/device", "Bearer " + computer.key, { method: "DELETE" });
+  } catch (failure) {
+    if (!(failure instanceof ApiError && failure.status === 401)) throw failure;
+  }
+}
+
 /**
  * Forgets the computer. `byComputer` says the computer let go of the phone,
  * having answered that it doesn't know it, which the welcome screen then
  * tells the person.
  */
 export function unpair(byComputer = true): void {
-  if (!pairing) return;
+  if (!pairing || switching) return;
+  forgetComputer(active!);
+  Storage.removeItemSync(ACTIVE_KEY);
+  SecureStore.setItem(ACTIVE_KEY, "", KEYCHAIN);
   Storage.removeItemSync(HOST_KEY);
   Storage.removeItemSync(MACHINE_KEY);
   void SecureStore.deleteItemAsync(DEVICE_KEY);
-  void SecureStore.deleteItemAsync(NOTIFICATION_KEY);
+  SecureStore.setItem(NOTIFICATION_KEY, "", KEYCHAIN);
   if (byComputer) Storage.setItemSync(REMOVED_KEY, "yes");
   pairing = null;
   removed = byComputer;
+  active = null;
   listeners.forEach((listener) => listener());
 }
 
@@ -137,13 +249,7 @@ export function unpair(byComputer = true): void {
  */
 export async function disconnect(untold = false): Promise<void> {
   if (!pairing) return;
-  const { uri, headers } = remote("/device");
-  if (!untold) {
-    await send(uri, headers.Authorization, { method: "DELETE" }).catch((failure) => {
-      // A computer that doesn't know the phone has nothing left to forget.
-      if (!(failure instanceof ApiError && failure.status === 401)) throw failure;
-    });
-  }
+  if (!untold) await revoke(pairing);
   unpair(false);
 }
 
@@ -164,6 +270,7 @@ export function attachment(agentId: string, path: string): Remote {
 
 /** Calls the computer this phone has paired with. A `body` is sent as JSON, or as it is when it is a form. It fails when the phone leaves that computer before the answer comes. */
 export async function request<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+  if (switching) throw new ApiError("Switching computers.", 0);
   if (!pairing) throw new ApiError("This phone isn't paired with a computer.", 0);
   const asked = pairing;
   const { uri, headers } = remote(path);

@@ -1,26 +1,34 @@
 import { useRef, type ClipboardEvent, type KeyboardEvent, type RefObject } from "react";
-import { ArrowUp, ChevronRight, Mic, Plus, Reply, Square, X } from "lucide-react";
+import { ArrowUp, AudioLines, ChevronRight, Mic, Plus, Reply, Sparkles, Square, X } from "lucide-react";
 import type { AgentWithLatest, Message } from "@server/contract.ts";
 import { MAX_FILES, fileKind, fileMeta, isImage } from "@client/files.ts";
 import { preview } from "@client/messages.ts";
+import { sentTo } from "@client/mentions.ts";
 import type { Beside } from "@client/suggestions.ts";
 import { problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
-import type { AgentChanges } from "../lib/store.ts";
-import { openPanel } from "../lib/view.ts";
+import { useActiveName } from "../lib/computers.ts";
+import { useAgents, type AgentChanges } from "../lib/store.ts";
+import { closePanel, openPanel, usePanel } from "../lib/view.ts";
 import { useVoice } from "../lib/voice.ts";
 import { mac } from "../lib/window.ts";
 import { IconButton } from "../ui/Button.tsx";
+import { ContextMenu } from "../ui/Menu.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { FileTile } from "./Attachments.tsx";
 import { useDictation } from "./dictation.ts";
 import { FILE_ICONS, usePreviews } from "./files.ts";
+import { useMentions } from "./MentionList.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { FlowDots } from "./WorkingLine.tsx";
 
 /**
  * The message field grows from one line to about eight and then scrolls.
- * The row below holds the file picker, the model, Mac dictation and Send.
+ * The row below holds the file picker, the agent's skills, the model, the
+ * microphone and Send. A press of the microphone dictates, and holding it down
+ * records a voice note that goes on release. An @ offers the person's other
+ * agents, and a line above the card says when the message goes straight to
+ * them.
  * Enter sends and Shift+Enter starts a new line; Enter while an input method
  * is still composing a character does neither. Picked files sit in a tray
  * above the text, each with a button that removes it, and a message can go
@@ -44,6 +52,7 @@ export function Composer({
   onCancelReply,
   beside,
   onSend,
+  onNote,
   onStop,
   online,
 }: {
@@ -61,19 +70,26 @@ export function Composer({
   /** The work the agent does beside the chat, as the strip above the card says it. */
   beside: Beside | undefined;
   onSend: () => void;
+  /** Takes a voice note: what it says, and its sound. */
+  onNote: (said: string, sound: File) => void;
   /** Stops the agent's work. Given while the agent works. */
   onStop?: () => void;
   online: boolean;
 }) {
   const { name } = agent;
+  const computer = useActiveName();
   const picker = useRef<HTMLInputElement>(null);
   const inCall = useVoice().status !== "idle";
-  const dictation = useDictation(field, inCall, (error) => problem("Couldn't dictate", error));
+  const dictation = useDictation(field, inCall, (error) => problem("Couldn't record", error), onNote);
+  const mentions = useMentions({ field, chatId: agent.id, value, onChange });
+  const others = sentTo(value, useAgents(), agent.id);
+  const skills = usePanel()?.kind === "skills";
   const canSend = !dictation.phase && online && (value.trim().length > 0 || files.length > 0);
   // With nothing to send, the button stops the agent's work instead.
   const stops = !canSend && online && onStop !== undefined && value.trim().length === 0 && files.length === 0;
 
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentions.takesKey(event)) return;
     if (event.key !== "Enter" || event.shiftKey || event.altKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     if (canSend) onSend();
@@ -98,7 +114,7 @@ export function Composer({
     >
       {online ? null : (
         <p role="status" className="mb-2 animate-fade-in text-center text-sm text-ink2" data-testid="offline-line">
-          Can't reach Sidebots on this computer.
+          {`Can't reach Sidebots on ${computer}.`}
         </p>
       )}
       {beside ? (
@@ -130,14 +146,19 @@ export function Composer({
           </div>
           <IconButton icon={X} label="Cancel reply" shortcut={["Esc"]} onClick={onCancelReply} data-testid="cancel-reply" />
         </div>
+      ) : others.length ? (
+        <p role="status" className="mb-2 animate-fade-in px-3 text-sm text-ink2" data-testid="sent-to">
+          Goes straight to <span className="font-semibold text-ink">{others.join(" and ")}</span>. The answer comes back here.
+        </p>
       ) : null}
       <div
         onClick={(event) => {
           if (event.target instanceof HTMLDivElement && event.currentTarget.contains(event.target)) field.current?.focus();
         }}
-        className="cursor-text rounded-composer bg-raised px-3.5 pt-3.5 pb-2.5 shadow-menu ring-1 ring-line transition-shadow focus-within:ring-line-strong"
+        className="relative cursor-text rounded-composer bg-raised px-3.5 pt-3.5 pb-2.5 shadow-menu ring-1 ring-line transition-shadow focus-within:ring-line-strong"
         data-testid="composer-card"
       >
+        {mentions.list}
         {files.length ? <Tray files={files} onRemove={onRemove} /> : null}
         <input
           ref={picker}
@@ -156,6 +177,7 @@ export function Composer({
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={keyDown}
           onPaste={paste}
+          {...mentions.props}
           rows={1}
           placeholder={`Message ${name}`}
           aria-label={`Message ${name}`}
@@ -172,26 +194,59 @@ export function Composer({
             className="[&>svg]:size-4.5"
             data-testid="add-files"
           />
+          {dictation.phase ? null : (
+            <IconButton
+              icon={Sparkles}
+              label="Skills"
+              aria-expanded={skills}
+              onClick={() => (skills ? closePanel() : openPanel({ kind: "skills", agentId: agent.id }))}
+              tooltipSide="top"
+              className={cn("-ml-1.5", skills && "text-tint-ink")}
+              data-testid="open-skills"
+            />
+          )}
           {dictation.phase ? (
             <>
               <span role="status" className="ml-auto flex min-w-0 items-center gap-2 text-sm text-ink2">
                 <FlowDots count={3} size={4} className="shrink-0 gap-1 text-chat" />
-                <span className="truncate">{{
-                  starting: "Preparing dictation…",
+                <span className={cn("truncate", dictation.hold === "away" && "text-danger")}>{dictation.hold === "away" ? "Release to cancel" : {
+                  starting: dictation.hold ? "Keep holding…" : dictation.note ? "Preparing to record…" : "Preparing dictation…",
                   downloading: "Downloading Apple speech model…",
-                  listening: "Listening on this Mac",
+                  listening: dictation.hold ? "Recording, release to send" : dictation.note ? "Recording a voice note" : "Listening on this Mac",
                   finishing: "Transcribing…",
                 }[dictation.phase]}</span>
               </span>
-              <IconButton icon={X} label="Cancel dictation" shortcut={["Esc"]} tooltipSide="top" onClick={dictation.cancel} />
+              <IconButton icon={X} label={dictation.note ? "Cancel voice note" : "Cancel dictation"} shortcut={["Esc"]} tooltipSide="top" onClick={dictation.cancel} />
               {dictation.phase === "listening" ? (
-                <IconButton icon={Square} label="Stop dictation" tooltipSide="top" onClick={dictation.stop} className="rounded-full bg-chat text-on-tint hover:bg-chat hover:text-on-tint [&>svg]:size-3 [&>svg]:fill-current" />
+                <IconButton icon={dictation.note ? ArrowUp : Square} label={dictation.note ? "Send voice note" : "Stop dictation"} tooltipSide="top" onClick={dictation.stop} className={cn("rounded-full bg-chat text-on-tint hover:bg-chat hover:text-on-tint", !dictation.note && "[&>svg]:size-3 [&>svg]:fill-current")} />
               ) : null}
             </>
           ) : (
             <>
               <ModelPicker agent={agent} onSet={onSet} returnTo={field} />
-              {mac && !inCall ? <IconButton icon={Mic} label="Dictate on this Mac" tooltipSide="top" onClick={() => void dictation.start()} /> : null}
+              {mac && !inCall ? (
+                <ContextMenu
+                  entries={[
+                    { label: "Dictate", icon: Mic, onSelect: () => void dictation.start() },
+                    { label: "Record a voice note", icon: AudioLines, onSelect: () => void dictation.start(true) },
+                  ]}
+                >
+                  <IconButton
+                    icon={Mic}
+                    label="Dictate, or hold for a voice note"
+                    tooltipSide="top"
+                    onPointerDown={({ button, ctrlKey, clientX, clientY }) => button === 0 && !ctrlKey && dictation.press({ x: clientX, y: clientY })}
+                    onKeyDown={(event) => {
+                      if (event.key !== " " && event.key !== "Enter") return;
+                      event.preventDefault();
+                      if (!event.repeat) dictation.press(null);
+                    }}
+                    // A press by the pointer or a key is followed above. A click with neither is a screen reader's.
+                    onClick={({ detail }) => detail === 0 && void dictation.start()}
+                    data-testid="microphone"
+                  />
+                </ContextMenu>
+              ) : null}
               <Tooltip label={stops ? "Stop" : "Send"} shortcut={stops ? undefined : ["↩"]} side="top">
                 <button
                   type="button"

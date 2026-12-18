@@ -656,7 +656,7 @@ test.describe("keyboard and focus", () => {
     await expect(field(page)).toBeFocused();
   });
 
-  test("Tab moves through the composer in order: Cancel reply, the files, the field, +, the model, Send", async ({ page, server }) => {
+  test("Tab moves through the composer in order: Cancel reply, the files, the field, +, the skills, the model, a Mac's microphone, Send", async ({ page, server }) => {
     await chatWith(page, server);
     await sendFromApp(page, "Hi");
     const answer = said(page, "Hi Tester!");
@@ -667,14 +667,13 @@ test.describe("keyboard and focus", () => {
     await field(page).fill("with a file");
     await page.getByTestId("cancel-reply").focus();
     const order: (string | null)[] = [];
-    for (let step = 0; step < 5; step++) {
+    const buttons = ["add-files", "open-skills", "model", ...(process.platform === "darwin" ? ["microphone"] : []), "send"];
+    for (let step = 0; step < buttons.length + 2; step++) {
       await page.keyboard.press("Tab");
       order.push(await page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? document.activeElement?.getAttribute("aria-label") ?? null));
     }
-    expect(order).toEqual(["remove-file", "message-field", "add-files", "model", "send"]);
-    await page.keyboard.press("Shift+Tab");
-    await page.keyboard.press("Shift+Tab");
-    await page.keyboard.press("Shift+Tab");
+    expect(order).toEqual(["remove-file", "message-field", ...buttons]);
+    for (const _ of buttons) await page.keyboard.press("Shift+Tab");
     await expect(field(page)).toBeFocused();
   });
 });

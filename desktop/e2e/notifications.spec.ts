@@ -8,7 +8,7 @@
 // badge the main process is asked for, in place of showing them.
 
 import type { Page } from "@playwright/test";
-import { notifies, oneLine, type Message } from "../../server/src/contract.ts";
+import { askInFull, notifies, oneLine, type Message } from "../../server/src/contract.ts";
 import { expect, test, type TestServer } from "./fixtures.ts";
 import { addAgent, agents, chat, clickNotification, keepNotifications, leaveWindow, openChat, until } from "./panel-support.ts";
 
@@ -47,11 +47,11 @@ test.describe("what notifies", () => {
     await expect.poll(async () => (await mainCalls()).notices).toEqual([{ title: "Ledger", body: "Attachment" }]);
   });
 
-  test("an ask notifies with what it asks", async ({ page, server, mainCalls }) => {
+  test("an ask that fits notifies with all that it asks, and can be answered there", async ({ page, server, mainCalls }) => {
     const ledger = await addAgent(page, server, "Ledger");
     await server.control("ask", { agent: ledger.id, kind: "command" });
     const ask = await arrives(server, ledger.id, (message) => message.ask === "waiting");
-    await expect.poll(async () => (await mainCalls()).notices).toEqual([{ title: "Ledger", body: oneLine(ask) }]);
+    await expect.poll(async () => (await mainCalls()).notices).toEqual([{ title: "Ledger", body: askInFull(ask, 300) }]);
   });
 
   test("a turn that fails notifies with the words it failed with", async ({ page, server, mainCalls }) => {
@@ -124,7 +124,7 @@ test.describe("what doesn't notify", () => {
     await server.api(`/agents/${ledger.id}/asks/${ask.id}`, { method: "POST", body: JSON.stringify({ allow: true }) });
     const reply = await arrives(server, ledger.id, (message) => isReply(message) && message.created_at >= ask.created_at);
     await expect.poll(async () => (await mainCalls()).notices).toEqual([
-      { title: "Ledger", body: oneLine(ask) },
+      { title: "Ledger", body: askInFull(ask, 300) },
       { title: "Ledger", body: reply.body },
     ]);
   });

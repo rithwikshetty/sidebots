@@ -38,6 +38,14 @@ struct Dictation {
         report("Connect a microphone and try dictating again.")
         exit(1)
       }
+      // Given a path, what is heard is kept there too, as a voice note.
+      let note = try CommandLine.arguments.dropFirst().first.map {
+        try AVAudioFile(
+          forWriting: URL(fileURLWithPath: $0),
+          settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: format.sampleRate, AVNumberOfChannelsKey: format.channelCount],
+          commonFormat: format.commonFormat,
+          interleaved: format.isInterleaved)
+      }
       let analyzer = SpeechAnalyzer(modules: [transcriber])
       try await analyzer.prepareToAnalyze(in: format)
       let (stream, audio) = AsyncThrowingStream.makeStream(of: AnalyzerInput.self)
@@ -61,7 +69,10 @@ struct Dictation {
           return buffer
         }
         if status == .error { audio.finish(throwing: error ?? CocoaError(.fileReadCorruptFile)) }
-        else if output.frameLength > 0 { audio.yield(AnalyzerInput(buffer: output)) }
+        else if output.frameLength > 0 {
+          do { try note?.write(from: output) } catch { return audio.finish(throwing: error) }
+          audio.yield(AnalyzerInput(buffer: output))
+        }
       }
       let changed = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
         audio.finish(throwing: AVError(.deviceWasDisconnected))
@@ -73,6 +84,7 @@ struct Dictation {
         guard readLine() == "stop" else { exit(0) }
         engine.stop()
         input.removeTap(onBus: 0)
+        note?.close()
         audio.finish()
       }
       if let end = try await analyzer.analyzeSequence(stream) {

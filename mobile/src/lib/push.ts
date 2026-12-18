@@ -17,7 +17,7 @@ import { router } from "expo-router";
 import Storage from "expo-sqlite/kv-store";
 import * as TaskManager from "expo-task-manager";
 import type { AgentWithLatest, PushToken } from "@server/contract";
-import { isPaired, request } from "./api";
+import { computerKey, isPaired, request } from "./api";
 import { onAgents, useAgents } from "./state";
 
 // The chat open on the stack, which openChat closes sheets down to or puts another in place of, and what listens for it.
@@ -29,6 +29,11 @@ const listeners = new Set<() => void>();
 // The chat opened last, and what hears that a chat or Today is being opened, as the side menu, which shuts.
 let opened: OpenChat | null = null;
 const opening = new Set<() => void>();
+// The buttons on a notification of an ask, which the extension in targets/notifications puts on it and modules/quick-actions answers with.
+const ASK_ACTIONS: Notifications.NotificationAction[] = [
+  { identifier: "allow", buttonTitle: "Allow", options: { opensAppToForeground: false, isAuthenticationRequired: true } },
+  { identifier: "refuse", buttonTitle: "Don't allow", options: { opensAppToForeground: false, isDestructive: true } },
+];
 const SILENT = { shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false, shouldSetBadge: false };
 
 // The task iOS runs when the server says, with a push that shows nothing, that the person read something on another device.
@@ -149,9 +154,15 @@ function setChatOnScreen(agentId: string | null): void {
   chatOnScreen = agentId;
   if (agentId) {
     chatShown = true;
-    void Storage.setItem(LAST_CHAT, agentId);
+    void Storage.setItem(computerKey(LAST_CHAT), agentId);
   }
   listeners.forEach((listener) => listener());
+}
+
+/** The agent whose chat the person was last in on this phone, or their first. They have one at least. */
+export function lastChat(agents: AgentWithLatest[]): string {
+  const last = Storage.getItemSync(computerKey(LAST_CHAT));
+  return agents.some((agent) => agent.id === last) ? last! : agents[0].id;
 }
 
 /**
@@ -163,8 +174,7 @@ function setChatOnScreen(agentId: string | null): void {
  */
 export function openLastChat(agents: AgentWithLatest[]): void {
   if (chatShown || agents.length === 0 || agents.some((agent) => agent.id === opened?.agentId)) return;
-  const last = Storage.getItemSync(LAST_CHAT);
-  openChat(agents.some((agent) => agent.id === last) ? last! : agents[0].id);
+  openChat(lastChat(agents));
 }
 
 /** How many of the person's messages from agents are unread, as the app's icon counts them: none of a muted agent's, and none of `but`, the agent whose chat is open. */
@@ -215,6 +225,7 @@ export function usePush(): void {
   useEffect(() => {
     Notifications.setNotificationHandler({ handleNotification: async () => SILENT });
     void Notifications.registerTaskAsync(READ_ELSEWHERE).catch(() => undefined);
+    void Notifications.setNotificationCategoryAsync("ask", ASK_ACTIONS).catch(() => undefined);
 
     const sync = () => void register().catch(() => undefined);
     sync();

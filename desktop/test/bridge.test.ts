@@ -10,6 +10,9 @@ const electron = vi.hoisted(() => ({
   shown: [] as string[],
   saveTo: undefined as string | undefined,
   offered: [] as string[],
+  folder: undefined as string | undefined,
+  notifications: [] as { options: { title: string; body: string; actions?: { type: string; text: string }[] }; heard: Map<string, (details: { actionIndex: number }) => void> }[],
+  idle: "active",
 }));
 
 vi.mock("electron", () => ({
@@ -27,10 +30,25 @@ vi.mock("electron", () => ({
       electron.offered.push(defaultPath.split("/").pop()!);
       return { canceled: !electron.saveTo, filePath: electron.saveTo };
     },
+    showOpenDialog: async (_window: unknown, { properties }: { properties: string[] }) => {
+      expect(properties).toEqual(["openDirectory", "createDirectory"]);
+      return { canceled: !electron.folder, filePaths: electron.folder ? [electron.folder] : [] };
+    },
   },
   app: { getPath: () => tmpdir(), getVersion: () => "1.0.0", setBadgeCount: () => true },
-  Notification: { isSupported: () => false },
-  powerMonitor: { getSystemIdleState: () => "active" },
+  Notification: class {
+    static isSupported = () => true;
+    heard = new Map<string, (details: { actionIndex: number }) => void>();
+    constructor(options: { title: string; body: string }) {
+      electron.notifications.push({ options, heard: this.heard });
+    }
+    on(event: string, listener: (details: { actionIndex: number }) => void) {
+      this.heard.set(event, listener);
+    }
+    show() {}
+    close() {}
+  },
+  powerMonitor: { getSystemIdleState: () => electron.idle },
   BrowserWindow: class {},
   nativeTheme: {},
   screen: {},
@@ -54,6 +72,9 @@ beforeEach(() => {
   electron.shown = [];
   electron.saveTo = undefined;
   electron.offered = [];
+  electron.folder = undefined;
+  electron.notifications = [];
+  electron.idle = "active";
   windowEvents = new Map();
   told = [];
   const window = {
@@ -65,9 +86,11 @@ beforeEach(() => {
     focus: () => {},
   };
   answerWindow({
+    browser: {} as never,
     window: window as never,
     host: { port: 4391 } as never,
     watch: {} as never,
+    computers: {} as never,
     key: () => "the-key",
     fetch: async (url) => new Response(`bytes of ${url.split("/").pop()}`),
     userData,
@@ -136,6 +159,12 @@ test("an edited copy that isn't a text file's, or isn't text, is refused before 
   expect(existsSync(electron.saveTo)).toBe(false);
 });
 
+test("a folder is the one the person chose in the open dialog, and none when they cancelled", async () => {
+  expect(await ask(CHANNELS.chooseFolder)).toBe(null);
+  electron.folder = "/Users/alex/Receipts";
+  expect(await ask(CHANNELS.chooseFolder)).toBe("/Users/alex/Receipts");
+});
+
 test("sign-in opens the provider's own session, accepts only its reply and dismisses on cancel", async () => {
   const redirect = "app.sidebots:/oauth2redirect";
   const url = "https://mcp.notion.com/authorize?" + new URLSearchParams({
@@ -144,7 +173,7 @@ test("sign-in opens the provider's own session, accepts only its reply and dismi
   let reply!: (address: string | null) => void;
   const start = vi.spyOn(session, "start").mockImplementation((_, __, done) => { reply = done; });
   vi.spyOn(session, "cancel").mockImplementation(() => reply(null));
-  for (const bad of [url.replace("https:", "http:"), url.replace("notion.com", "notion.com.example"), url.replace("state=", "other=")]) {
+  for (const bad of [url.replace("https:", "http:"), url.replace("mcp.", "me@mcp."), url.replace("state=", "other=")]) {
     await expect(ask(CHANNELS.signIn, bad, redirect)).rejects.toThrow(/sign-in page/);
   }
   expect(start).not.toHaveBeenCalled();
@@ -174,15 +203,15 @@ test("closing the window tells the page, which a Mac only hides", () => {
 });
 
 test("only the main frame can dictate, and closing the window cancels it", async () => {
-  const start = vi.spyOn(dictation, "start").mockImplementation(async (status) => {
+  const start = vi.spyOn(dictation, "start").mockImplementation(async (_note, status) => {
     status("listening");
-    return "Draft";
+    return { text: "Draft", audio: null };
   });
   const cancel = vi.spyOn(dictation, "cancel");
   try {
     expect(() => electron.handlers.get(CHANNELS.dictate)!({ senderFrame: {} })).toThrow("Only the Sidebots window");
     expect(start).not.toHaveBeenCalled();
-    await expect(ask(CHANNELS.dictate)).resolves.toBe("Draft");
+    await expect(ask(CHANNELS.dictate)).resolves.toEqual({ text: "Draft", audio: null });
     expect(told).toEqual([[CHANNELS.dictationStatus, "listening"]]);
     windowEvents.get("close")!();
     expect(cancel).toHaveBeenCalledOnce();
@@ -190,4 +219,22 @@ test("only the main frame can dictate, and closing the window cancels it", async
     start.mockRestore();
     cancel.mockRestore();
   }
+});
+
+test("an ask's notification answers that one ask, and opens the chat instead while the screen is locked", () => {
+  const ask1 = { title: "Tidy", body: "Run a command: List\nls", agentId: "agent-1", messageId: "ask-1" };
+  const press = (actionIndex: number) => electron.notifications.at(-1)!.heard.get("action")!({ actionIndex });
+  void ask(CHANNELS.showNotice, { ...ask1, answerable: true });
+  expect(electron.notifications[0].options.actions?.map((action) => action.text)).toEqual(["Allow", "Don't allow"]);
+  press(0);
+  press(1);
+  electron.idle = "locked";
+  press(0);
+  expect(told).toEqual([
+    [CHANNELS.answerNotice, { agentId: "agent-1", messageId: "ask-1", allow: true }],
+    [CHANNELS.answerNotice, { agentId: "agent-1", messageId: "ask-1", allow: false }],
+    [CHANNELS.openChat, { agentId: "agent-1", messageId: "ask-1" }],
+  ]);
+  void ask(CHANNELS.showNotice, ask1);
+  expect(electron.notifications[1].options.actions).toBeUndefined();
 });
