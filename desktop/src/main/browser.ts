@@ -361,8 +361,8 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
         const response = await call(`/browser/actions/${id}`, { method: "POST", body: form, signal: AbortSignal.timeout(60_000) });
         return response.ok || response.status === 409;
       };
-      if (!await post(result, sent).catch(() => false)) {
-        if (!await post(refused("The browser couldn't send the result or files. Try again."), []).catch(() => false)) connection.abort();
+      if (!(await post(result, sent).catch(() => false))) {
+        if (result.outcome === "handed" || !(await post(refused("The browser couldn't send the result or files. Try again."), []).catch(() => false))) connection.abort();
       }
       for (const file of sent) {
         downloads.delete(file);

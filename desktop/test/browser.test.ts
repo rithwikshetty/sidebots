@@ -78,7 +78,12 @@ beforeEach(() => {
     changed: () => undefined,
     fetch: async (url, init) => {
       asked.push({ url, init });
-      if (init.method !== "POST") return new Response(new ReadableStream({ start: (controller) => void (stream = controller) }));
+      if (init.method !== "POST") return new Response(new ReadableStream({
+        start(controller) {
+          stream = controller;
+          init.signal?.addEventListener("abort", () => controller.close(), { once: true });
+        },
+      }));
       if (rejectPost) {
         rejectPost = false;
         return new Response(null, { status: 413 });
@@ -332,4 +337,11 @@ test("unfinished downloads count after handback and Stop frees the next turn", a
   tell({ do: "release" });
   expect((await act({ do: "read" })).result.outcome).toBe("done");
   expect(first.cancel).toHaveBeenCalled();
+});
+
+test("a handoff that cannot reach the server releases the browser instead of waiting for a missing card", async () => {
+  await act({ do: "open", url: "https://example.com/" });
+  rejectPost = true;
+  tell({ do: "handOver", reason: "Sign in" });
+  await vi.waitFor(() => expect(browser.state()).toMatchObject({ agentId: null, mine: false, reason: null }));
 });

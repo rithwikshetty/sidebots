@@ -2827,7 +2827,9 @@ test("a missing attachment or unavailable recipient fails a mention without disp
     await queue.kick(mochi.id);
     renameSync(folder + ".away", folder);
     assert.equal(store.message(mochi.id, source.id)?.status, "failed");
-    assert.match((await chat(mochi.id)).at(-1)!.body, /couldn't pass this message on/);
+    const failure = (await chat(mochi.id)).at(-1)!.body;
+    assert.match(failure, /couldn't pass this message on/);
+    assert.ok(!failure.includes(store.home));
     assert.deepEqual(await chat(cog.id), []);
     assert.deepEqual(readdirSync(join(store.agentHome(cog.id), "attachments")), []);
   }

@@ -145,7 +145,9 @@ export function AskAnswer({ message, ask }: { message: Message; ask: Ask }) {
   if (question?.takeover) {
     return (
       <div className="mt-2 flex flex-wrap gap-2" data-testid="ask-answers">
-        {computer?.host ? null : (
+        {computer?.host ? (
+          <p className="w-full text-sm text-ink2">Open Sidebots on {computer.machine} to use the browser, then hand it back.</p>
+        ) : (
           <Button size="lg" onClick={() => openPanel({ kind: "browser", agentId: message.agent_id })} className="bg-field shadow-none hover:bg-hover">
             <Globe aria-hidden className="size-4" />
             Open browser

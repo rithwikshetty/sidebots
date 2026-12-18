@@ -1483,7 +1483,8 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           store.forward(each, recipients, handed);
         } catch (error) {
           store.setStatus(each.id, "failed");
-          store.addMessage(agent.id, "sidebots", `Sidebots couldn't pass this message on. ${reason(error)}`, "failed", { requestId: each.id });
+          const why = error instanceof Error && "path" in error ? "An attachment couldn't be copied. Check the file and try again." : reason(error);
+          store.addMessage(agent.id, "sidebots", `Sidebots couldn't pass this message on. ${why}`, "failed", { requestId: each.id });
           return true;
         }
         for (const id of recipients) void kick(id);
