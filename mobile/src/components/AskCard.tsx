@@ -60,8 +60,8 @@ export function AskCard({ question, from, place }: { question: Question; from?: 
       <Text selectable style={[suggestion ? styles.suggestion : styles.what, { color: theme.ink }]}>
         {question.what}
       </Text>
-      {question.facts.map(([label, value]) => (
-        <Text key={label} selectable style={[styles.line, { color: theme.ink }]}>
+      {question.facts.map(([label, value], index) => (
+        <Text key={index} selectable style={[styles.line, { color: theme.ink }]}>
           <Text style={{ color: theme.ink2 }}>{label}  </Text>
           {value}
         </Text>

@@ -45,9 +45,37 @@ export type OpenChat = { agentId: string; messageId: string };
 /** What the app menu asks the window to do. */
 export type MenuAction = "new-agent" | "settings" | "today" | "toggle-sidebar" | "search" | "write";
 
+/** What the person said, and the sound of it as an `.m4a` file when it was a voice note. */
+export type Dictated = { text: string; audio: Uint8Array | null };
 export type DictationStatus = "downloading" | "listening";
 
 export type Computer = { id: string; host: string | null; machine: string; active: boolean };
+
+/**
+ * The browser the agents share with the person, as the panel shows it.
+ * `agentId` is the agent whose turn uses it, and `mine` says the person has
+ * the page meanwhile: they took it over, or the agent handed it to them for
+ * `reason`. The files they download then, `files`, go to the agent as they
+ * hand it back. `failed` says why the page didn't load.
+ */
+export type BrowserState = {
+  url: string;
+  title: string;
+  loading: boolean;
+  back: boolean;
+  forward: boolean;
+  failed: string | null;
+  agentId: string | null;
+  mine: boolean;
+  reason: string | null;
+  files: { id: string; name: string; saved: boolean }[];
+};
+
+/** Where the page goes in the window, in the window's own pixels. */
+export type Place = { x: number; y: number; width: number; height: number };
+
+/** What the person does with the browser from the panel: goes somewhere, takes the page over from the agent or hands it back, drops a file they downloaded for it, puts the cursor in the page, or forgets every site's data. */
+export type BrowserMove = { go: string } | { drop: string } | "back" | "forward" | "reload" | "stop" | "take-over" | "hand-back" | "focus" | "forget";
 
 export type Desktop = {
   computers(): Promise<Computer[]>;
@@ -86,10 +114,18 @@ export type Desktop = {
   pairPhone(): Promise<PhonePairing>;
   removePhone(id: string): Promise<void>;
 
-  dictate(): Promise<string | null>;
+  /** Writes down what the person says until it is stopped, and for a voice note keeps the sound too. Null when it was cancelled. */
+  dictate(note: boolean): Promise<Dictated | null>;
   onDictationStatus(listener: (status: DictationStatus) => void): () => void;
   stopDictation(): void;
   cancelDictation(): void;
+
+  browser(): Promise<BrowserState>;
+  /** Calls `listener` whenever the shared browser changes. Returns a function that stops it. */
+  onBrowser(listener: (state: BrowserState) => void): () => void;
+  /** Shows the shared browser's page at a place in the window, over what the window draws there, or with null hides it. */
+  placeBrowser(place: Place | null): void;
+  moveBrowser(move: BrowserMove): Promise<void>;
 
   signIn(url: string, redirect: string): Promise<string | null>;
   cancelSignIn(): void;
@@ -146,6 +182,10 @@ export const CHANNELS = {
   dictationStatus: "desktop:dictation-status",
   stopDictation: "desktop:stop-dictation",
   cancelDictation: "desktop:cancel-dictation",
+  readBrowser: "desktop:read-browser",
+  changeBrowser: "desktop:change-browser",
+  placeBrowser: "desktop:place-browser",
+  moveBrowser: "desktop:move-browser",
   signIn: "desktop:sign-in",
   cancelSignIn: "desktop:cancel-sign-in",
   openExternal: "desktop:open-external",

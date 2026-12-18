@@ -117,6 +117,8 @@ export default function Layout() {
                           <Stack.Screen name="new-agent" options={{ ...SHEET_BAR, presentation: "formSheet", sheetAllowedDetents: [0.62, 1], sheetGrabberVisible: true }} />
                           {/* The drawer where what an agent answers with is chosen, which comes up over its chat and pulls up to show all of a long list. */}
                           <Stack.Screen name="model/[id]" options={{ ...SHEET_BAR, presentation: "formSheet", sheetAllowedDetents: [0.75, 1], sheetGrabberVisible: true }} />
+                          {/* The drawer of the skills an agent works with, which puts the one chosen in the message being written. */}
+                          <Stack.Screen name="skills/[id]" options={{ ...SHEET_BAR, presentation: "formSheet", sheetAllowedDetents: [0.75, 1], sheetGrabberVisible: true }} />
                           {/* An agent's page and Settings, each a sheet over what is behind with screens of its own, which bring their bars. */}
                           <Stack.Screen name="agent/[id]" options={{ presentation: "modal" }} />
                           <Stack.Screen name="settings" options={{ presentation: "modal" }} />

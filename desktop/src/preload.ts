@@ -2,7 +2,7 @@
 // them `window.desktop`: the few things the window may ask of the main process.
 
 import { contextBridge, ipcRenderer } from "electron";
-import { CHANNELS, type Connection, type Desktop, type DictationStatus, type MenuAction, type NoticeAnswer, type OpenChat, type Startup } from "./bridge.ts";
+import { CHANNELS, type BrowserState, type Connection, type Desktop, type DictationStatus, type MenuAction, type NoticeAnswer, type OpenChat, type Startup } from "./bridge.ts";
 
 const startup = ipcRenderer.sendSync(CHANNELS.readStartup) as Startup;
 let fullScreen = startup.fullScreen;
@@ -51,10 +51,14 @@ const desktop: Desktop = {
   phones: () => ask(CHANNELS.listPhones),
   pairPhone: () => ask(CHANNELS.pairPhone),
   removePhone: (id) => ask(CHANNELS.removePhone, id),
-  dictate: () => ask(CHANNELS.dictate),
+  dictate: (note) => ask(CHANNELS.dictate, note),
   onDictationStatus: (listener) => hear<DictationStatus>(CHANNELS.dictationStatus, listener),
   stopDictation: () => ipcRenderer.send(CHANNELS.stopDictation),
   cancelDictation: () => ipcRenderer.send(CHANNELS.cancelDictation),
+  browser: () => ask(CHANNELS.readBrowser),
+  onBrowser: (listener) => hear<BrowserState>(CHANNELS.changeBrowser, listener),
+  placeBrowser: (place) => ipcRenderer.send(CHANNELS.placeBrowser, place),
+  moveBrowser: (move) => ask(CHANNELS.moveBrowser, move),
   signIn: (url, redirect) => ask(CHANNELS.signIn, url, redirect),
   cancelSignIn: () => ipcRenderer.send(CHANNELS.cancelSignIn),
   openExternal: (url) => ask(CHANNELS.openExternal, url),

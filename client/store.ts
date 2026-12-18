@@ -4,7 +4,7 @@
 // the few things a phone and a desktop do differently.
 
 import { KEEPALIVE_MS, PAGE, WORK_LISTED, SIGN_IN_MS, isServer, signInState, signInReply, isSuggestion } from "../server/src/contract.ts";
-import type { About, Agent, AgentWithLatest, AskReply, Avatar, Catalogs, Commitment, CommitmentInput, CommitmentPatch, Connected, ConnectionId, Effort, Fact, FactCategory, Job, JobFields, Message, Model, Plan, Provider, SearchAll, SignIn, StreamEvent, Usage, WebhookKey } from "../server/src/contract.ts";
+import type { About, Agent, AgentWithLatest, AskReply, Avatar, Catalogs, Commitment, CommitmentInput, CommitmentPatch, Connected, ConnectionId, Effort, Fact, FactCategory, Job, JobFields, Message, Model, Plan, Provider, SearchAll, SignIn, Skill, StreamEvent, Usage, WebhookKey } from "../server/src/contract.ts";
 import { ApiError, behind, type Behind } from "./api.ts";
 import { preview } from "./messages.ts";
 
@@ -1072,6 +1072,16 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     return request<SearchAll>(`/search/all?text=${encodeURIComponent(text)}`);
   }
 
+  /** The skills an agent works with, its own first, without their instructions. */
+  function loadSkills(agentId: string): Promise<Skill[]> {
+    return request<Skill[]>(`/agents/${agentId}/skills`);
+  }
+
+  /** A skill's instructions, as markdown. */
+  async function loadSkill(agentId: string, id: string): Promise<string> {
+    return (await request<{ body: string }>(`/agents/${agentId}/skills/${encodeURIComponent(id)}`)).body;
+  }
+
   async function loadCommitments(): Promise<void> {
     const version = ++commitmentsVersion;
     const commitments = await request<Commitment[]>("/commitments");
@@ -1354,6 +1364,8 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     saveSharedMemory,
     saveInstructions,
     searchAll,
+    loadSkills,
+    loadSkill,
     markRead,
     startSync,
     stopSync,

@@ -2,7 +2,7 @@
 // person adds to the next.
 
 import { useEffect, useState } from "react";
-import { File as FileIcon, FileImage, FileSpreadsheet, FileText, Presentation, type LucideIcon } from "lucide-react";
+import { AudioLines, File as FileIcon, FileImage, FileSpreadsheet, FileText, Presentation, type LucideIcon } from "lucide-react";
 import { FILE_LIMIT_NOTICE, MAX_FILES, SIZE_LIMIT_NOTICE, fitsInMessage, isImage, type FileKind } from "@client/files.ts";
 import { problem } from "../lib/alerts.ts";
 import { useConnection, useOnline } from "../lib/store.ts";
@@ -15,6 +15,7 @@ export const FILE_ICONS: Record<FileKind, LucideIcon> = {
   document: FileText,
   slides: Presentation,
   text: FileText,
+  audio: AudioLines,
   file: FileIcon,
 };
 

@@ -5,7 +5,8 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, Notification, app, dialog, ipcMain, powerMonitor, safeStorage, shell } from "electron";
-import { CHANNELS, type Connection, type DictationStatus, type MenuAction, type Notice, type NoticeAnswer, type OpenChat, type Phone, type PhonePairing, type Startup } from "../bridge.ts";
+import { CHANNELS, type BrowserMove, type BrowserState, type Connection, type DictationStatus, type MenuAction, type Notice, type NoticeAnswer, type OpenChat, type Phone, type PhonePairing, type Place, type Startup } from "../bridge.ts";
+import type { Browser } from "./browser.ts";
 import type { computersAt } from "./computers.ts";
 import type { Watch } from "./connection.ts";
 import { dictation } from "./dictation.ts";
@@ -29,7 +30,7 @@ const ANSWERS = ["Allow", "Don't allow"];
 type Device = { remote?: boolean; id: string; name: string; kind: "phone" | "desktop"; paired_at: number };
 
 /** Tells the window something on a channel. */
-export function tell(window: BrowserWindow, channel: string, value?: boolean | Connection | OpenChat | NoticeAnswer | MenuAction | DictationStatus): void {
+export function tell(window: BrowserWindow, channel: string, value?: boolean | BrowserState | Connection | OpenChat | NoticeAnswer | MenuAction | DictationStatus): void {
   if (!window.isDestroyed()) window.webContents.send(channel, value);
 }
 
@@ -39,11 +40,12 @@ export function tell(window: BrowserWindow, channel: string, value?: boolean | C
  * opens is put first. `welcome` says the app was opened as setup ended for
  * someone new.
  */
-export function answerWindow({ window, host, computers, watch, key, fetch, userData, welcome }: {
+export function answerWindow({ window, host, computers, watch, browser, key, fetch, userData, welcome }: {
   window: BrowserWindow;
   host: Host;
   computers: ReturnType<typeof computersAt>;
   watch: Watch;
+  browser: Browser;
   key: () => string | undefined;
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   userData: string;
@@ -120,7 +122,7 @@ export function answerWindow({ window, host, computers, watch, key, fetch, userD
     await host.command(["remove-device", String(id)]);
   });
 
-  answer(CHANNELS.dictate, () => dictation.start((status) => tell(window, CHANNELS.dictationStatus, status)));
+  answer(CHANNELS.dictate, (note) => dictation.start(note === true, (status) => tell(window, CHANNELS.dictationStatus, status)));
   hear(CHANNELS.stopDictation, dictation.stop);
   hear(CHANNELS.cancelDictation, dictation.cancel);
   window.on("hide", dictation.cancel);
@@ -128,12 +130,17 @@ export function answerWindow({ window, host, computers, watch, key, fetch, userD
   window.webContents.on("render-process-gone", dictation.cancel);
   window.webContents.on("destroyed", dictation.cancel);
 
+  answer(CHANNELS.readBrowser, () => browser.state());
+  answer(CHANNELS.moveBrowser, (move) => browser.move(move as BrowserMove));
+  hear(CHANNELS.placeBrowser, (place) => browser.place(place as Place | null));
+
   hear(CHANNELS.cancelSignIn, () => session.cancel());
   window.on("closed", () => session.cancel());
   window.webContents.on("did-start-navigation", (event) => {
     if (event.isMainFrame && !event.isSameDocument) {
       session.cancel();
       dictation.cancel();
+      browser.place(null);
     }
   });
   answer(CHANNELS.signIn, async (url, redirect) => {

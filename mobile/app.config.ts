@@ -7,7 +7,7 @@ import { GOOGLE_CLIENT, SIGN_IN } from "../server/src/contract.ts";
 // name and icon, with a "DEV" tag.
 const development = process.env.APP_VARIANT === "development";
 const identifier = `${process.env.SIDEBOTS_BUNDLE_ID ?? "com.example.sidebots"}${development ? ".dev" : ""}`;
-const MICROPHONE_PERMISSION = "Sidebots listens while you dictate a message or talk to an agent on a voice call.";
+const MICROPHONE_PERMISSION = "Sidebots listens while you dictate a message, record a voice note or talk to an agent on a voice call.";
 const CAMERA_PERMISSION = "Sidebots uses the camera to scan the code on your computer, and so you can send a photo to an agent.";
 
 const config: ExpoConfig = {

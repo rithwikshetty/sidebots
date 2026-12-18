@@ -6,7 +6,7 @@ import { router } from "expo-router";
 import { Camera } from "expo-camera";
 import { Directory, File, FileMode, Paths } from "expo-file-system";
 import { KeyboardController } from "react-native-keyboard-controller";
-import { File as FileIcon, FileImage, FileSpreadsheet, FileText, Presentation, type LucideIcon } from "lucide-react-native";
+import { AudioLines, File as FileIcon, FileImage, FileSpreadsheet, FileText, Presentation, type LucideIcon } from "lucide-react-native";
 import { photosPdf, scanName } from "@client/documents";
 import { isImage, MAX_FILES, type FileKind } from "@client/files";
 
@@ -22,6 +22,7 @@ export const FILE_ICONS: Record<FileKind, LucideIcon> = {
   document: FileText,
   slides: Presentation,
   text: FileText,
+  audio: AudioLines,
   file: FileIcon,
 };
 

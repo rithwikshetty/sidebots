@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { askInFull, asksPerson, avatarStateOf, exchanges, isSuggestion, notifies, nextRun, scheduleProblem, scheduleWords, selectionWords, type AgentWithLatest, type CustomSchedule, type Message, type Selection } from "../src/contract.ts";
+import { askInFull, asksPerson, avatarStateOf, exchanges, isSuggestion, isVoiceNote, mentions, notifies, nextRun, scheduleProblem, scheduleWords, selectionWords, siteOf, type AgentWithLatest, type CustomSchedule, type Message, type Selection } from "../src/contract.ts";
 
 /** A message in Mochi's chat, named by what it says. It is Mochi's reply to the person unless `more` says otherwise. */
 const row = (body: string, more: Partial<Message> = {}): Message => ({
@@ -194,4 +194,25 @@ test("a notification can answer an ask only when it shows all that Allow lets ha
   assert.equal(shown({ detail: " " }), null);
   for (const kind of ["connection", "choice", "secret", "work"]) assert.equal(shown({ kind }), null);
   for (const ask of ["allowed", "refused", "unanswered", null] as const) assert.equal(shown({}, ask), null);
+});
+
+test("an @ names an agent anywhere in a message, and leads it when nothing but other names comes before", () => {
+  const names = ["Cog", "Cog Two", "Ruby"];
+  assert.deepEqual(mentions("@cog sum these", names), [{ name: "Cog", leads: true }]);
+  assert.deepEqual(mentions("@Cog Two, and @ruby: sum these", names), [{ name: "Cog Two", leads: true }, { name: "Ruby", leads: true }]);
+  assert.deepEqual(mentions("Ask @Cog and then @Ruby", names), [{ name: "Cog", leads: false }, { name: "Ruby", leads: false }]);
+  assert.deepEqual(mentions("@Cog tell @Ruby", names), [{ name: "Cog", leads: true }, { name: "Ruby", leads: false }]);
+  for (const text of ["mail me@cog.com", "@Cogs", "@Bea hello", "@ Cog", "Cog, sum these"]) assert.deepEqual(mentions(text, names), [], text);
+});
+
+test("a site is its host, the same with and without www, and only for a web page", () => {
+  assert.equal(siteOf("https://www.example.com/a?b=1"), "example.com");
+  assert.equal(siteOf("http://shop.example.com:8443/"), "shop.example.com:8443");
+  for (const address of ["file:///etc/hosts", "javascript:alert(1)", "example.com", ""]) assert.equal(siteOf(address), undefined, address);
+});
+
+test("a voice note is told by the name the apps give one", () => {
+  assert.ok(isVoiceNote("attachments/0a1b2c3d-Voice-note.m4a"));
+  assert.ok(isVoiceNote("Voice-note.m4a"));
+  assert.ok(!isVoiceNote("attachments/0a1b2c3d-Song.m4a"));
 });

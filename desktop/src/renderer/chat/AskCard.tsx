@@ -7,6 +7,7 @@ import { problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
 import { useActiveName } from "../lib/computers.ts";
 import { answerAsk, connect, useAgent, useConnections } from "../lib/store.ts";
+import { openPanel } from "../lib/view.ts";
 import { Avatar } from "../ui/Avatar.tsx";
 import { BrandLogo } from "../ui/BrandLogo.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -73,8 +74,8 @@ export function AskCard({ question, from, place }: { question: Question; from?: 
           </span>
         ) : null}
       </div>
-      {question.facts.map(([label, value]) => (
-        <p key={label} className="text-sm">
+      {question.facts.map(([label, value], index) => (
+        <p key={index} className="text-sm">
           <span className="text-ink2">{label}</span>
           <span className="ml-2">{value}</span>
         </p>
@@ -98,8 +99,9 @@ export function AskCard({ question, from, place }: { question: Question; from?: 
  * app's sign-in, and the agent goes on once they have signed in. A
  * suggestion has Not now and Start, or Connect when its work needs an app the
  * person hasn't signed in to, and once started its foot says where its work
- * stands. A choice or
- * a private request has a field to answer in, and Skip.
+ * stands. One that hands the person the shared browser opens it, and has Hand
+ * back and Skip. A choice or a private request has a field to answer in, and
+ * Skip.
  */
 export function AskAnswer({ message, ask }: { message: Message; ask: Ask }) {
   const [sending, setSending] = useState(false);
@@ -135,6 +137,22 @@ export function AskAnswer({ message, ask }: { message: Message; ask: Ask }) {
         </Button>
         <Button size="sm" variant="ghost" onClick={() => answer(false)} disabled={sending} className="rounded-full text-ink2">
           Not now
+        </Button>
+      </div>
+    );
+  }
+  if (question?.takeover) {
+    return (
+      <div className="mt-2 flex flex-wrap gap-2" data-testid="ask-answers">
+        <Button size="lg" onClick={() => openPanel({ kind: "browser", agentId: message.agent_id })} className="bg-field shadow-none hover:bg-hover">
+          <Globe aria-hidden className="size-4" />
+          Open browser
+        </Button>
+        <Button size="lg" variant="primary" onClick={() => answer(true)} disabled={sending} className="bg-chat">
+          Hand back
+        </Button>
+        <Button size="lg" variant="ghost" onClick={() => answer(false)} disabled={sending} className="text-ink2">
+          Skip
         </Button>
       </div>
     );

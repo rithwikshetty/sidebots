@@ -8,7 +8,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
 import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, FACT_CATEGORIES, INSTRUCTIONS_CHARS, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, SHARED_MEMORY_CHARS, avatarStateOf, catalogFor, effortMoved, isServer, scheduleProblem } from "./contract.ts";
-import type { ConnectionId, Effort, FactCategory, JobFields, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
+import type { BrowserResult, ConnectionId, Effort, FactCategory, JobFields, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
 import type { Connections } from "./connections.ts";
 import type { AgentChanges, Device, Person, Store } from "./store.ts";
 import { relatedWords } from "./apple.ts";
@@ -29,6 +29,9 @@ const CONTENT_TYPES: Record<string, string> = {
   ".webp": "image/webp",
   ".heic": "image/heic",
   ".pdf": "application/pdf",
+  ".m4a": "audio/mp4",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
 };
 
 /** Where Apple delivers to a phone, as the phone sent it, or nothing when it isn't one. */
@@ -271,6 +274,20 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     const agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent) return c.json({ error: "No such agent." }, 404);
     return c.json(store.about(agent));
+  });
+
+  /** The skills an agent can follow, and one of them with its steps. */
+  app.get("/agents/:id/skills", (c) => {
+    const agent = ownAgent(c.var.person, c.req.param("id"));
+    if (!agent) return c.json({ error: "No such agent." }, 404);
+    return c.json(store.skills(agent).map(({ body: _, ...skill }) => skill));
+  });
+
+  app.get("/agents/:id/skills/:skill", (c) => {
+    const agent = ownAgent(c.var.person, c.req.param("id"));
+    const skill = agent && store.skills(agent).find(({ id }) => id === c.req.param("skill"));
+    if (!skill) return c.json({ error: "No such skill." }, 404);
+    return c.json({ body: skill.body });
   });
 
   app.put("/agents/:id/instructions", bodyLimit({ maxSize: 128 * 1024 }), async (c) => {
@@ -689,6 +706,37 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     const path = store.avatarSheet(c.req.param("id"));
     if (!path) return c.json({ error: "No such avatar." }, 404);
     return c.body(readFileSync(path), 200, { "Content-Type": "image/png", "Cache-Control": "max-age=3600" });
+  });
+
+  /**
+   * What the person's agents do in the browser they share with them, for the
+   * desktop app, where the browser is. Each action's answer comes back as a
+   * form, with `result` as JSON and any files downloaded.
+   */
+  app.use("/browser/*", async (c, next) => {
+    if (c.var.device.kind !== "desktop") return c.json({ error: "The shared browser is in the desktop app." }, 403);
+    await next();
+  });
+  app.get("/browser/actions", (c) =>
+    streamSSE(c, async (stream) => {
+      const done = Promise.withResolvers<void>();
+      const leave = queue.browser.attach(c.var.person.id, (command) => void stream.writeSSE({ event: "action", data: JSON.stringify(command) }));
+      const stop = store.onChange((_, paired) => void (paired.has(c.var.device.id) || done.resolve()));
+      stream.onAbort(done.resolve);
+      const ping = setInterval(() => (store.isPaired(c.var.device) ? void stream.writeSSE({ event: "ping", data: "" }) : done.resolve()), KEEPALIVE_MS);
+      void stream.writeSSE({ event: "ping", data: "" });
+      await done.promise;
+      clearInterval(ping);
+      stop();
+      leave();
+    }),
+  );
+  app.post("/browser/actions/:id", bodyLimit({ maxSize: MESSAGE_BYTES }), async (c) => {
+    const form = await c.req.parseBody({ all: true });
+    const result = typeof form.result === "string" ? (JSON.parse(form.result) as BrowserResult) : undefined;
+    const files = await Promise.all([form.files].flat().filter((file) => file instanceof File).map(async (file) => ({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) })));
+    if (!result || !queue.browser.answered(c.var.person.id, c.req.param("id"), result, files)) return c.json({ error: "Nobody waits for that." }, 409);
+    return c.json({});
   });
 
   /**

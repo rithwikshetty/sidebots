@@ -15,13 +15,14 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import { Directory, File, Paths } from "expo-file-system";
+import { useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import { useLocalSearchParams } from "expo-router";
-import { Maximize2, RotateCw, Share as ShareIcon, X } from "lucide-react-native";
+import { Maximize2, Pause, Play, RotateCw, Share as ShareIcon, X } from "lucide-react-native";
 import { textFormat } from "@client/documents";
-import { fileKind, fileMeta, pageStyle, pageTitle } from "@client/files";
+import { fileKind, fileMeta, pageStyle, pageTitle, soundLength, soundName } from "@client/files";
 import { EdgeFade } from "@/components/EdgeFade";
 import { IconButton } from "@/components/IconButton";
 import { TextPreview } from "@/components/TextPreview";
@@ -30,6 +31,7 @@ import { FILE_ICONS } from "@/lib/files";
 import { haptics } from "@/lib/haptics";
 import { useWindowControls } from "@/lib/layout";
 import { openLink } from "@/lib/links";
+import { playing } from "@/lib/sound";
 import { type Theme, useTheme } from "@/lib/theme";
 
 /** A photo or file a message carries: its address, the header the computer asks for before it sends one of its own, and its own name. */
@@ -278,10 +280,88 @@ function PhotoViewer({ photos, start, onClose }: { photos: Shown[]; start: numbe
  * One file a message carries, as Assist's file card: its kind's icon, its
  * name, and its kind and size. A tap on a text file, Markdown or a table
  * shows it in the app, where a copy can be edited and added to the message
- * being written in this chat. A tap on any other file opens the share sheet,
+ * being written in this chat. A sound plays where it is. A tap on any other file opens the share sheet,
  * which previews it and offers Save to Files.
  */
 export function FileCard({ file }: { file: Shown }) {
+  return fileKind(file.name) === "audio" ? <SoundCard file={file} /> : <OpenedFile file={file} />;
+}
+
+/** A voice note or another sound a message carries: a button that plays it where it is, its name, and how far it has played, which a tap along the line moves. */
+function SoundCard({ file }: { file: Shown }) {
+  const theme = useTheme();
+  const player = useAudioPlayer(null);
+  const { playing: sounding, currentTime, duration, didJustFinish } = useAudioPlayerStatus(player);
+  const [loading, setLoading] = useState(false);
+  const loaded = useRef(false);
+  const ended = useRef<(() => void) | null>(null);
+  const line = useRef(0);
+  const name = soundName(file.name);
+  useEffect(() => () => ended.current?.(), []);
+  useEffect(() => {
+    if (!didJustFinish) return;
+    ended.current?.();
+    player.pause();
+    void player.seekTo(0);
+  }, [didJustFinish, player]);
+  const play = async () => {
+    haptics.select();
+    if (sounding) return player.pause();
+    setLoading(true);
+    try {
+      const uri = await local(file);
+      ended.current = await playing(() => player.pause());
+      if (!loaded.current) player.replace({ uri });
+      loaded.current = true;
+      player.play();
+    } catch (failure) {
+      problem(`Couldn't play ${name}`, failure);
+    } finally {
+      setLoading(false);
+    }
+  };
+  const move = (seconds: number) => duration > 0 && void player.seekTo(Math.min(Math.max(seconds, 0), duration));
+  const Icon = sounding ? Pause : Play;
+  return (
+    <View style={[styles.card, { backgroundColor: theme.field }]}>
+      <Pressable
+        onPress={() => void play()}
+        disabled={loading}
+        accessibilityRole="button"
+        accessibilityLabel={`${sounding ? "Pause" : "Play"} ${name}`}
+        accessibilityState={{ busy: loading }}
+        hitSlop={8}
+        style={({ pressed }) => [styles.play, { backgroundColor: theme.tint, opacity: pressed ? 0.75 : 1 }]}>
+        {loading ? <ActivityIndicator size="small" color={theme.onTint} /> : <Icon size={16} color={theme.onTint} fill={theme.onTint} />}
+      </Pressable>
+      <View style={styles.cardText}>
+        <View style={styles.soundTitle}>
+          <Text numberOfLines={1} style={[styles.name, styles.soundName, { color: theme.ink }]}>
+            {name}
+          </Text>
+          {duration > 0 ? <Text style={[styles.meta, styles.soundTime, { color: theme.ink2 }]}>{soundLength(currentTime > 0 ? currentTime : duration)}</Text> : null}
+        </View>
+        <Pressable
+          onLayout={({ nativeEvent }) => (line.current = nativeEvent.layout.width)}
+          onPress={({ nativeEvent }) => move((nativeEvent.locationX / line.current) * duration)}
+          accessible={duration > 0}
+          accessibilityRole="adjustable"
+          accessibilityLabel={`Place in ${name}`}
+          accessibilityValue={{ text: `${soundLength(currentTime)} of ${soundLength(duration)}` }}
+          accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+          onAccessibilityAction={({ nativeEvent }) => move(currentTime + (nativeEvent.actionName === "increment" ? 5 : -5))}
+          hitSlop={8}
+          style={styles.track}>
+          <View pointerEvents="none" style={[styles.groove, { backgroundColor: theme.line }]}>
+            <View style={[styles.groove, { width: `${duration > 0 ? Math.min(currentTime / duration, 1) * 100 : 0}%`, backgroundColor: theme.tintInk }]} />
+          </View>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function OpenedFile({ file }: { file: Shown }) {
   const theme = useTheme();
   const { id: agentId } = useLocalSearchParams<{ id?: string }>();
   const [busy, setBusy] = useState(false);
@@ -531,6 +611,12 @@ const styles = StyleSheet.create({
     borderCurve: "continuous",
   },
   icon: { width: 30, height: 36, alignItems: "center", justifyContent: "center" },
+  play: { width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center" },
+  soundTitle: { flexDirection: "row", alignItems: "baseline", gap: 8 },
+  soundName: { flex: 1 },
+  soundTime: { fontVariant: ["tabular-nums"] },
+  track: { height: 16, justifyContent: "center" },
+  groove: { height: 3, borderRadius: 1.5, overflow: "hidden" },
   cardText: { flex: 1, minWidth: 0, gap: 1 },
   name: { fontSize: 15, lineHeight: 20, fontWeight: "500" },
   meta: { fontSize: 13, lineHeight: 18 },

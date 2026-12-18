@@ -1,5 +1,5 @@
 import { memo, useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, CalendarClock, Copy, Pin, PinOff, Reply } from "lucide-react";
+import { ArrowUpRight, CalendarClock, Copy, Pin, PinOff, Reply, Square, Volume2 } from "lucide-react";
 import { isSuggestion, type Message } from "@server/contract.ts";
 import { fileKind, fileMeta, isImage, isPage } from "@client/files.ts";
 import { preview } from "@client/messages.ts";
@@ -9,6 +9,7 @@ import { listTime } from "@client/time.ts";
 import { problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
 import { resend, togglePin, useAbout, useAgent } from "../lib/store.ts";
+import { readAloud, useReading } from "../lib/sound.ts";
 import { openPanel } from "../lib/view.ts";
 import { Avatar } from "../ui/Avatar.tsx";
 import { IconButton } from "../ui/Button.tsx";
@@ -33,7 +34,7 @@ export function drawnAs(message: Message): "switch" | "notice" | "nothing" | "me
  * A message in the chat, with the agent or job above a reply and an
  * inline action for a suggestion. The person's newest message shows its
  * receipt and a failed message offers "Send again", and a pinned one says so
- * under it, which opens the chat's pins. A Reply button shows beside the message while the pointer
+ * under it, which opens the chat's pins. A Reply or Read aloud button shows beside the message while the pointer
  * or focus is on it, and a right-click, or the menu key or Shift+F10 while it
  * has focus, offers Reply, Copy text and Pin.
  */
@@ -67,8 +68,9 @@ export const MessageRow = memo(function MessageRow({
   onPageShown: (message: Message) => void;
 }) {
   const row = useRef<HTMLDivElement>(null);
-  // The Reply button is there only while the pointer or focus is on the message, so a long chat holds one, not one for each message.
+  // The buttons are there only while the pointer or focus is on the message, so a long chat holds one message's, not every one's.
   const [near, setNear] = useState(false);
+  const reading = useReading(message.id);
   if (message.switched) return <SwitchNotice message={message} switched={message.switched} className={cn(arrival !== "none" && "animate-rise-in", flashing && "animate-flash")} />;
   if (message.sender === "sidebots") {
     return (
@@ -98,11 +100,14 @@ export const MessageRow = memo(function MessageRow({
   };
   const reply = () => onReply(message);
   const pin = () => void togglePin(chatId, message.id, !message.pinned).catch((failure) => problem(message.pinned ? "Couldn't unpin it" : "Couldn't pin it", failure));
+  const speaks = !mine && !message.question && message.body !== "";
+  const read = { label: reading ? "Stop reading" : "Read aloud", icon: reading ? Square : Volume2, onSelect: () => readAloud(message) };
 
   return (
     <ContextMenu
       entries={[
         { label: "Reply", icon: Reply, onSelect: reply },
+        ...(speaks ? [read] : []),
         { label: "Copy text", icon: Copy, onSelect: copy },
         message.pinned ? { label: "Unpin", icon: PinOff, onSelect: pin } : { label: "Pin", icon: Pin, onSelect: pin },
       ]}
@@ -144,7 +149,12 @@ export const MessageRow = memo(function MessageRow({
           foot={message.ask ? <AskAnswer message={message} ask={message.ask} /> : undefined}
           suggestion={suggestion}
           aside={
-            near ? <IconButton icon={Reply} label="Reply" size="sm" onClick={reply} tooltipSide="top" className="animate-fade-in" data-testid="reply-button" /> : null
+            near || reading ? (
+              <span className="flex animate-fade-in flex-col">
+                {near ? <IconButton icon={Reply} label="Reply" size="sm" onClick={reply} tooltipSide="top" data-testid="reply-button" /> : null}
+                {speaks ? <IconButton icon={read.icon} label={read.label} size="sm" onClick={read.onSelect} tooltipSide="top" className={cn(reading && "text-tint-ink")} data-testid="read-aloud" /> : null}
+              </span>
+            ) : null
           }
         />
         {mine && message.status === "failed" ? (

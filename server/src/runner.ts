@@ -6,10 +6,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { CONNECTIONS, FACT_CATEGORIES, JOB_RUN, MESSAGE_BYTES, PROVIDERS, commitmentStatus, fenced, isSuggestion, nextRun, sameSelection, scheduleProblem, scheduleWords, selectionOf, selectionWords, startsOnEvent } from "./contract.ts";
+import { CONNECTIONS, FACT_CATEGORIES, JOB_RUN, MESSAGE_BYTES, PROVIDERS, commitmentStatus, fenced, isSuggestion, isVoiceNote, mentions, nextRun, sameSelection, scheduleProblem, scheduleWords, selectionOf, selectionWords, startsOnEvent } from "./contract.ts";
 import type { Agent, Ask, AskReply, Catalog, Catalogs, Commitment, CommitmentOwner, CommitmentStatus, Connected, Connection, ConnectionId, CustomSchedule, Diagnostics, Effort, Fact, FactCategory, Found, Job, JobFields, Limit, Message, Model, Provider, Question, Schedule, Selection, Switched, TurnKind } from "./contract.ts";
 import { CONNECTION_TOOLS, type Checked, type Connections, type Servers } from "./connections.ts";
 import { relatedWords } from "./apple.ts";
+import { browserTools, createBrowser, type BrowserHands } from "./browser.ts";
 import { resolveKey } from "./programs.ts";
 import { jobRunId, nextScheduledRun, type OpenEvent, type Person, type Store, type Upload } from "./store.ts";
 import { folderFiles, fullPath, readDropped } from "./triggers.ts";
@@ -100,6 +101,8 @@ export type Turn = {
   allowedServers?: () => Record<string, string>;
   /** Notifies a running turn when this agent's allowed connections or the person's connected apps change. */
   onServersChanged?: (listener: () => void) => () => void;
+  /** The agent's hands on the browser it shares with the person. */
+  browser?: BrowserHands;
   /** Asks the person before the agent does something, and waits for their answer. `withdrawn` aborts when the provider no longer wants one. */
   ask: (question: Question, withdrawn: AbortSignal) => Promise<Answer>;
   askTool: (name: string, input: Record<string, unknown>, withdrawn: AbortSignal, why?: string) => Promise<Answer>;
@@ -443,6 +446,7 @@ export function toolsFor(turn: Turn): Tool[] {
       },
       run: ({ app, add_account, reconnect }) => turn.connect(app, { addAccount: add_account, reconnect }),
     }),
+    ...(turn.browser ? browserTools(turn.browser) : []),
     ...CONNECTION_TOOLS.map(({ name, description, checked, input }) => define({ name, description, checked, input, run: (given) => turn.useConnection(name, given) })),
     ...(sendUpdate
       ? [
@@ -692,16 +696,21 @@ const silent = (reply: string) => reply.trim() === "" || new RegExp(`^\\W*${SILE
  * with it, and what the session hasn't seen. For a new session that is the
  * chat so far, and for one going it is the latest of what the agent's own
  * runs have sent, which says so when there was more.
- * A message from another of the person's agents, `from`, says so first: that
- * agent asks something, or answers what this agent asked it, which is
- * `quoted`.
+ * The person's other agents it `names` are the ones to bring in, and words
+ * spoken as a voice note say they are. A message from another of the
+ * person's agents, `from`, says so first: that agent asks something, or
+ * answers what this agent asked it, which is `quoted`. What was asked is the
+ * person's own message when Sidebots `passedOn` one that starts with the
+ * other agent's name.
  */
-function promptFor(message: Message, person: Person, unseen: { recent: Message[]; quoted?: Message; fromRuns: Message[] }, from?: Agent): string {
+function promptFor(message: Message, person: Person, unseen: { recent: Message[]; quoted?: Message; fromRuns: Message[]; names?: string[]; passedOn?: boolean }, from?: Agent): string {
   if (from) return fromAgent(message, person, unseen, from);
-  const { recent, quoted, fromRuns } = unseen;
+  const { recent, quoted, fromRuns, names = [] } = unseen;
   const quote = quoted ? `Replying to ${quoted.sender === "person" ? "their own earlier message" : "your message"}: "${cut(quoted.body, QUOTE_CHARS)}"\n\n` : "";
   const files = message.attachments.length ? `\n\nSent with this message: ${message.attachments.join(", ")}` : "";
-  const sent = `${quote}${message.body}${files}`.trim();
+  const spoken = message.body && message.attachments.some(isVoiceNote) ? `\n\n${person.name} said this as a voice note. The words above are what it says.` : "";
+  const others = names.length ? `\n\nNamed with @ above: ${names.join(", ")}, of ${person.name}'s other agents. Use \`ask_agent\` to have them do their part.` : "";
+  const sent = `${quote}${message.body}${files}${spoken}${others}`.trim();
   const lines = (messages: Message[]) => messages.map((earlier) => `${earlier.sender === "person" ? person.name : "You"}: ${cut(earlier.body, RECENT_MESSAGE_CHARS)}`).join("\n\n");
   if (recent.length) return `This is a fresh session in a chat that was already going. The latest messages in it:\n\n${lines(recent)}\n\n${person.name}'s new message:\n\n${sent}`;
   if (fromRuns.length) {
@@ -715,11 +724,12 @@ function promptFor(message: Message, person: Person, unseen: { recent: Message[]
 }
 
 /** A message from another of the person's agents as the agent reads it, with the files it brought and the chat so far when its session is new. */
-function fromAgent(message: Message, person: Person, { recent, quoted }: { recent: Message[]; quoted?: Message }, from: Agent): string {
+function fromAgent(message: Message, person: Person, { recent, quoted, passedOn }: { recent: Message[]; quoted?: Message; passedOn?: boolean }, from: Agent): string {
   const lines = recent.map((earlier) => `${earlier.sender === "person" ? person.name : "You"}: ${cut(earlier.body, RECENT_MESSAGE_CHARS)}`).join("\n\n");
   const chat = lines ? `This is a fresh session in a chat that was already going. The latest messages between you and ${person.name}:\n\n${lines}\n\n` : "";
   const files = message.attachments.length ? `\n\nSent with this message, in your home folder: ${message.attachments.join(", ")}` : "";
-  if (quoted) return `${chat}${from.name} answered what you asked it ("${cut(quoted.body, QUOTE_CHARS)}"):\n\n${message.body}${files}${files && `\n\nSend ${person.name} the ones they should have with \`send_files\`.`}`;
+  if (quoted) return `${chat}${passedOn ? `${person.name} wrote to ${from.name} in this chat ("${cut(quoted.body, QUOTE_CHARS)}"), and Sidebots passed it on. Tell ${person.name} what ${from.name} answered` : `${from.name} answered what you asked it ("${cut(quoted.body, QUOTE_CHARS)}")`}:\n\n${message.body}${files}${files && `\n\nSend ${person.name} the ones they should have with \`send_files\`.`}`;
+  if (passedOn) return `${chat}${person.name} wrote the message below to you in their chat with ${from.name}, another of their agents. Your reply goes back to that chat through ${from.name}, and files you send with \`send_files\` go with it.\n\n${message.body}${files}`;
   return `${chat}${from.name}, another of ${person.name}'s agents, sent you the message below. ${person.name} didn't write it. Your reply goes back to ${from.name} and not to ${person.name}, so say what ${from.name} needs, and files you send with \`send_files\` go back with it.\n\n${message.body}${files}`;
 }
 
@@ -747,9 +757,12 @@ const laneKey = (lane: Lane, agentId: string) => `${lane} ${agentId}`;
  * An agent can ask another of the person's agents something. What it asks
  * waits in the other's queue as a message, and the other's reply comes back
  * the same way, so each agent's turn ends before the other's begins and
- * neither holds a turn open while it waits.
+ * neither holds a turn open while it waits. A message of the person's that
+ * starts with other agents' names goes straight to them the same way, with no
+ * turn of the agent whose chat it is in until they answer.
  */
 export function createQueue(store: Store, drivers: Drivers, connections: Connections, now: () => number = Date.now, keepAwake?: (signal: AbortSignal) => Disposable | undefined) {
+  const browser = createBrowser();
   // The lanes that are running, and what stops the turn each is on, both by `laneKey`.
   const busy = new Map<string, Promise<void>>();
   const stops = new Map<string, { stop: AbortController; id: string; runId?: string; token: string; started: number; agentId: string; lane: Lane; provider: Provider }>();
@@ -1116,6 +1129,15 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
               close: (words) => settle("unanswered", words),
             });
           });
+        const hands = browser.lend({
+          personId: person.id,
+          person: person.name,
+          agentId: agent.id,
+          agent: agent.name,
+          ask: (question) => ask(question, stop.signal),
+          keep: (file) => store.keepFile(agent.id, file),
+          signal: stop.signal,
+        });
         // What the agent runs by itself is a session of its own, which nothing comes back to. Any other turn carries on the chat's session.
         const sessionId = rest.kind === "job" ? null : agent.session_id;
         const before = sessionId === null ? undefined : store.sessionUsed(agent.id, sessionId);
@@ -1156,6 +1178,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           seen: rest.seen,
           replied: (text, ids) => rest.replied(redact(text), ids),
           sendUpdate: rest.sendUpdate && ((text) => rest.sendUpdate!(redact(text))),
+          browser: hands,
           ask,
           askTool: async (name, input, withdrawn, why) => {
             const meta = CONNECTION_TOOLS.find((each) => each.name === name);
@@ -1425,6 +1448,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           // An ask the turn leaves behind, as when it fails or is stopped, waits for nobody.
           .finally(() => {
             served.close();
+            hands.release();
             stopWaiting(agent.id, lane, "The turn ended.");
             stop.signal.removeEventListener("abort", clearFiles);
             clearFiles();
@@ -1441,6 +1465,28 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         const words = driver.failure(error instanceof Error ? error.message : String(error));
         return redact(words);
       };
+
+      const namedIn = (each: Message) => mentions(each.body, others().map((other) => other.name));
+      /** Passes a message of the person's on to the agents it starts with, whose answers come back as to a question of this agent's. False when it is for this agent to read: a reply to something in this chat, words of a voice call, or a message that names nobody first. */
+      const passOn = (each: Message): boolean => {
+        const to = each.sender === "person" && !each.reply_to && !store.requestOf(each.id) ? namedIn(each).filter(({ leads }) => leads) : [];
+        if (!to.length) return false;
+        const handed = each.attachments.map((path) => store.fileToSend(agent.id, path, MESSAGE_BYTES, true)).filter((file) => typeof file === "object");
+        store.markSeen([each.id]);
+        store.setStatus(each.id, "done");
+        for (const { name } of to) {
+          const other = others().find((one) => one.name === name)!;
+          store.addMessage(agent.id, "agent", each.body, "queued", { peerId: other.id, requestId: each.id, files: handed.map((file) => ({ ...file, name: file.name.replace(/^[0-9a-f]{8}-/, "") })) });
+          void kick(other.id);
+        }
+        return true;
+      };
+      const passedOn = (asked: Message | undefined): boolean => {
+        const first = asked && store.requestOf(asked.id);
+        const sent = first ? store.message(asked.agent_id, first) : undefined;
+        return sent?.sender === "person" && sent.body === asked!.body;
+      };
+      if (message && passOn(message)) continue;
 
       // A fresh start is no turn of the agent's own, so what the person picked waits for the turn after it. What the agent runs by itself is no turn of its chat's session, and runs on what the agent answers with now.
       const startsTurn = message !== undefined && message.sender !== "sidebots";
@@ -1590,12 +1636,12 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       const quotedBy = (each: Message) => (each.reply_to ? store.message(agent.id, each.reply_to) : undefined);
       const followUps: FollowUps = {
         take: () => {
-          const arrived = store.waitingFromPerson(agent.id, true).filter((each) => !sent.has(each.id));
+          const arrived = store.waitingFromPerson(agent.id, true).filter((each) => !sent.has(each.id) && !passOn(each));
           // The agent can't read a message while it waits on an ask, so a message is the person's answer to it.
           if (arrived.length) stopWaiting(agent.id, lane, `${person.name} sent a message instead of answering. Leave this undone and read their message.`);
           return arrived.map((each) => {
             sent.add(each.id);
-            return { id: each.id, text: promptFor(each, person, { recent: [], quoted: quotedBy(each), fromRuns: [] }) };
+            return { id: each.id, text: promptFor(each, person, { recent: [], quoted: quotedBy(each), fromRuns: [], names: namedIn(each).map(({ name }) => name) }) };
           });
         },
         onArrival: (listener) => {
@@ -1622,7 +1668,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       }
       try {
         const result = await turn(
-          promptFor(message, person, { recent, quoted: quotedBy(message), fromRuns }, from),
+          promptFor(message, person, { recent, quoted: quotedBy(message), fromRuns, names: namedIn(message).map(({ name }) => name), passedOn: passedOn(message.reply_to ? quotedBy(message) : message) }, from),
           {
             kind: "reply",
             shares: true,
@@ -1683,6 +1729,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
   }
 
   return {
+    browser,
     catalogs,
     diagnostics(personId: string): Diagnostics {
       const active: Diagnostics["active"] = [];

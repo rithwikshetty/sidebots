@@ -41,7 +41,9 @@ export type AskReply = boolean | { choice: string } | { secret: string };
  * do a piece of work suggests it the same way: the `kind` is `work`, `what`
  * names the work, `why` is the agent's reason for offering it now, `detail`
  * is what the agent will do, and the person says yes by starting it. One
- * with a `connection` starts once the person has signed in to that app.
+ * with a `connection` starts once the person has signed in to that app. One
+ * with `takeover` hands the person the shared browser: they say yes by
+ * handing it back.
  */
 export type Question = {
   kind: "command" | "page" | "file" | "tool" | "connection" | "work" | "choice" | "secret";
@@ -54,6 +56,7 @@ export type Question = {
   why?: string;
   recovery?: boolean;
   connection?: Connection;
+  takeover?: boolean;
 };
 
 /** Text as a markdown code block. The fence is longer than any run of backticks inside it, so nothing in the text can close it. */
@@ -614,6 +617,12 @@ export type JobFields = Pick<Job, "title" | "what" | "schedule" | "gmail_query" 
 export type WebhookKey = { url: string; key: string };
 /** Something an agent has learned, from its memory folder. */
 export type Memory = { name: string; description: string; body: string };
+/**
+ * A skill an agent can follow: the folder it is in, what it is called and when
+ * to use it. One in the agent's own folder is its `own`, and any other is for
+ * all the person's agents on that provider.
+ */
+export type Skill = { id: string; name: string; description: string; own: boolean };
 /** How many of the suggestions the person started an agent's page lists. */
 export const WORK_LISTED = 20;
 export const SHARED_MEMORY_CHARS = 4000;
@@ -663,6 +672,75 @@ export type Plan = { provider: Provider; apiKey: boolean; limits: Limit[] };
  * with no turns too.
  */
 export type Usage = { used: Used[]; days: Day[]; accounts: Plan[] };
+
+/**
+ * Something on a page in the shared browser that an agent can use. `to` is
+ * where a link goes. `value` is what a field holds, and `options` what can be
+ * picked in it. One that is `private`, as a password field or the button that
+ * signs in with it, is only for the person, and its value is never told.
+ */
+export type BrowserElement = { ref: string; role: "link" | "button" | "field" | "choice" | "switch"; name: string; to?: string; value?: string; options?: string[]; private?: true };
+/** A page in the shared browser as an agent reads it. `more` is where the rest of a long page's text starts. */
+export type BrowserPage = { url: string; title: string; text: string; more?: number; elements: BrowserElement[] };
+/**
+ * What an agent does in the shared browser. An element goes with the name it
+ * had when the person allowed it, so nothing else is pressed in its place.
+ * `handOver` gives the page to the person, and `resume` takes it back with the
+ * files they downloaded, or without them when they said no. `keep` finishes or
+ * drops a download that waits. `release` ends the agent's use.
+ */
+export type BrowserAction =
+  | { do: "open"; url: string }
+  | { do: "read"; from?: number }
+  | { do: "press"; element: BrowserElement }
+  | { do: "fill"; fields: { element: BrowserElement; value: string }[]; submit: boolean }
+  | { do: "keep"; allowed: boolean }
+  | { do: "handOver"; reason: string }
+  | { do: "resume"; allowed: boolean }
+  | { do: "release" };
+/** An action on its way to the desktop app, with the agent it is for and the sites the person has allowed it. */
+export type BrowserCommand = { id: string; agent_id: string; sites: string[]; action: BrowserAction };
+/**
+ * How an action ended. `beyond` names an address on a site the person hasn't
+ * allowed, `download` a file that waits for a yes, `private` something only
+ * the person may do, `changed` an element that isn't what it was, and
+ * `interrupted` a page the person took over and handed back meanwhile.
+ */
+export type BrowserResult =
+  | { outcome: "done" | "private" | "changed" | "interrupted"; page: BrowserPage }
+  | { outcome: "beyond"; url: string }
+  | { outcome: "download"; name: string }
+  | { outcome: "failed"; words: string };
+/** The site an address is on, as the person allows one: its host, with no `www.`. Nothing for an address that isn't a web page's. */
+export function siteOf(address: string): string | undefined {
+  const url = URL.canParse(address) ? new URL(address) : undefined;
+  return url && (url.protocol === "https:" || url.protocol === "http:") ? url.host.replace(/^www\./, "") : undefined;
+}
+
+/** Whether a file is a voice note, by the name the apps give one. */
+export const isVoiceNote = (path: string): boolean => /(^|[/-])Voice-note\.m4a$/.test(path);
+export const VOICE_NOTE = "Voice-note.m4a";
+
+/**
+ * The names `text` mentions with an @, each once, and whether the text starts
+ * with it, after no more than other mentions. A longer name wins over one it
+ * starts with, and a name inside a word or an address is none.
+ */
+export function mentions(text: string, names: string[]): { name: string; leads: boolean }[] {
+  const found = new Map<string, boolean>();
+  const longest = [...names].sort((one, other) => other.length - one.length);
+  let lead = true;
+  let after = 0;
+  for (const { index } of text.matchAll(/(?<![\p{L}\p{N}_@.])@/gu)) {
+    const rest = text.slice(index + 1).toLowerCase();
+    const name = longest.find((each) => rest.startsWith(each.toLowerCase()) && !/^[\p{L}\p{N}_]/u.test(rest.slice(each.length)));
+    if (!name) continue;
+    lead &&= /^[\s,&]*(and\s+)?$/i.test(text.slice(after, index));
+    after = index + 1 + name.length;
+    if (!found.has(name)) found.set(name, lead);
+  }
+  return [...found].map(([name, leads]) => ({ name, leads }));
+}
 
 /** The days of the week, by their number in a schedule, where 0 is Sunday. */
 export const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

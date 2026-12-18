@@ -196,7 +196,7 @@ test("no path leads out of the folder the window's files are in", () => {
 
 test("the window's policy lets it run its own code, call its own origin and frame agents' pages, and the Vite server only in development", () => {
   expect(windowPolicy()).toBe(
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; frame-src sidebots-page:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self'; frame-src sidebots-page:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
   );
   const development = windowPolicy("http://localhost:5183");
   expect(development).toContain("script-src 'self' 'unsafe-inline';");

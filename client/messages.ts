@@ -33,6 +33,7 @@ export function askOutcome(message: Message, ask: Exclude<Ask, "waiting">): stri
     if (ask !== "allowed") return ask === "refused" ? "Skipped" : "Expired";
     return question.kind === "secret" ? "Sent privately" : question.selected ?? "Answered";
   }
+  if (question?.takeover) return { allowed: "Handed back", refused: "Skipped", unanswered: "Not answered" }[ask];
   if (question?.connection) return ask === "allowed" ? "Connected" : "Not connected";
   return { allowed: "Allowed", refused: "Not allowed", unanswered: "Not answered" }[ask];
 }

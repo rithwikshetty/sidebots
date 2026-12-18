@@ -30,6 +30,7 @@ import {
   type Schedule,
   type SearchAll,
   type Sender,
+  type Skill,
   type Status,
   type StreamEvent,
   type Usage,
@@ -93,6 +94,7 @@ type Cast = {
   avatar: string;
   instructions: string;
   memories?: About["memories"];
+  skills?: (Skill & { body: string })[];
   jobs?: [title: string, what: string, schedule: Schedule, runs: number][];
   chat: [sender: Sender, body: string, ago: number, ...attachments: string[]][];
 };
@@ -102,6 +104,7 @@ const CAST: Cast[] = [
     avatar: "moss",
     instructions: "You find things for Alex: flats, flights, a table for Friday. Compare what is on offer, and text Alex only the ones worth a look.",
     memories: [{ name: "The flat Alex wants", description: "What Alex and Sam need in a flat", body: "Brunswick or close to it. Under $650 a week. Two bedrooms. A garden is a bonus." }],
+    skills: [{ id: "compare-flats", name: "compare-flats", description: "Compare flats for rent against what Alex wants and send only the ones worth a look.", own: true, body: "1. Read what Alex wants from memory.\n2. Search today's listings, and drop any over the limit.\n3. Check the walk to the nearest train.\n4. Send at most three, the best first, with the rent, the rooms and one thing to watch for." }],
     chat: [
       ["person", "Find me a flat in Brunswick under $650 a week. A garden would be nice.", 55 * MINUTE],
       ["agent", "Found three. The one on Albert St has a garden and a second bedroom for $620. Want me to book an inspection for Saturday?", 12 * MINUTE, "attachments/demo-Flats-in-Brunswick.html"],
@@ -171,6 +174,8 @@ const hearing = new Set<(event: StreamEvent) => void>();
 let made = 0;
 // How many messages the person has sent.
 let taken = 0;
+
+const skillsOf = (agent: Agent) => CAST.find(({ name }) => name === agent.name)?.skills ?? [];
 
 /** A job as it is made, which has never run. */
 function job(agentId: string, id: string, fields: JobFields, createdAt: number, now: number): Job {
@@ -411,7 +416,7 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
   if (agentId && !agent) return answer({ error: "That agent is gone." }, 404);
   const body = typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, never>) : init.body;
   const [, kind, keptId] = /^\/(commitments|facts)\/([^/]+)$/.exec(pathname) ?? [];
-  const route = agent ? `/agents/:id${rest.replace(/^\/jobs\/[^/]+/, "/jobs/:job").replace(/^\/messages\/[^/]+/, "/messages/:message")}` : kind ? `/${kind}/:id` : pathname;
+  const route = agent ? `/agents/:id${rest.replace(/^\/jobs\/[^/]+/, "/jobs/:job").replace(/^\/skills\/[^/]+/, "/skills/:skill").replace(/^\/messages\/[^/]+/, "/messages/:message")}` : kind ? `/${kind}/:id` : pathname;
   switch (`${init.method ?? "GET"} ${route}`) {
     case "POST /pair": {
       start();
@@ -514,6 +519,12 @@ export async function demoFetch(url: string, init: { method?: string; body?: unk
       said.pinned = init.method === "POST";
       tell(agent!, said);
       return answer(said);
+    }
+    case "GET /agents/:id/skills":
+      return answer(skillsOf(agent!).map(({ body: _, ...skill }) => skill));
+    case "GET /agents/:id/skills/:skill": {
+      const skill = skillsOf(agent!).find(({ id }) => rest === `/skills/${id}`);
+      return skill ? answer({ body: skill.body }) : answer({ error: "That skill is gone." }, 404);
     }
     case "POST /agents/:id/read":
       agent!.read_at = Date.now();

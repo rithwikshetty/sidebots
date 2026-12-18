@@ -1,5 +1,7 @@
 // What a message can carry in files, what kind each file is, and how a file an agent sent is named and a page among them drawn.
 
+import { isVoiceNote } from "../server/src/contract.ts";
+
 /** The most one message carries. */
 export const MAX_FILES = 10;
 export const FILE_LIMIT_NOTICE = `A message can carry up to ${MAX_FILES} files.`;
@@ -51,7 +53,7 @@ export function pageStyle({ scheme, bg, ink, ink2, line, field, tint, link }: Pa
 }
 
 /** What kind of file it is, for its icon and the word under its name. */
-export type FileKind = "image" | "pdf" | "sheet" | "document" | "slides" | "text" | "file";
+export type FileKind = "image" | "pdf" | "sheet" | "document" | "slides" | "text" | "audio" | "file";
 
 const KINDS: [RegExp, FileKind][] = [
   [IMAGE, "image"],
@@ -60,6 +62,7 @@ const KINDS: [RegExp, FileKind][] = [
   [/\.(docx?|pages|rtf)$/i, "document"],
   [/\.(pptx?|key)$/i, "slides"],
   [/\.(txt|md|json)$/i, "text"],
+  [/\.(m4a|mp3|wav|aac)$/i, "audio"],
 ];
 
 export function fileKind(name: string): FileKind {
@@ -73,6 +76,7 @@ const KIND_WORDS: Record<FileKind, string> = {
   document: "Document",
   slides: "Presentation",
   text: "Text",
+  audio: "Audio",
   file: "File",
 };
 
@@ -81,6 +85,17 @@ export function fileKindWord(name: string): string {
   const kind = fileKind(name);
   if (kind !== "file") return KIND_WORDS[kind];
   return name.split(".").pop()?.toUpperCase() || KIND_WORDS.file;
+}
+
+/** What a sound is called in the chat: a voice note, or its file's name. */
+export function soundName(name: string): string {
+  return isVoiceNote(name) ? "Voice note" : name;
+}
+
+/** A length of sound as minutes and seconds, as 1:05. */
+export function soundLength(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
 export function formatFileSize(bytes: number | null): string | null {

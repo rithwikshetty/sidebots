@@ -9,7 +9,8 @@ import Animated, {
   type EntryExitAnimationFunction,
   type SharedValue,
 } from "react-native-reanimated";
-import { Check, X } from "lucide-react-native";
+import { ArrowUp, Check, X } from "lucide-react-native";
+import { soundLength } from "@client/files";
 import { IconButton } from "@/components/IconButton";
 import { LEVEL_COUNT, type DictationState } from "@/lib/dictation";
 import { useTheme } from "@/lib/theme";
@@ -84,11 +85,12 @@ export function useFlipAway(hidden: boolean) {
 /**
  * What the composer's bottom row shows while the person dictates: X to drop
  * it, a waveform of their voice with the time it has run, and ✓ to turn it
- * into text. While the text is made, the waveform gives way to the word
+ * into text, or for a voice note an arrow that sends it. While the text is made, the waveform gives way to the word
  * Transcribing and the ✓ to a spinner.
  */
 export function DictationBar({
   state,
+  note,
   levels,
   seconds,
   onCancel,
@@ -96,6 +98,7 @@ export function DictationBar({
   style,
 }: {
   state: DictationState;
+  note: boolean;
   levels: SharedValue<number[]>;
   seconds: number;
   onCancel: () => void;
@@ -107,11 +110,12 @@ export function DictationBar({
   const waveformStyle = useAnimatedStyle(() => ({ opacity: withTiming(listening ? 1 : 0, FADE) }));
   const labelStyle = useAnimatedStyle(() => ({ opacity: withTiming(listening ? 0 : 1, FADE) }));
   const tintStyle = useAnimatedStyle(() => ({ opacity: withTiming(listening ? 1 : 0, FADE) }));
-  const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  const time = soundLength(seconds);
+  const Done = note ? ArrowUp : Check;
 
   return (
     <View style={[styles.row, style]}>
-      <IconButton icon={X} label="Cancel dictation" iconSize={19} color={theme.ink2} onPress={onCancel} />
+      <IconButton icon={X} label={note ? "Cancel voice note" : "Cancel dictation"} iconSize={19} color={theme.ink2} onPress={onCancel} />
       <View
         accessible
         accessibilityLabel={listening ? `Recording ${time}` : "Transcribing"}
@@ -131,12 +135,12 @@ export function DictationBar({
         onPress={onConfirm}
         disabled={!listening}
         accessibilityRole="button"
-        accessibilityLabel="Finish dictating"
+        accessibilityLabel={note ? "Send voice note" : "Finish dictating"}
         accessibilityState={{ disabled: !listening, busy: !listening }}
         hitSlop={8}
         style={({ pressed }) => [styles.round, { backgroundColor: theme.field, opacity: pressed ? 0.75 : 1 }]}>
         <Animated.View style={[StyleSheet.absoluteFill, styles.roundFill, { backgroundColor: theme.tint }, tintStyle]} />
-        {listening ? <Check size={18} strokeWidth={2.5} color={theme.onTint} /> : <ActivityIndicator color={theme.ink2} />}
+        {listening ? <Done size={18} strokeWidth={2.5} color={theme.onTint} /> : <ActivityIndicator color={theme.ink2} />}
       </Pressable>
     </View>
   );

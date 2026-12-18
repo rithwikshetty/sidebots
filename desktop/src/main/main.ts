@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { app, net, protocol, safeStorage, session } from "electron";
 import { CHANNELS } from "../bridge.ts";
 import { answerWindow, tell } from "./bridge.ts";
+import { createBrowser } from "./browser.ts";
 import { watchConnection } from "./connection.ts";
 import { computersAt } from "./computers.ts";
 import { createHost } from "./host.ts";
@@ -46,9 +47,13 @@ async function start(): Promise<void> {
   const pairing = createPairing({ file: join(userData, "pairing.json"), port: host.port, name: host.name, command: host.command, fetch, remote: remote && { host: remote.host, key: () => computers.key(safeStorage) } });
 
   const window = createWindow({ preload: join(app.getAppPath(), ".vite", "build", "preload.cjs"), userData, quitting: () => quitting, pageLink: (address) => handlers.pageLink(address) });
-  const watch = watchConnection(host, pairing, (connection) => tell(window, CHANNELS.changeConnection, connection), remote);
+  const browser = createBrowser({ window, port: target, key: pairing.key, fetch, userData: app.getPath("sessionData"), changed: (state) => tell(window, CHANNELS.changeBrowser, state) });
+  const watch = watchConnection(host, pairing, (connection) => {
+    tell(window, CHANNELS.changeConnection, connection);
+    browser.follow(connection.phase === "ready");
+  }, remote);
   // The menu bar app opens this one with `SIDEBOTS_WELCOME` as it finishes setting someone new up.
-  answerWindow({ window, host, computers, watch, key: pairing.key, fetch, userData, welcome: !remote && process.env.SIDEBOTS_WELCOME === "1" });
+  answerWindow({ window, host, computers, watch, browser, key: pairing.key, fetch, userData, welcome: !remote && process.env.SIDEBOTS_WELCOME === "1" });
   refusePermissions();
   setMenu((action) => {
     show(window);

@@ -7,7 +7,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { DatabaseSync } from "node:sqlite";
 
 import { COLOR, PAGE, PROVIDERS, RUN, USAGE_DAYS, WORK_LISTED, betweenAgents, nextRun, plainText, readableColor, selectionOf, startsOnEvent } from "./contract.ts";
-import type { About, Agent, AgentWithLatest, Ask, Avatar, Commitment, CommitmentInput, CommitmentOwner, CommitmentPatch, CommitmentStatus, ConnectionId, Day, Diagnostics, Fact, FactCategory, Found, Job, JobFields, Limit, Memory, Message, Plan, Provider, PushToken, Question, Schedule, SearchAll, Selection, Sender, ServerId, Status, Switched, TurnKind, Usage, Used, WebhookKey } from "./contract.ts";
+import type { About, Agent, AgentWithLatest, Ask, Avatar, Commitment, CommitmentInput, CommitmentOwner, CommitmentPatch, CommitmentStatus, ConnectionId, Day, Diagnostics, Fact, FactCategory, Found, Job, JobFields, Limit, Memory, Message, Plan, Provider, PushToken, Question, Schedule, SearchAll, Selection, Sender, ServerId, Skill, Status, Switched, TurnKind, Usage, Used, WebhookKey } from "./contract.ts";
 import { secretFile, type Key } from "./secrets.ts";
 
 export type Person = { id: string; name: string };
@@ -456,12 +456,24 @@ const EVENTS_KEPT = 100;
 const DELIVERY_MS = 7 * 24 * 60 * 60_000;
 const SAME_BODY_MS = 10 * 60_000;
 
+/** A file that starts with fields between `---` lines, as a memory and a skill do: one of its fields by name, empty when it has none, and what comes after them. A field whose words start on the next lines, as after `>`, is read as one line. */
+function withFields(text: string): { field: (name: string) => string; body: string } {
+  const [, head = "", body = text] = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text) ?? [];
+  const field = (name: string) => {
+    const [, said = "", below = ""] = new RegExp(`^${name}:[ \\t]*(.*)((?:\\r?\\n[ \\t]+.*)*)`, "m").exec(head) ?? [];
+    return `${said.replace(/^[>|][+-]?\s*$/, "")} ${below}`.replace(/\s+/g, " ").trim().replace(/^(["'])(.*)\1$/, "$2");
+  };
+  return { field, body: body.trim() };
+}
+
 /** A memory file as an agent writes one: a name and a description between `---` lines, then the memory itself. */
 function toMemory(file: string, text: string): Memory {
-  const [, head = "", body = text] = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text) ?? [];
-  const field = (name: string) => new RegExp(`^${name}:\\s*"?(.*?)"?\\s*$`, "m").exec(head)?.[1] ?? "";
-  return { name: field("name") || file.replace(/\.md$/, ""), description: field("description"), body: body.trim() };
+  const { field, body } = withFields(text);
+  return { name: field("name") || file.replace(/\.md$/, ""), description: field("description"), body };
 }
+
+// Where each provider looks for the skills in an agent's own folder.
+const OWN_SKILLS: Record<Provider, string> = { claude: ".claude/skills", codex: ".agents/skills" };
 
 const UNSET_ROLE = /^You don't (?:know what you're for|have a role) yet\./;
 const SUMMARY_CHARS = 160;
@@ -1039,6 +1051,30 @@ export function openStore(home: string, key?: Key) {
         work: many(`select ${MESSAGE} from messages where agent_id = ? and ${SUGGESTION} and ask = 'allowed' order by rowid desc limit ?`, agent.id, WORK_LISTED),
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       };
+    },
+
+    /**
+     * The skills the agent can follow on its provider: its own, then the ones
+     * in the person's config folder, by name, each with its steps. One that its
+     * author keeps from the model or from people isn't listed, and neither is
+     * one of the person's that the agent has its own of.
+     */
+    skills(agent: Agent): (Skill & { body: string })[] {
+      const account = this.account(agent.person_id, agent.provider);
+      const places = [{ folder: join(agentHome(agent.id), OWN_SKILLS[agent.provider]), own: true }, ...(account ? [{ folder: join(account.config_dir, "skills"), own: false }] : [])];
+      const found = new Map<string, Skill & { body: string }>();
+      for (const { folder, own } of places) {
+        const here = existsSync(folder) ? readdirSync(folder).filter((id) => !id.startsWith(".")) : [];
+        const skills = here.flatMap((id) => {
+          const file = join(folder, id, "SKILL.md");
+          if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return [];
+          const { field, body } = withFields(readFileSync(file, "utf8"));
+          if (field("disable-model-invocation") === "true" || field("user-invocable") === "false") return [];
+          return [{ id, name: field("name") || id, description: field("description"), own, body }];
+        });
+        for (const skill of skills.sort((one, other) => one.name.localeCompare(other.name))) if (!found.has(skill.id)) found.set(skill.id, skill);
+      }
+      return [...found.values()];
     },
 
     addJob(agentId: string, fields: JobFields, nextAt: number | null): Job {

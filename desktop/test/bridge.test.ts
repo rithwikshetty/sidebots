@@ -86,6 +86,7 @@ beforeEach(() => {
     focus: () => {},
   };
   answerWindow({
+    browser: {} as never,
     window: window as never,
     host: { port: 4391 } as never,
     watch: {} as never,
@@ -202,15 +203,15 @@ test("closing the window tells the page, which a Mac only hides", () => {
 });
 
 test("only the main frame can dictate, and closing the window cancels it", async () => {
-  const start = vi.spyOn(dictation, "start").mockImplementation(async (status) => {
+  const start = vi.spyOn(dictation, "start").mockImplementation(async (_note, status) => {
     status("listening");
-    return "Draft";
+    return { text: "Draft", audio: null };
   });
   const cancel = vi.spyOn(dictation, "cancel");
   try {
     expect(() => electron.handlers.get(CHANNELS.dictate)!({ senderFrame: {} })).toThrow("Only the Sidebots window");
     expect(start).not.toHaveBeenCalled();
-    await expect(ask(CHANNELS.dictate)).resolves.toBe("Draft");
+    await expect(ask(CHANNELS.dictate)).resolves.toEqual({ text: "Draft", audio: null });
     expect(told).toEqual([[CHANNELS.dictationStatus, "listening"]]);
     windowEvents.get("close")!();
     expect(cancel).toHaveBeenCalledOnce();

@@ -30,10 +30,11 @@ import { SwitchNotice } from "@/components/SwitchNotice";
 import { WorkingLine } from "@/components/WorkingLine";
 import { problem } from "@/lib/alerts";
 import { attachment } from "@/lib/api";
-import { pick, type PickSource } from "@/lib/files";
+import { pick, type Picked, type PickSource } from "@/lib/files";
 import { haptics } from "@/lib/haptics";
 import { useAppActive, useReadingMargin, useSideMenu, useSplit, useToday } from "@/lib/layout";
 import { useWorkingLine } from "@/lib/lines";
+import { quiet } from "@/lib/sound";
 import { startCall, useVoice, voice } from "@/lib/voice";
 import { HIDE, MOVE, SHOW, arrive } from "@/lib/motion";
 import { askForPush, showChatOnScreen, unreadOf, useOpenChat, type OpenChat } from "@/lib/push";
@@ -73,7 +74,13 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
   const margin = useReadingMargin();
   const voiceCall = useVoice();
   const call = voiceCall.status === "idle" ? "none" : voiceCall.agentId === agent.id ? "here" : "elsewhere";
-  useEffect(() => () => voice.endWith(agent.id), [agent.id]);
+  useEffect(
+    () => () => {
+      voice.endWith(agent.id);
+      quiet();
+    },
+    [agent.id],
+  );
   const avatarState = avatarStateOf(agent);
   const today = useToday();
   const chat = useMessages(agent.id);
@@ -251,6 +258,17 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
   function onStop() {
     haptics.stop();
     stop(agent.id).catch((failure) => problem("Couldn't stop", failure));
+  }
+
+  /** Sends a voice note as it is. With something already in the field, it joins that for the person to look over. */
+  function onNote(words: string, sound: Picked) {
+    let alone = false;
+    updateDraft(agent.id, ({ text, files }) => {
+      alone = !text.trim() && !files.length;
+      const next = [...files, sound].slice(0, MAX_FILES);
+      return { text: text.trim() ? `${text.trimEnd()} ${words}` : words, files: fitsInMessage(next) ? next : files };
+    });
+    if (alone && online) void onSend();
   }
 
   async function onAttach(source: PickSource) {
@@ -446,6 +464,8 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
             <Composer
               agent={agent}
               onSend={onSend}
+              onNote={onNote}
+              onSkills={() => router.push({ pathname: "/skills/[id]", params: { id: agent.id } })}
               onStop={(agent.working || waitingOn) && online ? onStop : undefined}
               placeholder={`Message ${agent.name}`}
               attachments={picked}
@@ -555,7 +575,7 @@ function Bubble({
     <SwipeToReply onReply={onReply}>
       <View style={mine ? styles.mine : styles.theirs}>
         {mine || from || isSuggestion(message) ? null : (
-          <Byline agent={agent} job={job} time={message.created_at}>
+          <Byline agent={agent} job={job} message={message}>
             {menu}
           </Byline>
         )}
@@ -617,8 +637,9 @@ function Receipt({ message, theme }: { message: Message; theme: Theme }) {
  * on, or leaves the thing undone, as soon as one is tapped. An ask for a
  * connection has Connect, which takes the person through the app's sign-in,
  * and the agent goes on once they have signed in. A suggestion has Start and
- * Not now, and once started says where its work stands. A choice or
- * a private request has a field to answer in, and Skip.
+ * Not now, and once started says where its work stands. One that hands the
+ * person the shared browser has Hand back and Skip, and says where the browser
+ * is. A choice or a private request has a field to answer in, and Skip.
  */
 function AskAnswer({ message, ask, theme }: { message: Message; ask: Ask; theme: Theme }) {
   const [sending, setSending] = useState(false);
@@ -643,18 +664,21 @@ function AskAnswer({ message, ask, theme }: { message: Message; ask: Ask; theme:
   }
   const allow = (
     <Pressable onPress={() => answer(true)} disabled={sending} accessibilityRole="button" style={({ pressed }) => [styles.answer, !suggestion && styles.permission, { backgroundColor: theme.tint, opacity: pressed || sending ? 0.6 : 1 }]}>
-      <Text style={[styles.answerText, { color: theme.onTint }]}>{connection ? "Connect" : suggestion ? "Start" : "Allow"}</Text>
+      <Text style={[styles.answerText, { color: theme.onTint }]}>{connection ? "Connect" : suggestion ? "Start" : question?.takeover ? "Hand back" : "Allow"}</Text>
     </Pressable>
   );
   const refuse = (
     <Pressable onPress={() => answer(false)} disabled={sending} accessibilityRole="button" style={({ pressed }) => [styles.answer, !suggestion && [styles.permission, { backgroundColor: theme.field }], { opacity: pressed || sending ? 0.6 : 1 }]}>
-      <Text style={[styles.answerText, { color: suggestion ? theme.ink2 : theme.ink }]}>{connection || suggestion ? "Not now" : "Don't allow"}</Text>
+      <Text style={[styles.answerText, { color: suggestion ? theme.ink2 : theme.ink }]}>{connection || suggestion ? "Not now" : question?.takeover ? "Skip" : "Don't allow"}</Text>
     </Pressable>
   );
   return (
-    <Animated.View exiting={HIDE} style={styles.answers}>
-      {suggestion ? allow : refuse}
-      {suggestion ? refuse : allow}
+    <Animated.View exiting={HIDE}>
+      {question?.takeover ? <Text style={[styles.privateNotice, { color: theme.ink2 }]}>The browser is in Sidebots on your Mac. Do this there, then hand it back.</Text> : null}
+      <View style={styles.answers}>
+        {suggestion ? allow : refuse}
+        {suggestion ? refuse : allow}
+      </View>
     </Animated.View>
   );
 }

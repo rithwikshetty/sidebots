@@ -2790,6 +2790,100 @@ test("an agent asks another, which answers in a turn of its own, and the first t
   assert.deepEqual(sent.map((notice) => [notice.title, notice.body]), [["Mochi", "It's sorted: £85."]]);
 });
 
+test("a message that starts with another agent's name goes straight to it with its files, and the answer comes back to the chat", async () => {
+  const prompts: string[] = [];
+  const { queue, say, mochi, cog, chat } = await twoAgents(async (turn, cogs) => {
+    prompts.push(turn.prompt.text);
+    if (!cogs) return reply("Cog makes it £85.");
+    const [, path] = /home folder: (\S+)/.exec(turn.prompt.text)!;
+    assert.equal(readFileSync(join(turn.cwd, path), "utf8"), "fuel,85\n");
+    return reply("£85 in all.", "session-cog");
+  });
+  await say(ME, mochi.id, "@cog sum these", [new File(["fuel,85\n"], "receipts.csv")]);
+  await queue.kick(mochi.id);
+  await queue.kick(cog.id);
+  await queue.kick(mochi.id);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[0], /^Alex wrote the message below to you in their chat with Mochi.*\n\n@cog sum these\n\nSent with this message, in your home folder: attachments\/[0-9a-f]{8}-receipts\.csv$/s);
+  assert.equal(prompts[1].split("\n\n").slice(-2).join("\n\n"), 'Alex wrote to Cog in this chat ("@cog sum these"), and Sidebots passed it on. Tell Alex what Cog answered:\n\n£85 in all.');
+  assert.deepEqual(
+    (await chat(mochi.id)).map((message) => [message.sender, message.body, message.peer_id, message.status, message.interim]),
+    [
+      ["person", "@cog sum these", null, "done", false],
+      ["agent", "@cog sum these", cog.id, "done", false],
+      ["agent", "£85 in all.", mochi.id, "done", false],
+      ["agent", "Cog makes it £85.", null, "done", false],
+    ],
+  );
+});
+
+test("an agent named further on is the chat's own agent's to bring in, and so is one named in a reply", async () => {
+  const prompts: string[] = [];
+  const { queue, store, say, mochi, chat } = await twoAgents(async (turn) => {
+    prompts.push(turn.prompt.text);
+    return reply("On it.");
+  });
+  await say(ME, mochi.id, "Compare this with what @Cog found");
+  await queue.kick(mochi.id);
+  assert.match(prompts[0], /^Compare this with what @Cog found\n\nNamed with @ above: Cog, of Alex's other agents\. Use `ask_agent`/);
+  const [first] = await chat(mochi.id);
+  store.addMessage(mochi.id, "person", "@Cog is this right?", "queued", { replyTo: first.id });
+  await queue.kick(mochi.id);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /^Replying to their own earlier message: "Compare this with what @Cog found"\n\n@Cog is this right\?\n\nNamed with @ above/);
+});
+
+test("a person's message can't reach another person's agent by naming it", async () => {
+  const prompts: string[] = [];
+  const { call, queue, say, mochi } = await twoAgents(async (turn) => {
+    prompts.push(turn.prompt.text);
+    return reply("Who?");
+  });
+  await call("Robin", "POST", "/agents", { name: "Bea", avatarId: "cog" });
+  await say(ME, mochi.id, "@Bea what is Robin doing?");
+  await queue.kick(mochi.id);
+  assert.deepEqual(prompts, ["@Bea what is Robin doing?"]);
+});
+
+test("a voice note reaches the agent as its words, said to be spoken, and plays back as audio", async () => {
+  const prompts: string[] = [];
+  const { app, phoneOf, queue, say, mochi, chat } = await twoAgents(async (turn) => {
+    prompts.push(turn.prompt.text);
+    return reply("Done.");
+  });
+  await say(ME, mochi.id, "Move lunch to one", [new File(["audio"], "Voice-note.m4a")]);
+  await queue.kick(mochi.id);
+  assert.match(prompts[0], /^Move lunch to one\n\nSent with this message: attachments\/[0-9a-f]{8}-Voice-note\.m4a\n\nAlex said this as a voice note\./);
+  const [{ attachments }] = await chat(mochi.id);
+  const file = await app.request(`/agents/${mochi.id}/${attachments[0]}`, { headers: phoneOf(ME) });
+  assert.equal(file.headers.get("Content-Type"), "audio/mp4");
+});
+
+test("an agent's skills are its own and its person's on the provider, without the ones kept from the model or from people", async () => {
+  const { home, store, call } = setup(async () => reply("Hi."));
+  const config = join(home, "config");
+  store.addPerson({ name: "Sam", provider: "claude", configDir: config });
+  const agent = (await call("Sam", "POST", "/agents", { name: "Mochi", avatarId: "mochi" })).json as { id: string };
+  const write = (folder: string, id: string, text: string) => {
+    mkdirSync(join(folder, id), { recursive: true });
+    writeFileSync(join(folder, id, "SKILL.md"), text);
+  };
+  const shared = join(config, "skills");
+  write(shared, "invoices", "---\nname: invoices\ndescription: >-\n  Draft an invoice.\n  Use at month end.\n---\n\n1. Read the hours.\n");
+  write(shared, "trips", "---\nname: trips\ndescription: \"Plan a trip\"\n---\nShared steps.");
+  write(shared, "hidden", "---\nname: hidden\ndisable-model-invocation: true\n---\nNo.");
+  write(shared, "background", "---\nname: background\nuser-invocable: false\n---\nNo.");
+  mkdirSync(join(shared, "empty"));
+  write(join(store.agentHome(agent.id), ".claude", "skills"), "trips", "---\nname: trips\ndescription: Plan it my way\n---\nOwn steps.");
+  assert.deepEqual((await call("Sam", "GET", `/agents/${agent.id}/skills`)).json, [
+    { id: "trips", name: "trips", description: "Plan it my way", own: true },
+    { id: "invoices", name: "invoices", description: "Draft an invoice. Use at month end.", own: false },
+  ]);
+  assert.deepEqual((await call("Sam", "GET", `/agents/${agent.id}/skills/trips`)).json, { body: "Own steps." });
+  assert.equal((await call("Sam", "GET", `/agents/${agent.id}/skills/..%2F..%2Fsecrets`)).status, 404);
+  assert.equal((await call("Robin", "GET", `/agents/${agent.id}/skills`)).status, 404);
+});
+
 test("an agent hands another its own files with what it asks, and gets back the files made for it with the answer", async () => {
   const prompts: string[] = [];
   const { home, queue, call, say, mochi, cog, chat } = await twoAgents(async (turn, cogs) => {

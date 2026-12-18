@@ -11,6 +11,7 @@ The full design is in [docs/specs/2026-11-15-sidebots.md](docs/specs/2026-11-15-
 - **Agents act on their own.** Each runs under its provider's own safety check, which decides what is safe to run, and nobody is asked about those actions. On Claude Code that is auto mode. An action it can't decide on, the agent asks its person about in its chat. It leaves the action undone when they say no, or don't answer within half an hour. On Codex it is the sandbox, which lets an agent write in its own folder and read the rest of the machine, and Codex's reviewer, a model that allows or refuses whatever needs more, such as the network. An agent it refuses says so in its reply.
 - **Agents can reach everything the server's user account can.** Every agent runs as the account that started the server, and can read and change that account's files, run commands as it, and use the skills and connections each person has in their providers.
 - **A connection is for all your agents.** An app you connect in Sidebots, such as Gmail, can be read and acted in as you by every one of your agents. An agent's mail and calendar changes go through its provider's safety check on Claude Code, and to you for a yes or no on Codex. What it does in Notion goes through its provider's safety check on both.
+- **The shared browser is yours and your agents'.** A site you sign in to there can be read by any of your agents you let onto that site, and pressed and filled in as you when you say yes. It asks for each site once in every turn, and for every button, form and download. The browser keeps its own sign-ins on this computer, apart from your own browsers.
 - **Share a server only with people you would trust with that machine.** Each person sees only their own agents in the apps, but all agents run as the same account.
 - **A pairing code lets a device in.** The server has no passwords. It answers only devices that have paired with it. A phone pairs by scanning a code you make for one person, and the desktop app pairs itself with a code it has the server make. Whoever scans a phone's code reaches that person's agents, so show it only to them.
 
@@ -181,7 +182,36 @@ A file an agent sent opens in the computer's own app for it when it is a documen
 
 When an agent needs a decision, tap an option in chat, type another answer or skip. For a credential, use the masked **Private request** field. Sidebots gives the agent a path to a temporary file instead of putting the value in chat. Commands running as your computer account can read the file until the turn ends. Only share values you trust the agent to use.
 
-On a Mac, the server prevents idle sleep during active turns, including jobs and accepted suggestions. Closing the lid can still put it to sleep. In the Mac chat composer, click the microphone to dictate on device. Stop inserts editable text at the cursor. Escape cancels. Apple may download a speech model on first use.
+On a Mac, the server prevents idle sleep during active turns, including jobs and accepted suggestions. Closing the lid can still put it to sleep.
+
+### Talking and listening
+
+On a Mac or an iPhone on iOS 26, click or tap the microphone in the message field to dictate on device. Stop inserts editable text. Apple may download a speech model on first use.
+
+Hold the microphone down to record a voice note. It goes when you let go, with the recording and the words your device heard in it, which are what the agent reads. Slide away before you let go, or press Escape on a Mac, to drop it. With a draft already started, the note joins the draft for you to send. From the keyboard, hold Space on the microphone, or right-click it for **Record a voice note**. VoiceOver offers the same as an action.
+
+Press the speaker on an agent's message to hear it read in your device's own voice, and again to stop. It skips code. A call, dictation or another sound stops it.
+
+### Naming an agent
+
+Type @ in a message to pick another of your agents. Start the message with the name, as in "@Cog total these receipts", and it goes straight to Cog with its files, and Cog's answer comes back to this chat. Name an agent further in, and the agent you are writing to brings it in.
+
+### Skills
+
+Open **Skills** beside the + on a Mac, or from the + menu on a phone, for the skills this agent works with: the ones it saved from working with you, and the ones your Claude Code or Codex has on the computer. Open one to read its steps. **Use** starts a message that asks for it.
+
+### The shared browser
+
+Ask an agent to do something on a website, or press the globe in a chat on the Mac to open the browser beside it. It runs in the desktop app, so the window has to be open on the server's computer. You watch the page as the agent works.
+
+- The agent asks before it goes to a new site, presses a button, sends a form or downloads a file.
+- Passwords, codes, card details and file uploads are yours alone. The agent can't read or fill them in, and hands you the page with what it needs. Do that part, then choose **Hand back**. Files you download meanwhile go to the agent, unless you take them off the list.
+- **Take over** stops the agent at any point until you hand the page back.
+- **Clear website data** in the browser's menu signs you out of everything there.
+
+It doesn't open addresses on your own computer or network, gives no site your camera, microphone or location, and opens every page in the one view, so a sign-in that needs its own pop-up window won't work there.
+
+### Running and repairing
 
 Open **Settings → Diagnostics** to refresh the list of running tasks, stop a run, inspect recent failures or check disk space. On an idle single-person server with enough free space, Compact reclaims unused database pages and keeps your chats.
 

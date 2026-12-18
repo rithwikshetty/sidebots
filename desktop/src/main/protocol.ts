@@ -215,6 +215,7 @@ export function windowPolicy(devServer?: string): string {
     `script-src 'self'${devServer ? " 'unsafe-inline'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
+    "media-src 'self' blob:",
     `connect-src 'self'${devServer ? ` ${devServer} ${devServer.replace(/^http/, "ws")}` : ""}`,
     `frame-src ${PAGE_SCHEME}:`,
     "object-src 'none'",

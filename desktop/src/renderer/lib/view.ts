@@ -17,7 +17,7 @@ export type AgentTab = "jobs" | "work" | "memory" | "settings";
 /**
  * What the panel at the right shows, always about one agent: a page it sent,
  * its pictures from one message starting at `index`, what it and another
- * agent said to each other, the messages pinned in its chat, its page, or its
+ * agent said to each other, the messages pinned in its chat, its page, skills, browser, or its
  * instructions or one of its memories. Its page opens on the requested job,
  * fact or tab, or the last tab used.
  */
@@ -27,7 +27,9 @@ export type PanelView =
   | { kind: "exchange"; agentId: string; messageId: string }
   | { kind: "pins"; agentId: string }
   | { kind: "agent"; agentId: string; tab?: AgentTab; jobId?: string; factId?: string }
-  | { kind: "note"; agentId: string; note: { kind: "instructions" } | { kind: "memory"; name: string } };
+  | { kind: "note"; agentId: string; note: { kind: "instructions" } | { kind: "memory"; name: string } }
+  | { kind: "skills"; agentId: string }
+  | { kind: "browser"; agentId: string };
 
 export type SettingsSection = "usage" | "connections" | "computers" | "phones" | "diagnostics" | "about";
 
@@ -149,6 +151,11 @@ export function openPanel(panel: PanelView): void {
     panel = { ...panel, tab };
   }
   set({ panel });
+}
+
+/** Shows the shared browser beside an agent's chat as the agent starts on it: while its chat is open, with room beside it and nothing else in the panel. */
+export function showBrowser(agentId: string): void {
+  if (view.chat?.agentId === agentId && !view.panel && !columns(window.innerWidth, view.sidebar).sheet) openPanel({ kind: "browser", agentId });
 }
 
 export function closePanel(): void {

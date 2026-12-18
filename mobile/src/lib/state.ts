@@ -108,6 +108,8 @@ export const {
   saveSharedMemory,
   saveInstructions,
   searchAll,
+  loadSkills,
+  loadSkill,
   markRead,
 } = store;
 
