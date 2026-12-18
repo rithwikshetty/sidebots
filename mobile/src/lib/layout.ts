@@ -8,7 +8,7 @@
 // there moves aside for. The root layout works all of it out once, and every
 // screen reads it.
 
-import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { AppState, useWindowDimensions } from "react-native";
 import { follow } from "./motion";
 
@@ -19,7 +19,7 @@ export const SIDEBAR_WIDTH = 340;
 /** The widest a chat's messages and composer run, centred in a wider chat: Assist's reading column. */
 const READING_WIDTH = 832;
 
-type WindowLayout = {
+type Layout = {
   /** Whether the window splits, with the agents in a column beside the chat. */
   split: boolean;
   /** The room at each side of a chat's messages and composer that keeps them to the reading column, centred. */
@@ -33,7 +33,7 @@ type WindowLayout = {
 };
 
 /** The window's layout, which the root layout gives every screen. */
-export const WindowLayout = createContext<WindowLayout>({ split: false, readingMargin: 0, controls: 0 });
+export const WindowLayout = createContext<Layout>({ split: false, readingMargin: 0, controls: 0 });
 
 /** Whether the app is in front, with the person able to see and use it. It isn't in the background, nor under the app switcher or the phone's own panels. */
 export function useAppActive(): boolean {
@@ -65,12 +65,11 @@ export function useMinute(): number {
  * the room its controls take. iPadOS turns an app in the background to take
  * its snapshots, which must not fold the split and back.
  */
-export function useWindowLayout(controls: number): WindowLayout {
+export function useWindowLayout(controls: number): Layout {
   const { width } = useWindowDimensions();
   const active = useAppActive();
-  const held = useRef(width);
-  if (active) held.current = width;
-  const front = held.current;
+  const [front, setFront] = useState(width);
+  if (active && front !== width) setFront(width);
   return useMemo(() => {
     const split = front >= SPLIT_MIN_WIDTH;
     const chat = split ? front - SIDEBAR_WIDTH : front;

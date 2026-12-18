@@ -33,7 +33,7 @@ export function useDictationAsked(agentId: string, listen: () => void): void {
     if (!asked) return;
     want(null);
     listen();
-  }, [asked]);
+  }, [asked, listen]);
 }
 
 /** What the widget and Siri show of the agents. */

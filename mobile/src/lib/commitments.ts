@@ -1,11 +1,12 @@
 import type { AgentWithLatest, Commitment, CommitmentPatch } from "@server/contract";
 import { followUpPrompt, helpLabel, helperFor, isSnoozedActive, snoozeOptions } from "@client/commitments";
-export { commitmentWords, todayLine } from "@client/commitments";
 import { confirmDeleteCommitment, problem } from "./alerts";
 import { haptics } from "./haptics";
 import { openChat } from "./push";
 import { updateCommitment, updateDraft } from "./state";
 import type { MessageMenuAction } from "../../modules/message-menu/src";
+
+export { commitmentWords, todayLine } from "@client/commitments";
 
 /** Changes where a commitment stands. Resolves to whether it changed. */
 function move(commitment: Commitment, patch: CommitmentPatch): Promise<boolean> {

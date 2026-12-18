@@ -43,7 +43,7 @@ export function Computers() {
     setBusy({ id, with: "remove" });
     try {
       await window.desktop.removeComputer(id).catch(async () => {
-        if (await confirm({ title: `Couldn't tell ${machine}`, message: `It may be asleep, off or offline. If you remove it anyway, only this Mac forgets it, and ${machine} lists this Mac under Phones until you remove it there.`, action: "Remove anyway", destructive: true })) await window.desktop.removeComputer(id, true);
+        if (await confirm({ title: `Couldn't tell ${machine}`, message: `It may be asleep, off or offline. If you remove it anyway, only this Mac forgets it, and ${machine} keeps this Mac registered until you revoke it there.`, action: "Remove anyway", destructive: true })) await window.desktop.removeComputer(id, true);
       });
       await loadComputers();
     } catch (reason) {

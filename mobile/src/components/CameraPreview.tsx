@@ -48,7 +48,7 @@ export function CameraPreview({ ref, facing = "back", flash = false, backdrop, o
             barcodeScannerSettings={onScanned ? QR_ONLY : undefined}
             onBarcodeScanned={onScanned ? ({ data }) => onScanned(data) : undefined}
             onCameraReady={() => {
-              shown.value = withTiming(1, { duration: 220 });
+              shown.set(withTiming(1, { duration: 220 }));
               onReady?.();
             }}
             onMountError={onMountError}

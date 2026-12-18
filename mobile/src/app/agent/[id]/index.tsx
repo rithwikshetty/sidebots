@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
-import { AudioLines, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, NotebookText, Pencil, Play, Plus, Square, Trash2 } from "lucide-react-native";
+import { AudioLines, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, NotebookText, Pencil, Play, Square, Trash2 } from "lucide-react-native";
 import { JOB_RUN, USAGE_DAYS, scheduleWords, type About, type AgentWithLatest, type Job, type Logo, type Message } from "@server/contract";
 import { groupFacts } from "@client/commitments";
 import { MAC_ONLY, startingAccess, withAccess } from "@client/connections";

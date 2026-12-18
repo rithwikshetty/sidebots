@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { useCameraPermissions } from "expo-camera";
 import { router } from "expo-router";
@@ -76,10 +76,14 @@ export function PairScanner({ computer, opened, onPair }: { computer: string; op
     );
   }
 
+  const openLink = useEffectEvent((target: Target) => void pair(target));
+  const host = opened?.host;
+  const code = opened?.code;
   useEffect(() => {
-    if (opened) void pair(opened);
-    // A link pairs once, as it opens the app.
-  }, [opened?.host, opened?.code]);
+    if (!host || !code) return;
+    const frame = requestAnimationFrame(() => openLink({ host, code }));
+    return () => cancelAnimationFrame(frame);
+  }, [host, code]);
 
   useEffect(() => {
     if (permission && !permission.granted && permission.canAskAgain) void askForCamera();
