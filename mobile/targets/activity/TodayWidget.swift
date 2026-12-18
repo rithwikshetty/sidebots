@@ -39,6 +39,7 @@ struct TodayEntry: TimelineEntry {
 struct TodayProvider: TimelineProvider {
   /// What the widget last showed, which it shows again while the computer is out of reach.
   private struct Kept: Codable {
+    let computer: String
     let glance: Glance
     let avatars: [String: Data]
   }
@@ -63,23 +64,28 @@ struct TodayProvider: TimelineProvider {
 
   private func entry() async -> TodayEntry {
     let store = UserDefaults.standard
-    guard let client = SidebotsClient.paired else {
+    guard let (computer, client) = SidebotsClient.pairing else {
       store.removeObject(forKey: Self.key)
       return TodayEntry(date: .now, glance: nil, paired: false)
     }
-    let kept = store.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(Kept.self, from: $0) }
+    let saved = store.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(Kept.self, from: $0) }
+    let kept = saved?.computer == computer ? saved : nil
+    let changed = TodayEntry(date: .now, glance: nil)
     do {
       let glance = Glance(try await client.agents())
       var avatars: [String: Data] = [:]
       for id in Set((glance.needs.prefix(3) + [glance.next].compactMap { $0 }).map(\.avatarId)) {
         if let drawn = kept?.avatars[id] { avatars[id] = drawn } else { avatars[id] = (try? await client.sheet(id)).flatMap(Self.drawing) }
       }
-      store.set(try? JSONEncoder().encode(Kept(glance: glance, avatars: avatars)), forKey: Self.key)
+      guard SidebotsClient.pairing?.id == computer else { return changed }
+      store.set(try? JSONEncoder().encode(Kept(computer: computer, glance: glance, avatars: avatars)), forKey: Self.key)
       return TodayEntry(date: .now, glance: glance, avatars: avatars)
     } catch let refused as Refused where refused.status == 401 {
+      guard SidebotsClient.pairing?.id == computer else { return changed }
       store.removeObject(forKey: Self.key)
       return TodayEntry(date: .now, glance: nil, paired: false)
     } catch {
+      guard SidebotsClient.pairing?.id == computer else { return changed }
       return TodayEntry(date: .now, glance: kept?.glance, avatars: kept?.avatars ?? [:])
     }
   }

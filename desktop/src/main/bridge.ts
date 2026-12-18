@@ -26,7 +26,7 @@ const LOOK_MS = 1_000;
 const ANSWERS = ["Allow", "Don't allow"];
 
 /** A device as the server's `devices --json` command lists it. */
-type Device = { id: string; name: string; kind: "phone" | "desktop"; paired_at: number };
+type Device = { remote?: boolean; id: string; name: string; kind: "phone" | "desktop"; paired_at: number };
 
 /** Tells the window something on a channel. */
 export function tell(window: BrowserWindow, channel: string, value?: boolean | Connection | OpenChat | NoticeAnswer | MenuAction | DictationStatus): void {
@@ -87,7 +87,7 @@ export function answerWindow({ window, host, computers, watch, key, fetch, userD
   answer(CHANNELS.computers, async () => computers.list(await host.name()));
   answer(CHANNELS.addComputer, async (link) => {
     const id = await computers.add(String(link), await host.name(), safeStorage, globalThis.fetch);
-    if (computers.active && !computers.list("").some((item) => item.active)) {
+    if (computers.restarting) {
       app.relaunch();
       app.quit();
     }
@@ -105,7 +105,7 @@ export function answerWindow({ window, host, computers, watch, key, fetch, userD
   answer(CHANNELS.listPhones, async (): Promise<Phone[]> => {
     localOnly();
     const devices = JSON.parse(await host.command(["devices", "--json"])) as Device[];
-    return devices.filter((device) => device.kind === "phone").map(({ id, name, paired_at }) => ({ id, name, pairedAt: paired_at }));
+    return devices.filter((device) => device.kind === "phone" || device.remote).map(({ id, name, paired_at, remote }) => ({ id, name, pairedAt: paired_at, remote }));
   });
   answer(CHANNELS.pairPhone, async (): Promise<PhonePairing> => {
     localOnly();

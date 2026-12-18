@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
@@ -68,13 +68,18 @@ test("pairing the same host again isolates the new session and an offline remova
   const link = "sidebots://pair?host=mini.example&code=";
   const original = await one.add(link + "first", "Mac", vault, async () => Response.json({ key: "revoked", machine: "Mini" }, { headers }));
   one.select(original);
+  const old = join(folder, "computers", original);
+  mkdirSync(old, { recursive: true });
   const again = computersAt(folder);
   const id = await again.add(link + "another", "Mac", vault, async (_, init) => {
     expect(JSON.parse(String(init?.body)).replaces).toMatch(/^[0-9a-f]{64}$/);
     return Response.json({ key: "new", machine: "Mini" }, { headers });
   });
   expect(id).not.toBe(original);
+  expect(existsSync(old)).toBe(true);
   const saved = computersAt(folder);
+  expect(existsSync(old)).toBe(false);
+  mkdirSync(join(folder, "computers", id));
   expect(saved.list("Mac").map(item => item.id)).toEqual(["local", id]);
   expect(saved.key(vault)).toBe("new");
   saved.select("local");
@@ -84,5 +89,6 @@ test("pairing the same host again isolates the new session and an offline remova
   expect(local.list("Mac")).toHaveLength(2);
   await local.remove(id, { ...vault, decryptString: () => { throw new Error("locked"); } }, offline, true);
   expect(offline).toHaveBeenCalledTimes(1);
+  expect(existsSync(join(folder, "computers", id))).toBe(false);
   expect(computersAt(folder).list("Mac")).toHaveLength(1);
 });

@@ -134,7 +134,7 @@ if (process.argv[2] === "pair") {
     process.exit(1);
   }
   const person = personNamed(positionals[0]);
-  const { code, expiresAt } = store.addPairing(person.id, life);
+  const { code, expiresAt } = store.addPairing(person.id, life, host === `127.0.0.1:${PORT}`);
   const link = `sidebots://pair?host=${encodeURIComponent(host)}&code=${code}`;
   if (options.json) {
     console.log(JSON.stringify({ link, expires_at: expiresAt }));

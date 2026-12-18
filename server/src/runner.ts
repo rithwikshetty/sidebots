@@ -1503,7 +1503,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           checked = result;
         }
         let found = job && checked && freshPrompt(job, checked.fresh);
-        let events: OpenEvent[] = [];
+        let arrivals: Awaited<ReturnType<typeof arrived>>["taken"] = [];
         if (job && startsOnEvent(job.schedule)) {
           const { taken, gone } = await arrived(job, jobNow !== undefined);
           // More may have arrived meanwhile, which changes when the job is due and nothing else of it.
@@ -1511,13 +1511,13 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           if (stop.signal.aborted || !still || !isDeepStrictEqual({ ...still, next_at: null, waiting: 0 }, { ...job, next_at: null, waiting: 0 })) continue;
           store.dropEvents(job.id, gone);
           if (!taken.length && !jobNow) continue;
-          events = taken.map(({ event }) => event);
-          found = arrivedPrompt(job, events, taken.map(({ file }) => file && store.keepFile(agent.id, file)));
+          arrivals = taken;
         }
-        if (job) store.jobStarted(job.id, now(), !!jobNow, checked?.check, events.map((event) => event.id));
+        if (job) store.jobStarted(job.id, now(), !!jobNow, checked?.check, arrivals.map(({ event }) => event.id));
         // Why the job's run failed, when it did.
         let failed: string | null = null;
         try {
+          if (job && startsOnEvent(job.schedule)) found = arrivedPrompt(job, arrivals.map(({ event }) => event), arrivals.map(({ file }) => file && store.keepFile(agent.id, file)));
           const replies: string[] = [];
           const pinnedAccount = checked?.check.account ?? (job ? store.lastCheck(job.id)?.account : undefined);
           const app = job && conditionApp(job);

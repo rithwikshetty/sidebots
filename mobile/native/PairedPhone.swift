@@ -9,11 +9,13 @@ extension SidebotsClient {
   }
 
   /// The computer this phone has paired with. Nil when there is none.
-  static var paired: SidebotsClient? {
+  static var paired: SidebotsClient? { pairing?.client }
+
+  static var pairing: (id: String, client: SidebotsClient)? {
     guard let id = SharedKeychain.read("active-computer"), !id.isEmpty,
           let saved = SharedKeychain.read("computer." + id),
           let computer = try? JSONDecoder().decode(Computer.self, from: Data(saved.utf8)),
           let origin = URL(string: "https://" + computer.host) else { return nil }
-    return SidebotsClient(origin: origin, key: computer.key)
+    return (id, SidebotsClient(origin: origin, key: computer.key))
   }
 }

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readPairingLink } from "../../../client/api.ts";
 import { CONTRACT_HEADER, CONTRACT_VERSION, type Paired } from "../../../server/src/contract.ts";
@@ -12,18 +12,28 @@ type Vault = {
   decryptString(value: Buffer): string;
 };
 type Saved = { id: string; machine: string; host: string; sealed: string };
-type Directory = { selected: string; computers: Saved[] };
+type Directory = { selected: string; computers: Saved[]; retired?: string };
+const validId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
 export function computersAt(folder: string) {
   const file = join(folder, "computers.json");
   const directory: Directory = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { selected: "local", computers: [] };
   const active = directory.computers.find((item) => item.id === directory.selected);
-  if (active && !/^[0-9a-f-]{36}$/.test(active.id)) throw new Error("Invalid computer id.");
+  if (active && !validId.test(active.id)) throw new Error("Invalid computer id.");
   const save = (next: Directory) => {
     writeFileSync(file + ".new", JSON.stringify(next), { mode: 0o600 });
     renameSync(file + ".new", file);
     Object.assign(directory, next);
   };
+  const retire = (id: string) => {
+    if (validId.test(id) && !directory.computers.some(item => item.id === id)) {
+      rmSync(join(folder, "computers", id), { recursive: true, force: true });
+    }
+  };
+  if (directory.retired) {
+    retire(directory.retired);
+    save({ ...directory, retired: undefined });
+  }
   const list = (name: string): Computer[] => [
     { id: "local", machine: name, host: null, active: !active },
     ...directory.computers.map(({ id, machine, host }) => ({ id, machine, host, active: active?.id === id })),
@@ -35,6 +45,7 @@ export function computersAt(folder: string) {
   }
   return {
     active,
+    get restarting() { return !!directory.retired; },
     list,
     key: (vault: Vault) => active && unlock(active, vault),
     async add(link: string, name: string, vault: Vault, send: typeof fetch) {
@@ -55,7 +66,9 @@ export function computersAt(folder: string) {
       const id = randomUUID();
       const sealed = vault.encryptString(JSON.stringify({ id, host, key: paired.key })).toString("base64");
       const remaining = directory.computers.filter((item) => item !== previous);
-      save({ selected: previous && previous.id === directory.selected ? id : directory.selected, computers: [...remaining, { id, host, machine: paired.machine, sealed }] });
+      const replacingActive = previous && previous.id === active?.id;
+      save({ selected: replacingActive ? id : directory.selected, retired: replacingActive ? previous.id : undefined, computers: [...remaining, { id, host, machine: paired.machine, sealed }] });
+      if (previous && !replacingActive) retire(previous.id);
       return id;
     },
     select(id: string) {
@@ -73,6 +86,7 @@ export function computersAt(folder: string) {
         if (!reply?.ok && reply?.status !== 401) throw new Error("Couldn't disconnect from " + item.machine + ".");
       }
       save({ ...directory, computers: directory.computers.filter((entry) => entry.id !== id) });
+      retire(id);
     },
   };
 }

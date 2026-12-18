@@ -28,7 +28,7 @@ export const UPDATE = { computer: "Update Sidebots on this computer", app: "Upda
 export const NOT_RUNNING = "Sidebots isn't running on this computer.";
 
 /** A phone paired with this computer. `pairedAt` is in milliseconds since 1970. */
-export type Phone = { id: string; name: string; pairedAt: number };
+export type Phone = { remote?: boolean; id: string; name: string; pairedAt: number };
 
 /** What pairs one more phone: the link its QR code holds, and when the link runs out, in milliseconds since 1970. */
 export type PhonePairing = { link: string; expiresAt: number };

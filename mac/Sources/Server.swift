@@ -59,6 +59,7 @@ struct Phone: Decodable, Identifiable {
   let pairedAt: Double
   /// `phone`, or `desktop` for the desktop app.
   let kind: String
+  let remote: Bool?
 }
 
 /// A pairing code, as the server's `pair --json` command makes it.
@@ -215,7 +216,7 @@ enum SignIn {
 
   /// Reads the paired phones, which leave out the desktop app.
   func readPhones() async {
-    if let devices: [Phone] = try? Self.decode(await command(["devices", "--json"])) { phones = devices.filter { $0.kind == "phone" } }
+    if let devices: [Phone] = try? Self.decode(await command(["devices", "--json"])) { phones = devices.filter { $0.kind == "phone" || $0.remote == true } }
   }
 
   /// Looks whether the server answers on its port, by asking the server itself. A server with no address yet has its state read, which is where an address shows.

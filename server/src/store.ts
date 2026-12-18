@@ -157,6 +157,8 @@ alter table jobs rename column gmail_error to check_error;`,
   REFRESH_CODEX_TOOLS,
   { table: "jobs", column: "meeting_ended_minutes", change: "alter table jobs add column meeting_ended_minutes integer" },
   { table: "jobs", column: "unanswered_days", change: "alter table jobs add column unanswered_days integer" },
+  { table: "pairings", column: "local", change: "alter table pairings add column local integer not null default 0" },
+  { table: "devices", column: "remote", change: "alter table devices add column remote integer not null default 0" },
   { table: "jobs", column: "webhook_hash", change: "alter table jobs add column webhook_hash text" },
   REFRESH_CODEX_TOOLS,
 ];
@@ -256,10 +258,12 @@ create table if not exists devices (
   environment text check (environment in ('sandbox', 'production')),
   app         text,
   kind        text not null default 'phone' check (kind in ('phone', 'desktop')),
+  remote      integer not null default 0,
   paired_at   integer not null
 );
 create table if not exists pairings (
   code_hash  text primary key,
+  local      integer not null default 0,
   person_id  text not null references people(id),
   expires_at integer not null
 );
@@ -624,7 +628,8 @@ export function openStore(home: string, key?: Key) {
   const keepFiles = (agentIds: string[], files: Upload[]) =>
     files.map((file) => {
       // A name keeps its letters, digits, dots and dashes. Anything else becomes a dash, as does a %20 the phone wrote for a space.
-      const name = `${randomUUID().slice(0, 8)}-${basename(file.name).replace(/(?:%[0-9a-f]{2}|[^\w.-])+/gi, "-")}`;
+      const safe = basename(file.name).replace(/(?:%[0-9a-f]{2}|[^\w.-])+/gi, "-");
+      const name = `${randomUUID().slice(0, 8)}-${safe.length > 246 ? safe.slice(0, 214) + safe.slice(-32) : safe}`;
       for (const agentId of agentIds) writeFileSync(join(agentHome(agentId), "attachments", name), file.bytes);
       return `attachments/${name}`;
     });
@@ -1733,12 +1738,12 @@ export function openStore(home: string, key?: Key) {
     },
 
     /** Makes a code that pairs one device as the person, once, within `life` milliseconds, which is ten minutes unless one is given. Returns the code and when it expires. */
-    addPairing(personId: string, life = PAIRING_MS): { code: string; expiresAt: number } {
+    addPairing(personId: string, life = PAIRING_MS, local = false): { code: string; expiresAt: number } {
       const now = Date.now();
       db.prepare("delete from pairings where expires_at <= ?").run(now);
       const code = secret();
       const expiresAt = now + life;
-      db.prepare("insert into pairings (code_hash, person_id, expires_at) values (?, ?, ?)").run(hashOf(code), personId, expiresAt);
+      db.prepare("insert into pairings (code_hash, person_id, expires_at, local) values (?, ?, ?, ?)").run(hashOf(code), personId, expiresAt, Number(local));
       return { code, expiresAt };
     },
 
@@ -1750,15 +1755,15 @@ export function openStore(home: string, key?: Key) {
      * encrypted with, or nothing when the code is unknown, used or too old.
      */
     pair(code: string, name: string, kind: DeviceKind, replaces?: string): { key: string; notificationKey: string } | undefined {
-      const pairing = db.prepare("delete from pairings where code_hash = ? returning person_id, expires_at").get(hashOf(code)) as
-        | { person_id: string; expires_at: number }
+      const pairing = db.prepare("delete from pairings where code_hash = ? returning person_id, expires_at, local").get(hashOf(code)) as
+        | { person_id: string; expires_at: number; local: number }
         | undefined;
       if (!pairing || pairing.expires_at <= Date.now()) return undefined;
       if (replaces) db.prepare("delete from devices where key_hash = ? and person_id = ? and kind = ?").run(replaces, pairing.person_id, kind);
       const key = secret();
       // The server encrypts with this one, so it keeps the key itself. The phone reads it in base64.
       const notificationKey = randomBytes(32).toString("base64");
-      db.prepare("insert into devices (id, person_id, name, kind, key_hash, notification_key, paired_at) values (?, ?, ?, ?, ?, ?, ?)").run(
+      db.prepare("insert into devices (id, person_id, name, kind, key_hash, notification_key, paired_at, remote) values (?, ?, ?, ?, ?, ?, ?, ?)").run(
         randomUUID(),
         pairing.person_id,
         name,
@@ -1766,13 +1771,15 @@ export function openStore(home: string, key?: Key) {
         hashOf(key),
         notificationKey,
         Date.now(),
+        Number(kind === "desktop" && !pairing.local),
       );
       return { key, notificationKey };
     },
 
     /** Every paired device, the first to pair first. */
-    devices(): Device[] {
-      return db.prepare("select id, person_id, name, kind, paired_at from devices order by rowid").all() as Device[];
+    devices(): (Device & { remote?: true })[] {
+      const rows = db.prepare("select id, person_id, name, kind, paired_at, remote from devices order by rowid").all() as (Device & { remote: number })[];
+      return rows.map(({ remote, ...device }) => remote ? { ...device, remote: true as const } : device);
     },
 
     isPaired(device: Device): boolean {

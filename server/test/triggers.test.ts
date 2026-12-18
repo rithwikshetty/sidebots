@@ -255,6 +255,27 @@ test("a watched folder starts its job on each new file once it has stopped chang
   assert.doesNotMatch(prompts[2], /"old\.pdf"/);
 });
 
+test("a failed folder copy waits for retry and a long filename still fits with its extension", async () => {
+  const made = setup();
+  const { store, agents, ask, jobs, job, tick, idle, prompts } = made;
+  const folder = mkdtempSync(join(tmpdir(), "receipts-"));
+  const { json: saved } = await ask<Job>(0, "POST", jobs, { title: "Receipts", what: "File each receipt.", schedule: { type: "folder", path: folder } });
+  await made.until(() => store.lastCheck(saved.id) !== undefined);
+  writeFileSync(join(folder, "a".repeat(248) + ".pdf"), "Receipt");
+  const attachments = join(store.agentHome(agents[0].id), "attachments");
+  renameSync(attachments, attachments + "-away");
+  await tick();
+  await tick();
+  assert.deepEqual([job(saved.id).last_run_status, job(saved.id).waiting, prompts.length], ["failed", 1, 0]);
+  renameSync(attachments + "-away", attachments);
+  await ask(0, "POST", jobs + "/" + saved.id + "/run");
+  await made.until(() => prompts.length > 0);
+  await idle();
+  const copy = prompts[0].match(/copied to (attachments\/[^ ]+?\.pdf)/)![1];
+  assert.equal(readFileSync(join(store.agentHome(agents[0].id), copy), "utf8"), "Receipt");
+  assert.equal(job(saved.id).waiting, 0);
+});
+
 test("a folder that can't be watched is refused as the job is saved, and one that goes away shows on the job until it is back", async () => {
   const made = setup();
   const { home, ask, jobs, job, tick, state, agents, queue, store } = made;

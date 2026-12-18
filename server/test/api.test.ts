@@ -199,6 +199,8 @@ test("the desktop app pairs as a desktop, a device that names no kind is a phone
     ["iPad", "phone"],
     ["iPhone 2", "phone"],
   ]);
+  await pairAs(store.addPairing(alex.id, undefined, true).code, { name: "Local", kind: "desktop" });
+  assert.deepEqual(store.devices().filter(device => device.remote).map(device => device.name), ["Alex's Mac"]);
 });
 
 test("a phone removed on the computer is refused from its next request, and the person's other phones stay paired", async () => {
