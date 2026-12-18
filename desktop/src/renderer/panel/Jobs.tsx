@@ -4,6 +4,7 @@ import { JOB_RUN, WEEK, WEEKDAYS, plainText, scheduleWords, type Job, type Webho
 import { DAYS, ENDS, KINDS, ORDINALS, PAUSED_ARRIVALS_NOTE, TRIGGERS, WEBHOOK_WORDS, WEEKENDS, agenda, arrives, clock, conditionWords, draftChecks, jobChanges, jobDraft, localDate, nextWords, openWords, pickTrigger, repeatUnits, schedulePreview, shiftWeekends, startChange, startMonth, toggleDay, zoneNote, type CustomDraft, type JobDraft, type RepeatChoice, type Trigger } from "@client/jobs.ts";
 import { confirmDeleteJob, confirmReplaceKey, problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
+import { useActiveComputer } from "../lib/computers.ts";
 import { makeWebhookKey, runJob, saveJob } from "../lib/store.ts";
 import { useToday } from "../lib/window.ts";
 import { Button, IconButton } from "../ui/Button.tsx";
@@ -171,8 +172,9 @@ function TriggerMenu({ value, onChange }: { value: Trigger; onChange: (trigger: 
   );
 }
 
-/** What the picked trigger needs said: the search, the minutes or days, the folder or the filter, with what it does under it. */
+/** What the picked trigger needs said: the search, the minutes or days, the folder or the filter, with what it does under it. Another computer's folder is typed, since the folder picker shows only this one's. */
 function TriggerFields({ draft, change }: { draft: JobDraft; change: (patch: Partial<JobDraft>) => void }) {
+  const computer = useActiveComputer();
   const { note } = TRIGGERS[draft.trigger];
   const line = "flex-1 border-b border-line bg-transparent pt-1.5 pb-3 outline-none placeholder:text-ink3 focus:border-tint-ink min-w-0";
   const number = (words: string, label: string, value: string, unit: string, onChange: (value: string) => void, testId: string) => (
@@ -203,12 +205,17 @@ function TriggerFields({ draft, change }: { draft: JobDraft; change: (patch: Par
       ) : draft.trigger === "folder" ? (
         <div className="flex items-center gap-3">
           {text("Folder", draft.folder, "e.g. ~/Receipts", (folder) => change({ folder }), "job-folder-field")}
-          <Button size="sm" onClick={choose}>Choose…</Button>
+          {computer?.host ? null : <Button size="sm" onClick={choose}>Choose…</Button>}
         </div>
       ) : draft.trigger === "webhook" ? (
         <div className="flex">{text("Filter", draft.webhookFilter, "Every call", (webhookFilter) => change({ webhookFilter }), "job-filter-field")}</div>
       ) : null}
-      {note ? <p id="job-trigger-note" className="text-xs text-pretty text-ink2">{note}</p> : null}
+      {note ? (
+        <p id="job-trigger-note" className="text-xs text-pretty text-ink2">
+          {draft.trigger === "folder" && computer?.host ? `Type the folder's path on ${computer.machine}, where this job runs. ` : null}
+          {note}
+        </p>
+      ) : null}
     </>
   );
 }

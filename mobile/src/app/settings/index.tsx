@@ -16,9 +16,10 @@ const PRIVACY = "https://sidebots.app/privacy";
 /**
  * Settings, a sheet the computer at the foot of the agents opens. It leads
  * with the computers this phone has paired with: the one it is on, with
- * whether the phone reaches it, the others, which a tap switches to, and Add,
- * which opens the scanner for one more. Under that are Usage, which opens what the agents on that computer
- * used, and Connections, which opens the apps those agents can use as the
+ * whether the phone reaches it, the others, which a tap switches to and each
+ * of which has a button that disconnects from it, and Add, which opens the
+ * scanner for one more. Under that are Usage, which opens what the agents on
+ * that computer used, and Connections, which opens the apps those agents can use as the
  * person, and Diagnostics for the computer. Then the privacy policy and
  * Disconnect, with the app's version below. Disconnect asks first, has the
  * computer it is on forget the phone, and leaves the phone on the welcome

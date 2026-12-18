@@ -17,7 +17,8 @@ const words = (reason: unknown) => (reason instanceof Error ? reason.message : "
  * others it has paired with. The one in use says how the app stands with it,
  * and each other has a button that switches to it, for which the app closes
  * and opens again. It needs no server, so a person whose computer is out of
- * reach can leave it here.
+ * reach can leave it here. Removing one tells it first, and when it can't be
+ * told, asks whether to remove it from this Mac alone.
  */
 export function Computers() {
   const computers = useComputers();
@@ -40,7 +41,14 @@ export function Computers() {
   async function remove({ id, machine }: Computer) {
     if (!(await confirm({ title: `Remove ${machine}?`, message: "Its agents and their chats stay on it. To use it from here again, pair it with a new link.", action: "Remove", destructive: true }))) return;
     setBusy({ id, with: "remove" });
-    await window.desktop.removeComputer(id).then(loadComputers).catch((reason) => problem(`Couldn't remove ${machine}`, reason));
+    try {
+      await window.desktop.removeComputer(id).catch(async () => {
+        if (await confirm({ title: `Couldn't tell ${machine}`, message: `It may be asleep, off or offline. If you remove it anyway, only this Mac forgets it, and ${machine} lists this Mac under Phones until you remove it there.`, action: "Remove anyway", destructive: true })) await window.desktop.removeComputer(id, true);
+      });
+      await loadComputers();
+    } catch (reason) {
+      problem(`Couldn't remove ${machine}`, reason);
+    }
     setBusy(null);
   }
 
