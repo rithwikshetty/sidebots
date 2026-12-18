@@ -217,6 +217,9 @@ test("one turn uses the browser at a time, and a closed app ends what waits on i
   const waiting = cog.read();
   leave();
   assert.match(await waiting, /that window isn't open/);
+  const close = queue.browser.attach(agent.person_id, () => assert.fail("An action crossed browser sessions"));
+  assert.match(await cog.read(), /that window isn't open/);
+  close();
   store.close();
 });
 

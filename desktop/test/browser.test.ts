@@ -155,6 +155,9 @@ test("no request goes to this computer or its network, by address or by a name t
   expect(await cancelled("data:image/png;base64,AA")).toBe(false);
   electron.session.resolveHost.mockResolvedValue({ endpoints: [{ address: "127.0.0.1" }] });
   expect(await cancelled("https://rebound.example/", "mainFrame")).toBe(true);
+  expect(await cancelled("https://rebound.example/icon.png")).toBe(true);
+  electron.session.resolveHost.mockRejectedValue(new Error("Offline"));
+  expect(await cancelled("https://unknown.example/")).toBe(true);
 });
 
 test("an agent's page stays on the sites the person allowed, and says where it would have gone", async () => {

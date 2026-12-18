@@ -43,7 +43,7 @@ import SwiftUI
     self.board = board
     self.defaults = defaults
     self.connect = connect
-    on = defaults.object(forKey: Self.onKey) as? Bool ?? true
+    on = defaults.bool(forKey: Self.onKey)
     chosen = defaults.string(forKey: Self.agentKey)
   }
 

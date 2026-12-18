@@ -101,14 +101,13 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
   web.setPermissionCheckHandler(() => false);
   web.setDevicePermissionHandler(() => false);
   // Nothing in the page reaches this computer or its network, by an address that names them or a name that leads there.
-  web.webRequest.onBeforeRequest(({ url, resourceType }, answer) => {
+  web.webRequest.onBeforeRequest(({ url }, answer) => {
     const host = /^(https?|wss?):/.test(url) ? new URL(url).hostname : undefined;
     if (host === undefined) return answer({ cancel: !/^(data|blob|about):/.test(url) });
     if (!isPublicHost(host)) return answer({ cancel: true });
-    if (resourceType !== "mainFrame") return answer({});
     web.resolveHost(host).then(
-      ({ endpoints }) => answer({ cancel: endpoints.some((endpoint) => !isPublicHost(endpoint.address)) }),
-      () => answer({}),
+      ({ endpoints }) => answer({ cancel: !endpoints.length || endpoints.some((endpoint) => !isPublicHost(endpoint.address)) }),
+      () => answer({ cancel: true }),
     );
   });
   web.on("will-download", (event, item) => {
@@ -213,6 +212,7 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
     if (!sites.includes(siteOf(url)!)) return { outcome: "beyond", url };
     const did = await ask({ do: "read", from });
     if (!did?.page) return refused("The page isn't answering. It may be showing a message only the person can close, so hand it over.");
+    if (url !== address()) return refused("The page changed. Read it again.");
     return { outcome, page: { url, title: contents()!.getTitle(), ...did.page } };
   }
 
@@ -279,8 +279,10 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
     tell();
   }
 
+  let generation = 0;
   /** Ends an agent's use of the browser, and drops what it left waiting. The page stays. */
   function release(): void {
+    generation++;
     agentId = null;
     sites = [];
     beyond = undefined;
@@ -296,11 +298,14 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
   let line: Promise<unknown> = Promise.resolve();
   function take({ id, agent_id, sites: allowed, action }: BrowserCommand): void {
     if (action.do === "release") return release();
-    agentId = agent_id;
-    sites = allowed;
-    tell();
+    const started = generation;
     line = line.then(async () => {
+      if (started !== generation) return;
+      agentId = agent_id;
+      sites = allowed;
+      tell();
       const { result, files: sent = [] } = await act(action).catch((failure): Answer => ({ result: refused(failure instanceof Error ? failure.message : String(failure)) }));
+      if (started !== generation) return;
       try {
         const form = new FormData();
         form.append("result", JSON.stringify(result));
@@ -323,7 +328,7 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
         const reader = answer.ok ? answer.body?.getReader() : undefined;
         const decoder = new TextDecoder();
         let buffer = "";
-        for (let chunk = await reader?.read(); chunk && !chunk.done; chunk = await reader!.read()) {
+        for (let chunk = await reader?.read(); !signal.aborted && chunk && !chunk.done; chunk = await reader!.read()) {
           buffer += decoder.decode(chunk.value, { stream: true });
           const events = buffer.split("\n\n");
           buffer = events.pop()!;
@@ -335,6 +340,7 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
       } catch {
         // The server went away, and is asked again below.
       }
+      if (signal.aborted) return;
       release();
       await wait(RETRY_MS);
     }
@@ -354,6 +360,7 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
     follow(ready: boolean): void {
       if (ready === (listening !== undefined)) return;
       listening?.abort();
+      if (!ready) release();
       listening = ready ? new AbortController() : undefined;
       if (listening) void listen(listening.signal);
     },

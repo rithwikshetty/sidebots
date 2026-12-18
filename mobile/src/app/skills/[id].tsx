@@ -71,7 +71,7 @@ function Skills({ agent }: { agent: AgentWithLatest }) {
         ) : !skills.length ? (
           <View style={styles.empty}>
             <Text style={[styles.name, { color: theme.ink }]}>No skills yet</Text>
-            <Text style={[styles.note, { color: theme.ink2 }]}>After a piece of work you'd want done the same way again, ask {agent.name} to save it as a skill.</Text>
+            <Text style={[styles.note, { color: theme.ink2 }]}>After a piece of work you’d want done the same way again, ask {agent.name} to save it as a skill.</Text>
           </View>
         ) : (
           <>
@@ -93,7 +93,7 @@ function Skills({ agent }: { agent: AgentWithLatest }) {
             </View>
             {learned.length ? <Section title="Learned from working with you">{learned}</Section> : null}
             {installed.length ? <Section title="On your computer">{installed}</Section> : null}
-            {found.length ? null : <Text style={[styles.note, styles.empty, { color: theme.ink2 }]}>No skill matches "{search.trim()}".</Text>}
+            {found.length ? null : <Text style={[styles.note, styles.empty, { color: theme.ink2 }]}>No skill matches “{search.trim()}”.</Text>}
           </>
         )}
       </ScrollView>

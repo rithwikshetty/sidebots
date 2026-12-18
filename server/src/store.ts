@@ -31,7 +31,7 @@ export type Kept = {
   expires?: number | null;
 };
 /** A tool server a person added: what they call it, its address, and whether it is open to anyone, with no sign-in. */
-export type McpServer = { id: ServerId; name: string; url: string; open: boolean };
+export type McpServer = { id: ServerId; name: string; url: string; open: boolean; registration?: { issuer: string; client: string } };
 /** A file as it arrives with a message. */
 export type Upload = { name: string; bytes: Uint8Array };
 /** What a message can carry besides its text: files, the message it answers, the job that sent it, when it is an ask, where the ask stands and what it asks, the other agent when it is between two, and the change it tells of when it is a notice of one. */
@@ -883,10 +883,10 @@ export function openStore(home: string, key?: Key) {
     },
 
     /** Seals what signs people in when the store has a key, files from before it had one included. It fails when the key can't be had. */
-    secureSecrets(): void {
+    secureSecrets(seal = true): void {
       const files = [apiKeysFile, connectionsFile, serversFile, machineFile];
       for (const file of files) file.read();
-      for (const file of files) file.secure();
+      for (const file of files) file.secure(seal);
     },
 
     /** Adds an agent that runs on a provider, on the model and effort a new agent starts on there. One made for something starts with that `purpose` in its instructions. */

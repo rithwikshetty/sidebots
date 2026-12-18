@@ -54,7 +54,14 @@ export function computersAt(folder: string) {
       if (!vault.isEncryptionAvailable()) throw new Error("Unlock the keychain before pairing.");
       const { host, code } = target;
       const previous = directory.computers.find((item) => item.host === host);
-      const replaces = previous && createHash("sha256").update(unlock(previous, vault)).digest("hex");
+      let replaces: string | undefined;
+      if (previous) {
+        try {
+          replaces = createHash("sha256").update(unlock(previous, vault)).digest("hex");
+        } catch {
+          throw new Error("Remove the saved computer first. Its key could not be unlocked.");
+        }
+      }
       const reply = await send("https://" + host + "/pair", {
         method: "POST", redirect: "error", credentials: "omit", signal: AbortSignal.timeout(10000),
         headers: { Authorization: "Pairing " + code, [CONTRACT_HEADER]: String(CONTRACT_VERSION), "Content-Type": "application/json" },

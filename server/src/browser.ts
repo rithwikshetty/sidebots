@@ -85,7 +85,7 @@ export function createBrowser() {
       const send = (action: BrowserAction): Promise<Answered> => {
         if (signal.aborted) return Promise.resolve(failed("Stopped."));
         const at = desks.get(personId);
-        if (!at) return Promise.resolve(failed(CLOSED));
+        if (!at || (desk && desk !== at)) return Promise.resolve(failed(CLOSED));
         if (at !== desk) {
           if (at.user && at.user !== me) return Promise.resolve(failed(`${at.user.agent} is using the shared browser. Finish what you can without it, or try again later.`));
           desk = at;

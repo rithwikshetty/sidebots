@@ -226,7 +226,7 @@ export function runtimeInstructions(
     .filter(Boolean)
     .join(" ");
   const nowMs = context?.now ?? Date.now();
-  const facts = (context?.facts ?? []).slice(0, 40);
+  const facts = [...(context?.facts ?? [])].sort((a, b) => b.updated_at - a.updated_at).slice(0, 40);
   const factsBlock = facts.length
     ? `Key facts about ${person.name}:\n${facts.map((f) => `- [${f.category}] ${f.key}: ${f.value}`).join("\n")}`
     : "";
@@ -859,7 +859,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       }
       store.noteFiles(id, found, looks.get(id) ?? new Set(), now());
       looks.set(id, new Set(found.map((file) => file.key)));
-      if (store.jobEvents(id, false).length) void kick(agent_id);
+      if (store.jobEvents(id, false).length) return kick(agent_id);
     } finally {
       looking.delete(id);
     }
@@ -1881,14 +1881,14 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       }
     },
 
+    async tick(): Promise<void> {
+      await Promise.all([...store.agentsWithDueJobs(now()).map(kick), ...store.folderJobs().map(look)]);
+    },
+
     /** Starts the clock that runs each job when its time comes, and looks in the folders jobs watch. Returns a function that stops it. */
     startClock(): () => void {
-      const tick = () => {
-        store.agentsWithDueJobs(now()).forEach((agentId) => void kick(agentId));
-        store.folderJobs().forEach((job) => void look(job));
-      };
-      tick();
-      const timer = setInterval(tick, CLOCK_MS);
+      void this.tick();
+      const timer = setInterval(this.tick, CLOCK_MS);
       return () => clearInterval(timer);
     },
   };

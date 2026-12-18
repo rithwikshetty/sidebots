@@ -54,15 +54,23 @@ function run() {
   return JSON.stringify(ObjC.deepUnwrap(model.neighborsForStringMaximumCountDistanceType(word, 4, 0)));
 }`;
 
+const related = new Map<string, string[]>();
+
 export async function relatedWords(text: string, signal?: AbortSignal): Promise<string[]> {
   if (!isMac() || !/^[a-z]{4,40}$/i.test(text)) return [];
+  const query = text.toLowerCase();
+  const known = related.get(query);
+  if (known) return known;
   try {
     const { stdout } = await execFileAsync("/usr/bin/osascript", ["-l", "JavaScript", "-e", NEIGHBORS], {
-      env: { SIDEBOTS_QUERY: text.toLowerCase() },
+      env: { SIDEBOTS_QUERY: query },
       timeout: 1500,
       signal,
     });
-    return z.array(z.string()).parse(JSON.parse(stdout));
+    const words = z.array(z.string()).parse(JSON.parse(stdout));
+    if (related.size >= 100) related.delete(related.keys().next().value!);
+    related.set(query, words);
+    return words;
   } catch {
     return [];
   }

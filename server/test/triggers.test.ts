@@ -53,8 +53,7 @@ function setup(address?: string) {
   const idle = () => until(() => queue.diagnostics(people[0].id).active.length === 0);
   /** One tick of the clock, with the looks in folders it starts. */
   const tick = async () => {
-    queue.startClock()();
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await queue.tick();
     await idle();
   };
   return { home, store, queue, connections, app, people, agents, prompts, state, ask, jobs, job, until, idle, tick, device: devices[0] };

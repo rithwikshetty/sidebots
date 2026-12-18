@@ -160,7 +160,7 @@ It prints a QR code, and the same code as a link. The person scans the code in t
 
 In Settings, open Computers on the Mac or tap Add a computer on the phone. On the other computer, run `pnpm pair Alex` in `server/` with your own person’s name. Paste the link on the Mac or scan the code on the phone. Use a fresh code for each device. Switching reopens the app with that computer’s chats and drafts. The phone’s widget, shortcuts and share sheet use the selected computer. Mac menu bar quick capture uses the local Mac.
 
-To revoke a desktop from the host, run `pnpm devices` and `pnpm remove-device <id>` there. Forgetting an unreachable computer locally leaves the device registered on that host.
+To revoke a desktop, remove it in Settings → Phones on the host Mac, or run `pnpm devices` and `pnpm remove-device <id>` there. Forgetting an unreachable computer locally leaves the device registered on that host.
 
 ## Run the desktop app
 
@@ -219,7 +219,7 @@ Open **Today** from the agent list or press ⌘T on the Mac. Select a decision t
 
 Open an agent’s **Memory → Shared memory** to write facts that all your agents should use. Each agent also has its own instructions and notes. To hand work between agents, try “Ask Cog to total these receipts and send back a CSV.” Only the agents in the exchange get copies of the attached files.
 
-On the Mac, press **⌥Space** in any app to send an agent a task without opening the window. Type it, press Tab or ⌘1 to ⌘9 to change the agent, and press Return. The panel offers what you copied: click it, or press ⇧⌘V, to add the text, link, image or file. Escape closes the panel and keeps what you wrote. When another app uses ⌥Space, turn it off in the menu bar panel.
+On the Mac, enable **Quick capture with ⌥Space** in the menu bar panel, then press **⌥Space** in any app to send an agent a task without opening the window. Type it, press Tab or ⌘1 to ⌘9 to change the agent, and press Return. The panel offers what you copied: click it, or press ⇧⌘V, to add the text, link, image or file. Escape closes the panel and keeps what you wrote. When another app uses ⌥Space, turn it off in the menu bar panel.
 
 When an agent asks before it acts, its notification has **Allow** and **Don't allow** if it shows the whole ask. Anything longer, and a question that needs more than a yes, opens in the chat. On iPhone, Allow needs the phone unlocked.
 
@@ -302,7 +302,9 @@ API keys, connection tokens, tool server addresses and relay credentials are in 
 
 This doesn't stop a program that runs as you, an agent's own commands included, from asking the Keychain for the key as Sidebots does. On a server you share, that covers every person's secrets. Older releases cannot read sealed files. Back up the folder and your login Keychain before upgrading.
 
-On Linux the files are not encrypted, and the same holds on a Mac with `SIDEBOTS_KEYCHAIN=off`. Set that only for a data folder that isn't sealed yet: with it, the server can't open files that are. Moving a sealed folder to another computer takes the key too, so sign in again there instead.
+On Linux the files are not encrypted, and the same holds on a Mac with `SIDEBOTS_KEYCHAIN=off`. Set that only for a data folder that isn't sealed yet: with it, the server can't open files that are. The key is specific to the data folder’s path.
+
+Before moving the folder or running an older version, quit Sidebots and stop its server. In this version’s `server/` directory, run `node src/main.ts unseal` on the original Mac with the original `SIDEBOTS_HOME` and port. This writes the four files in plain text with owner-only permissions. Keep them private during the move. A normal start on a Mac seals them again. For a full downgrade, restore the matching database backup too.
 
 Adding a connection of Sidebots' own takes:
 

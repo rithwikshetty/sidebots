@@ -1218,8 +1218,12 @@ export function createConnections(
       const { challenge } = await greet(reach, server.url, signal);
       const at = await discover(reach, server.url, challenge, signal);
       // Sidebots' file says what it is to whoever reads one, as Notion does. Anyone else is asked for a client id.
-      const client = at.takesFile && clients.notion ? clients.notion : await register(reach, at, SIGN_IN_REDIRECT, signal);
-      if (!serverOf(personId, id)) throw new Error("That server was removed.");
+      const file = at.takesFile && clients.notion;
+      const known = server.registration?.issuer === at.issuer && server.registration.client;
+      const client = file || known || await register(reach, at, SIGN_IN_REDIRECT, signal);
+      const current = serverOf(personId, id);
+      if (!current) throw new Error("That server was removed.");
+      if (!file && !known) store.setServer(personId, { ...current, registration: { issuer: at.issuer, client } });
       return begin(personId, id, device?.id, { ...at, client, redirect: SIGN_IN_REDIRECT, asks: {}, granter: { name: server.name, token: at.token, resource: at.resource, ask: reach } });
     },
 

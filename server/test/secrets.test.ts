@@ -56,7 +56,15 @@ test("on a Mac the files that sign people in are sealed, those saved before amon
   other.setApiKey(id, "voice", "voice-secret");
   assert.deepEqual([other.apiKey(id, "voice"), items.size], ["voice-secret", 1]);
   assert.doesNotMatch(readFileSync(join(home, "api-keys.json"), "utf8"), /secret/);
+  other.secureSecrets(false);
   other.close();
+  const restored = openStore(home);
+  assert.equal(restored.machine()?.tunnelToken, "tunnel-secret");
+  assert.equal(restored.apiKey(id, "voice"), "voice-secret");
+  assert.equal(restored.connection(id, "gmail")?.token, "lasting-secret");
+  assert.equal(restored.servers(id)[0].name, "One");
+  for (const name of FILES) assert.equal(statSync(join(home, name)).mode & 0o777, 0o600);
+  restored.close();
 });
 
 test("a Keychain that is locked or has lost the key fails in words, and changes nothing that is saved", () => {

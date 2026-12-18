@@ -237,16 +237,26 @@ if (process.argv[2] === "sign-in" || process.argv[2] === "signed-in") {
   }
 }
 
-if (process.argv[2] === "status") {
+if (process.argv[2] === "status" || process.argv[2] === "unseal") {
   // Sidebots names its contract version on every answer, refusals included. The address refuses a request with no `Authorization` header before it reaches the server.
   const answers = (origin: string) =>
     fetch(`${origin}/status`, { headers: { Authorization: "Bearer status" }, signal: AbortSignal.timeout(5000) }).then(
       (response) => response.headers.has(CONTRACT_HEADER),
       () => false,
     );
+  const running = await answers(`http://127.0.0.1:${PORT}`);
+  if (process.argv[2] === "unseal") {
+    if (running) {
+      console.error("Quit Sidebots and stop its server before unsealing its files.");
+      process.exit(1);
+    }
+    store.secureSecrets(false);
+    console.log("The secret files in " + home + " are readable by this account without the Keychain.");
+    process.exit(0);
+  }
   const address = store.machine()?.address ?? null;
   const status = {
-    running: await answers(`http://127.0.0.1:${PORT}`),
+    running,
     address,
     // Whether any agent has a turn queued or running, in its chat or beside it, which an update waits for before it restarts the server.
     working: store.people().some((person) => store.agentsFor(person.id).some((agent) => avatarStateOf(agent) === "working")),

@@ -73,7 +73,7 @@ A device has a `kind`: `phone` or `desktop`. A desktop names its kind as it pair
 ## Mac app
 
 - The panel's first row opens the window: "Open Sidebots". The second opens quick capture.
-- Quick capture is a small panel over any app, opened with ⌥Space, which a switch in the menu bar panel turns off. It takes the keyboard and leaves the app in front active. The chosen agent stands on its edge, works while the message goes and hops when it has it. Escape or a click elsewhere closes it and keeps the draft, and a message that doesn't send brings it back with the reason.
+- Quick capture is a small panel over any app, opened from the menu bar or with ⌥Space when enabled. It takes the keyboard and leaves the app in front active. The chosen agent stands on its edge, works while the message goes and hops when it has it. Escape or a click elsewhere closes it and keeps the draft, and a message that doesn't send brings it back with the reason.
 - Quick capture tells what the clipboard holds from its types alone and reads it only when the person adds it. A copy marked as a password is never offered.
 - Quick capture pairs as a `desktop` of its own and keeps its key in `quick-capture.json` in `~/Library/Application Support/app.sidebots.mac`, which only the person's account can read. A message sent again unchanged carries the same send id, so it arrives once.
 - Opening Sidebots while it runs opens the window. Opening it for the first time ends setup in the window, not in the QR code. Sidebots opened by the system at login shows only its menu bar icon.

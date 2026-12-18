@@ -79,12 +79,11 @@ export function secretFile<Contents extends object>(home: string, name: string, 
   return {
     read: (): Contents => open(saved()),
     write,
-    /** Seals a file that was saved without a key, and has the key in hand for one that is sealed. */
-    secure(): void {
+    secure(seal: boolean): void {
       if (!key || !existsSync(path)) return;
       const contents = saved();
-      if (isSealed(contents)) open(contents);
-      else write(contents as Contents);
+      if (seal && !isSealed(contents)) write(contents as Contents);
+      if (!seal && isSealed(contents)) swapIn(path, open(contents));
     },
   };
 }
