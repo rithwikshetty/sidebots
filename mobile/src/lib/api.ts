@@ -90,6 +90,13 @@ export async function addComputer(link: string): Promise<string> {
   return id;
 }
 
+function activate(id: string, computer: Pairing): void {
+  SecureStore.setItem(DEVICE_KEY, computer.key, KEYCHAIN);
+  SecureStore.setItem(NOTIFICATION_KEY, computer.notificationKey, KEYCHAIN);
+  Storage.setItemSync(ACTIVE_KEY, id);
+  Storage.removeItemSync(REMOVED_KEY);
+}
+
 export async function switchComputer(id: string): Promise<void> {
   if (id === active || switching) return;
   const next = computers.some(item => item.id === id) && savedComputer(id);
@@ -100,15 +107,17 @@ export async function switchComputer(id: string): Promise<void> {
       const { uri, headers } = remote("/push-token");
       await send(uri, headers.Authorization, { method: "DELETE" }).catch(() => undefined);
     }
-    SecureStore.setItem(NOTIFICATION_KEY, next.notificationKey, KEYCHAIN);
-    Storage.setItemSync(ACTIVE_KEY, id);
-    Storage.removeItemSync(REMOVED_KEY);
+    activate(id, next);
     await reloadAppAsync("Switch Sidebots computer");
   } catch (error) {
-    if (active) Storage.setItemSync(ACTIVE_KEY, active);
-    else Storage.removeItemSync(ACTIVE_KEY);
-    if (pairing) SecureStore.setItem(NOTIFICATION_KEY, pairing.notificationKey, KEYCHAIN);
     switching = false;
+    if (active && pairing) activate(active, pairing);
+    else {
+      Storage.removeItemSync(ACTIVE_KEY);
+      if (removed) Storage.setItemSync(REMOVED_KEY, "yes");
+      SecureStore.setItem(NOTIFICATION_KEY, "", KEYCHAIN);
+      await SecureStore.deleteItemAsync(DEVICE_KEY);
+    }
     throw error;
   }
 }
@@ -164,9 +173,8 @@ export function keepPairing({ host, key, notificationKey, machine }: Pairing): v
   if (pairing) throw new Error("Use Add computer in Settings.");
   const id = randomUUID();
   saveComputer({ host, key, notificationKey, machine }, id);
-  Storage.setItemSync(ACTIVE_KEY, active = id);
-  SecureStore.setItem(NOTIFICATION_KEY, notificationKey, KEYCHAIN);
-  Storage.removeItemSync(REMOVED_KEY);
+  activate(id, { host, key, notificationKey, machine });
+  active = id;
   pairing = { host, key, machine, notificationKey };
   removed = false;
   fresh = true;
@@ -203,6 +211,7 @@ export function unpair(byComputer = true): void {
   pairing = null;
   removed = byComputer;
   listeners.forEach((listener) => listener());
+  active = null;
 }
 
 /**

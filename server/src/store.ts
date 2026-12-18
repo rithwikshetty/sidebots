@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { COLOR, PAGE, PROVIDERS, RUN, USAGE_DAYS, WORK_LISTED, betweenAgents, nextRun, plainText, readableColor, selectionOf } from "./contract.ts";
 import type { About, Agent, AgentWithLatest, Ask, Avatar, Commitment, CommitmentInput, CommitmentOwner, CommitmentPatch, CommitmentStatus, ConnectionId, Day, Diagnostics, Fact, FactCategory, Found, Job, JobFields, Limit, Memory, Message, Plan, Provider, PushToken, Question, Schedule, SearchAll, Selection, Sender, ServerId, Status, Switched, TurnKind, Usage, Used } from "./contract.ts";
-import { secretFile, swapIn, type Key } from "./secrets.ts";
+import { secretFile, type Key } from "./secrets.ts";
 
 export type Person = { id: string; name: string };
 /** How a person's agents sign in to a provider: the provider's config folder of the person's own, which holds their login, rules, skills and sessions. */
@@ -502,7 +502,7 @@ export function openStore(home: string, key?: Key) {
 
   const agentHome = (agentId: string) => join(home, "agents", agentId);
   const avatarsHome = join(home, "avatars");
-  const machinePath = join(home, "machine.json");
+  const machineFile = secretFile<Machine>(home, "machine.json", key);
   const privateFiles = join(home, ".turn-secrets");
   const apiKeysFile = secretFile<Record<string, string | Partial<Record<Provider | "voice", string>>>>(home, "api-keys.json", key);
   /**
@@ -805,7 +805,9 @@ export function openStore(home: string, key?: Key) {
 
     /** Seals what signs people in when the store has a key, files from before it had one included. It fails when the key can't be had. */
     secureSecrets(): void {
-      for (const file of [apiKeysFile, connectionsFile, serversFile]) file.secure();
+      const files = [apiKeysFile, connectionsFile, serversFile, machineFile];
+      for (const file of files) file.read();
+      for (const file of files) file.secure();
     },
 
     /** Adds an agent that runs on a provider, on the model and effort a new agent starts on there. One made for something starts with that `purpose` in its instructions. */
@@ -1691,11 +1693,12 @@ export function openStore(home: string, key?: Key) {
 
     /** Keeps how this server is known to the relay, readable only by the server's user account. */
     setMachine(machine: Machine): void {
-      writeFileSync(machinePath, JSON.stringify(machine), { mode: 0o600 });
+      machineFile.write(machine);
     },
 
     machine(): Machine | undefined {
-      return existsSync(machinePath) ? (JSON.parse(readFileSync(machinePath, "utf8")) as Machine) : undefined;
+      const machine = machineFile.read();
+      return machine.privateKey ? machine : undefined;
     },
 
     close(): void {

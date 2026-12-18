@@ -25,7 +25,7 @@ function keychain() {
   return { items, calls, state, security };
 }
 const folder = () => mkdtempSync(join(tmpdir(), "sidebots-secrets-"));
-const FILES = ["api-keys.json", "connections.json", "mcp-servers.json"];
+const FILES = ["api-keys.json", "connections.json", "mcp-servers.json", "machine.json"];
 
 test("on a Mac the files that sign people in are sealed, those saved before among them, with a key that no command line shows", () => {
   const home = folder();
@@ -35,6 +35,7 @@ test("on a Mac the files that sign people in are sealed, those saved before amon
   plain.setApiKey(id, "claude", "sk-ant-secret");
   plain.setConnection(id, "gmail", { account: "alex@example.com", token: "lasting-secret" });
   plain.setServer(id, { id: "mcp-one", name: "One", url: "https://mcp.example.com/mcp?key=in-address", open: true });
+  plain.setMachine({ privateKey: "relay-secret", tunnelToken: "tunnel-secret" });
   plain.close();
 
   const store = openStore(home, keychainKey(home, security));
@@ -51,6 +52,7 @@ test("on a Mac the files that sign people in are sealed, those saved before amon
 
   // Another process, as a command in a terminal is, opens them with the same key, and what it saves is sealed too.
   const other = openStore(home, keychainKey(home, security));
+  assert.deepEqual(other.machine(), { privateKey: "relay-secret", tunnelToken: "tunnel-secret" });
   other.setApiKey(id, "voice", "voice-secret");
   assert.deepEqual([other.apiKey(id, "voice"), items.size], ["voice-secret", 1]);
   assert.doesNotMatch(readFileSync(join(home, "api-keys.json"), "utf8"), /secret/);

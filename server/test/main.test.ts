@@ -130,7 +130,7 @@ test("a standalone server with no terminal keeps its pairing and commitments acr
   const home = mkdtempSync(join(tmpdir(), "sidebots-standalone-"));
   const { listener, port } = await listen();
   await new Promise((resolve) => listener.close(resolve));
-  const env = { ...process.env, SIDEBOTS_HOME: home, PORT: String(port), SIDEBOTS_RELAY: "off" };
+  const env = { ...process.env, SIDEBOTS_HOME: home, SIDEBOTS_KEYCHAIN: "off", PORT: String(port), SIDEBOTS_RELAY: "off" };
   const cli = (...args: string[]) => execFileSync(process.execPath, [MAIN, ...args], { env, encoding: "utf8" });
   cli("add-person", "Alex", "codex", join(home, "codex"), "--brief", "off");
   const { link } = JSON.parse(cli("pair", "Alex", "--host", "test.invalid", "--json"));

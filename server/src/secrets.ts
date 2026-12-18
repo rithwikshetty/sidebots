@@ -42,15 +42,15 @@ export function keychainKey(home: string, security: Security = runSecurity): Key
       security(["-i"], `add-generic-password -a ${account} -s ${SERVICE} -w ${randomBytes(32).toString("hex")}\n`);
       held = find();
     }
-    if (!held) throw new Error("The key to Sidebots' saved API keys and sign-ins isn't in your Mac's Keychain. Restore the login keychain, or delete api-keys.json, connections.json and mcp-servers.json from Sidebots' data folder and sign in again.");
+    if (!held) throw new Error("The key to Sidebots' saved API keys and sign-ins isn't in your Mac's Keychain. Restore the login keychain for this data folder.");
     return held;
   };
 }
 
 /** Writes a file only this account can read. It is swapped in whole, since the server reads it for a turn that may start while it is being saved. */
-export function swapIn(path: string, contents: unknown): void {
-  const written = `${path}.new`;
-  writeFileSync(written, JSON.stringify(contents), { mode: 0o600 });
+function swapIn(path: string, contents: unknown): void {
+  const written = `${path}.${randomBytes(8).toString("hex")}.new`;
+  writeFileSync(written, JSON.stringify(contents), { mode: 0o600, flag: "wx" });
   renameSync(written, path);
 }
 
@@ -66,7 +66,7 @@ export function secretFile<Contents extends object>(home: string, name: string, 
     try {
       return JSON.parse(Buffer.concat([opener.update(contents.data, "base64"), opener.final()]).toString()) as Contents;
     } catch {
-      throw new Error(`The key in your Mac's Keychain doesn't open ${name}. Restore the login keychain, or delete the file from Sidebots' data folder and sign in again.`);
+      throw new Error(`The key in your Mac's Keychain doesn't open ${name}. Restore the login keychain for this data folder.`);
     }
   };
   const write = (contents: Contents): void => {

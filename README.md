@@ -240,9 +240,9 @@ Choose **Settings → Connections → Add server** on the desktop or the phone, 
 
 ### Where secrets are kept
 
-API keys, the tokens of connections and the addresses of the servers you add are in `api-keys.json`, `connections.json` and `mcp-servers.json` in `~/.sidebots`, which only your account can read. On a Mac these files are encrypted with a key in your login Keychain, so a copy of the folder or a backup of it gives nothing away. The server seals files that aren't yet sealed as it starts, and doesn't start when the Keychain won't give it the key of sealed ones.
+API keys, connection tokens, tool server addresses and relay credentials are in `api-keys.json`, `connections.json`, `mcp-servers.json` and `machine.json` in `~/.sidebots`, which only your account can read. On a Mac these files are encrypted with a key in your login Keychain, so a copy of the folder or a backup of it gives nothing away. The server seals files that aren't yet sealed as it starts, and doesn't start when the Keychain won't give it the key of sealed ones.
 
-This doesn't stop a program that runs as you, an agent's own commands included, from asking the Keychain for the key as Sidebots does. On a server you share, that covers every person's secrets. `machine.json`, which holds this computer's key for the relay, is not encrypted.
+This doesn't stop a program that runs as you, an agent's own commands included, from asking the Keychain for the key as Sidebots does. On a server you share, that covers every person's secrets. Older releases cannot read sealed files. Back up the folder and your login Keychain before upgrading.
 
 On Linux the files are not encrypted, and the same holds on a Mac with `SIDEBOTS_KEYCHAIN=off`. Set that only for a data folder that isn't sealed yet: with it, the server can't open files that are. Moving a sealed folder to another computer takes the key too, so sign in again there instead.
 
