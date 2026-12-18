@@ -13,7 +13,7 @@ import Storage from "expo-sqlite/kv-store";
 import * as WebBrowser from "expo-web-browser";
 import type { Avatar } from "@server/contract";
 import { createStore } from "@client/store";
-import { avatarSheet, isPaired, onPairing, remote, request, unpair } from "./api";
+import { avatarSheet, computerKey, isPaired, onPairing, remote, request, unpair } from "./api";
 import { demoFetch, isDemo } from "./demo";
 import type { Picked } from "./files";
 
@@ -26,7 +26,7 @@ const store = createStore<Picked>({
     const events = remote("/events");
     return (isDemo(events.uri) ? demoFetch : streamingFetch)(events.uri, { headers: { ...events.headers, Accept: "text/event-stream" }, signal });
   },
-  storage: { getItem: (key) => Storage.getItemSync(key), setItem: (key, value) => void Storage.setItem(key, value) },
+  storage: { getItem: (key) => isPaired() ? Storage.getItemSync(computerKey(key)) : null, setItem: (key, value) => void Storage.setItem(computerKey(key), value) },
   // iOS drops the stream while the app is in the background, and leaves it open while the app is only covered, as by Control Centre.
   onFront(listener) {
     let dropped = false;

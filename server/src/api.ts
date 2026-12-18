@@ -585,6 +585,11 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
   });
 
   /** The phone says where Apple delivers its notifications, once it allows them. */
+  app.delete("/push-token", (c) => {
+    store.pauseNotifications(c.var.device.id);
+    return c.json({});
+  });
+
   app.put("/push-token", async (c) => {
     const push = pushToken(await c.req.json<Partial<PushToken>>());
     if (!push) return c.json({ error: NOT_A_PUSH_TOKEN }, 400);

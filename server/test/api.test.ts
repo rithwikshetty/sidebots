@@ -4150,3 +4150,15 @@ test("the first agent uses the account's available default for its brief and cha
   assert.equal(store.agent(ruby.id)?.model, "available");
   assert.equal(store.agent(ruby.id)?.ran_on?.model, "available");
 });
+
+test("switching hosts pauses this device's notifications and keeps both phones paired", async () => {
+  const { store, call, pair } = setup(async () => reply("ok"));
+  const phone = pair(ME);
+  const tablet = pair(ME);
+  await call(phone, "PUT", "/push-token", { token: "ab".repeat(32), environment: "production" });
+  await call(tablet, "PUT", "/push-token", { token: "cd".repeat(32), environment: "production" });
+  assert.equal((await call(phone, "DELETE", "/push-token")).status, 200);
+  assert.deepEqual(store.pushTargetsFor(store.personByName(ME)!.id).map(item => item.token), ["cd".repeat(32)]);
+  assert.equal((await call(phone, "GET", "/agents")).status, 200);
+  assert.equal((await call(tablet, "GET", "/agents")).status, 200);
+});

@@ -17,7 +17,7 @@ import { router } from "expo-router";
 import Storage from "expo-sqlite/kv-store";
 import * as TaskManager from "expo-task-manager";
 import type { AgentWithLatest, PushToken } from "@server/contract";
-import { isPaired, request } from "./api";
+import { computerKey, isPaired, request } from "./api";
 import { onAgents, useAgents } from "./state";
 
 // The chat open on the stack, which openChat closes sheets down to or puts another in place of, and what listens for it.
@@ -149,7 +149,7 @@ function setChatOnScreen(agentId: string | null): void {
   chatOnScreen = agentId;
   if (agentId) {
     chatShown = true;
-    void Storage.setItem(LAST_CHAT, agentId);
+    void Storage.setItem(computerKey(LAST_CHAT), agentId);
   }
   listeners.forEach((listener) => listener());
 }
@@ -163,7 +163,7 @@ function setChatOnScreen(agentId: string | null): void {
  */
 export function openLastChat(agents: AgentWithLatest[]): void {
   if (chatShown || agents.length === 0 || agents.some((agent) => agent.id === opened?.agentId)) return;
-  const last = Storage.getItemSync(LAST_CHAT);
+  const last = Storage.getItemSync(computerKey(LAST_CHAT));
   openChat(agents.some((agent) => agent.id === last) ? last! : agents[0].id);
 }
 

@@ -1629,6 +1629,11 @@ export function openStore(home: string) {
         .map(({ app, ...target }) => (app === null ? target : { ...target, app })) as PushTarget[];
     },
 
+    pauseNotifications(deviceId: string): void {
+      db.prepare("update devices set push_token = null, environment = null, app = null where id = ?").run(deviceId);
+      db.prepare("delete from activities where device_id = ?").run(deviceId);
+    },
+
     /** Forgets a token Apple no longer delivers to. The phone stays paired. */
     clearPushToken(token: string): void {
       clearPushToken.run(token);
