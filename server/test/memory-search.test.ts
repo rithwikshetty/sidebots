@@ -120,7 +120,11 @@ test("commitments, structured facts, pinning, and /search/all work end-to-end vi
     assert.equal(patchC.status, 200);
     assert.equal((await patchC.json()).status, "snoozed");
 
-    // Reopen so it shows in runtimeInstructions
+    const edited = await api.request(`/commitments/${createdC.id}`, {
+      method: "PATCH", headers: auth, body: JSON.stringify({ notes: "Updated", snoozed_until: null }),
+    });
+    assert.equal((await edited.json()).snoozed_until, snoozeUntil);
+
     await api.request(`/commitments/${createdC.id}`, {
       method: "PATCH",
       headers: { ...auth, "Content-Type": "application/json" },
@@ -185,7 +189,9 @@ test("agent tools track/update commitments, remember/forget facts, and block pri
   const { store, person, connections, cleanup } = makeEnv();
   try {
     const ruby = store.createAgent(person, "Ruby", "cog", "claude");
-    let toolOutputs: string[] = [];
+    const privateValue = "test-private-key";
+    store.setApiKey(person.id, "claude", privateValue);
+    const toolOutputs: string[] = [];
     const driver = {
       runTurn: async (turn: Turn) => {
         const tools = Object.fromEntries(toolsFor(turn).map((t) => [t.name, t]));
@@ -196,6 +202,9 @@ test("agent tools track/update commitments, remember/forget facts, and block pri
         toolOutputs.push(await tools.remember_fact.run({ category: "person", key: "Accountant", value: "Priya" }));
         toolOutputs.push(await tools.list_facts.run({ category: "person" }));
         toolOutputs.push(await tools.forget_fact.run({ id_or_key: "Accountant" }));
+        toolOutputs.push(await tools.remember_fact.run({ category: "person", key: "Key", value: privateValue }));
+        toolOutputs.push(await tools.track_commitment.run({ title: "Keep " + privateValue }));
+        toolOutputs.push(await tools.update_commitment.run({ id, notes: privateValue }));
         turn.replied("All tracked", [turn.prompt.id]);
         return { sessionId: "s1", contextTokens: 10, cost: 0, tokens: 10 };
       },
@@ -213,6 +222,9 @@ test("agent tools track/update commitments, remember/forget facts, and block pri
     assert.match(toolOutputs[3], /Remembered \[person\] Accountant: Priya/);
     assert.match(toolOutputs[4], /Accountant: Priya/);
     assert.match(toolOutputs[5], /Forgot that fact/);
+    assert.equal(toolOutputs.length, 9);
+    for (const answer of toolOutputs.slice(6)) assert.match(answer, /Keep private values out/);
+    assert.doesNotMatch(JSON.stringify([store.facts(person.id), store.commitments(person.id)]), /test-private-key/);
   } finally {
     cleanup();
   }

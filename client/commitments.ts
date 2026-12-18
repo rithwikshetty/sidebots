@@ -1,18 +1,16 @@
 import { listTime, nextTime } from "./time.ts";
 import { needsYou, summary, type TodaySection } from "./today.ts";
 import type { AgentWithLatest, Commitment, Fact, FactCategory } from "../server/src/contract.ts";
-import { FACT_CATEGORIES } from "../server/src/contract.ts";
+import { FACT_CATEGORIES, commitmentStatus } from "../server/src/contract.ts";
 
 export type CommitmentBucket = "overdue" | "waiting" | "upcoming" | "snoozed" | "done";
 
 export function isDueNow(commitment: Commitment, now = Date.now()): boolean {
-  if (commitment.status === "done") return false;
-  if (commitment.status === "snoozed" && commitment.snoozed_until !== null && commitment.snoozed_until > now) return false;
-  return commitment.due_at !== null && commitment.due_at < now;
+  return commitmentStatus(commitment, now) === "open" && commitment.due_at !== null && commitment.due_at < now;
 }
 
 export function isSnoozedActive(commitment: Commitment, now = Date.now()): boolean {
-  return commitment.status === "snoozed" && commitment.snoozed_until !== null && commitment.snoozed_until > now;
+  return commitmentStatus(commitment, now) === "snoozed";
 }
 
 export function bucketOf(commitment: Commitment, now = Date.now()): CommitmentBucket {

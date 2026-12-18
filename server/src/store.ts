@@ -1447,7 +1447,7 @@ export function openStore(home: string, key?: Key) {
       const status: CommitmentStatus = patch.status !== undefined ? patch.status : current.status;
       const counterparty = patch.counterparty !== undefined ? (patch.counterparty?.trim() || null) : current.counterparty;
       const due_at = patch.due_at !== undefined ? patch.due_at : current.due_at;
-      const snoozed_until = status === "snoozed" ? (patch.snoozed_until !== undefined ? patch.snoozed_until : current.snoozed_until) : null;
+      const snoozed_until = status === "snoozed" ? (patch.snoozed_until ?? current.snoozed_until) : null;
       const notes = patch.notes !== undefined ? (patch.notes?.trim() || null) : current.notes;
       const row = db
         .prepare(

@@ -1,4 +1,4 @@
-import type { AgentWithLatest, Commitment, CommitmentPatch } from "@server/contract.ts";
+import { commitmentStatus, type AgentWithLatest, type Commitment, type CommitmentPatch } from "@server/contract.ts";
 import { followUpPrompt, helpLabel, helperFor, isSnoozedActive, snoozeOptions, type SnoozeOption } from "@client/commitments.ts";
 import { nextTime } from "@client/time.ts";
 export { commitmentWords, todayLine, helperFor, helpLabel } from "@client/commitments.ts";
@@ -11,12 +11,13 @@ import { openChat } from "./view.ts";
 
 /** Changes where a commitment stands, and says so in a toast that can put it back as it was. Resolves to whether it changed. */
 function move(commitment: Commitment, patch: CommitmentPatch, said: string): Promise<boolean> {
-  const { id, title, status, snoozed_until } = commitment;
+  const { id, title } = commitment;
   return updateCommitment(id, patch).then(
     () => {
       const undo = () => {
         closeToast(toast);
-        updateCommitment(id, { status, snoozed_until }).catch((failure) => problem("Couldn't undo it", failure));
+        const status = commitmentStatus(commitment);
+        updateCommitment(id, { status, snoozed_until: status === "snoozed" ? commitment.snoozed_until : null }).catch((failure) => problem("Couldn't undo it", failure));
       };
       const toast = showToast({ title: said, description: title, action: { label: "Undo", onClick: undo } });
       return true;

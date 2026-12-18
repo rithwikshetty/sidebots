@@ -6,7 +6,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { CONNECTIONS, FACT_CATEGORIES, JOB_RUN, MESSAGE_BYTES, PROVIDERS, fenced, isSuggestion, nextRun, sameSelection, scheduleProblem, scheduleWords, selectionOf, selectionWords } from "./contract.ts";
+import { CONNECTIONS, FACT_CATEGORIES, JOB_RUN, MESSAGE_BYTES, PROVIDERS, commitmentStatus, fenced, isSuggestion, nextRun, sameSelection, scheduleProblem, scheduleWords, selectionOf, selectionWords } from "./contract.ts";
 import type { Agent, Ask, AskReply, Catalog, Catalogs, Commitment, CommitmentOwner, CommitmentStatus, Connected, Connection, ConnectionId, CustomSchedule, Diagnostics, Effort, Fact, FactCategory, Found, Job, JobFields, Limit, Message, Model, Provider, Question, Schedule, Selection, Switched, TurnKind } from "./contract.ts";
 import { CONNECTION_TOOLS, type Connections, type Servers } from "./connections.ts";
 import { relatedWords } from "./apple.ts";
@@ -224,7 +224,7 @@ export function runtimeInstructions(
     ? `Key facts about ${person.name}:\n${facts.map((f) => `- [${f.category}] ${f.key}: ${f.value}`).join("\n")}`
     : "";
   const activeCommitments = (context?.commitments ?? [])
-    .filter((c) => c.status === "open" || (c.status === "snoozed" && c.snoozed_until !== null && c.snoozed_until <= nowMs))
+    .filter((c) => commitmentStatus(c, nowMs) === "open")
     .slice(0, 15);
   const commitmentsBlock = activeCommitments.length
     ? `Open commitments & follow-ups:\n${activeCommitments
@@ -1148,19 +1148,20 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             return `Tracked commitment ${created.id}: "${created.title}"${created.due_at ? ` (due ${clock(created.due_at)})` : ""}. It is now ${clock(now())}.`;
           },
           listCommitments: (filter) => {
+            const nowMs = now();
             const items = store.commitments(person.id).filter((c) => {
               if (filter?.status === "all") return true;
-              if (filter?.status) return c.status === filter.status;
+              if (filter?.status) return commitmentStatus(c, nowMs) === filter.status;
               return c.status !== "done";
             });
             if (!items.length) return `No matching commitments. It is now ${clock(now())}.`;
-            const nowMs = now();
             return `${items
               .map((c) => {
                 const who = c.owner === "other" ? `waiting on ${c.counterparty || "someone"}` : c.counterparty ? `for ${c.counterparty}` : "mine";
                 const due = c.due_at ? (c.due_at < nowMs && c.status !== "done" ? ` · OVERDUE (${clock(c.due_at)})` : ` · due ${clock(c.due_at)}`) : "";
-                const snooze = c.status === "snoozed" && c.snoozed_until ? ` · snoozed until ${clock(c.snoozed_until)}` : "";
-                return `${c.id} [${c.status}] ${c.title} (${who}${due}${snooze})${c.notes ? `\n  ${c.notes}` : ""}`;
+                const status = commitmentStatus(c, nowMs);
+                const snooze = status === "snoozed" && c.snoozed_until ? ` · snoozed until ${clock(c.snoozed_until)}` : "";
+                return `${c.id} [${status}] ${c.title} (${who}${due}${snooze})${c.notes ? `\n  ${c.notes}` : ""}`;
               })
               .join("\n")}\n\nIt is now ${clock(nowMs)}.`;
           },

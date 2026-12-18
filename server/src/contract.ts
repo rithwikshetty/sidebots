@@ -513,6 +513,9 @@ export type Commitment = {
   created_at: number;
   updated_at: number;
 };
+export function commitmentStatus(item: Commitment, now = Date.now()): CommitmentStatus {
+  return item.status === "snoozed" && (item.snoozed_until ?? 0) <= now ? "open" : item.status;
+}
 export type CommitmentInput = {
   title: string;
   owner?: CommitmentOwner;
