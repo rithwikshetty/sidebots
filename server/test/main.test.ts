@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { CONTRACT_HEADER } from "../src/contract.ts";
+import { CONTRACT_HEADER, CONTRACT_VERSION } from "../src/contract.ts";
 import { openStore } from "../src/store.ts";
 
 const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
@@ -124,4 +124,43 @@ test("add-person gives the person the agent they start with, on the provider the
   assert.deepEqual([ruby.name, ruby.provider, ruby.unread, others.length], ["Ruby", "codex", 1, 0]);
   assert.deepEqual(store.jobs(ruby.id).map((job) => job.schedule), [{ type: "daily", time: "08:00" }]);
   store.close();
+});
+
+test("a standalone server with no terminal keeps its pairing and commitments across restarts", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "sidebots-standalone-"));
+  const { listener, port } = await listen();
+  await new Promise((resolve) => listener.close(resolve));
+  const env = { ...process.env, SIDEBOTS_HOME: home, PORT: String(port), SIDEBOTS_RELAY: "off" };
+  const cli = (...args: string[]) => execFileSync(process.execPath, [MAIN, ...args], { env, encoding: "utf8" });
+  cli("add-person", "Alex", "codex", join(home, "codex"), "--brief", "off");
+  const { link } = JSON.parse(cli("pair", "Alex", "--host", "test.invalid", "--json"));
+  const code = new URL(link).searchParams.get("code");
+  const start = async () => {
+    const child = spawn(process.execPath, [MAIN], { env, stdio: ["ignore", "pipe", "pipe"] });
+    t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill(); });
+    let printed = "";
+    child.stdout.on("data", (chunk) => (printed += chunk));
+    child.stderr.on("data", (chunk) => (printed += chunk));
+    assert.ok(await within5s(() => printed.includes("Sidebots is listening")), printed);
+    return child;
+  };
+  const first = await start();
+  const root = "http://127.0.0.1:" + port;
+  const pair = await fetch(root + "/pair", {
+    method: "POST",
+    headers: { Authorization: "Pairing " + code, [CONTRACT_HEADER]: String(CONTRACT_VERSION), "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Test phone" }),
+  });
+  assert.equal(pair.status, 201);
+  const headers = { Authorization: "Bearer " + (await pair.json()).key, [CONTRACT_HEADER]: String(CONTRACT_VERSION), "Content-Type": "application/json" };
+  const saved = await fetch(root + "/commitments", { headers, method: "POST", body: JSON.stringify({ title: "Review quote" }) });
+  assert.equal(saved.status, 201);
+  first.kill();
+  await once(first, "exit");
+  const second = await start();
+  const list = await fetch(root + "/commitments", { headers });
+  assert.equal(list.status, 200);
+  assert.deepEqual(await list.json(), [await saved.json()]);
+  second.kill();
+  await once(second, "exit");
 });

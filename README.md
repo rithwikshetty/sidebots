@@ -34,7 +34,7 @@ Tell Ruby “I promised to send the quote on Friday” or “I’m waiting for S
 
 ## What you need to run the server yourself
 
-- A machine that stays on, with [Node](https://nodejs.org) 24 or later and [pnpm](https://pnpm.io). It has been run on a Mac.
+- A machine that stays on, with [Node](https://nodejs.org) 24 or later and [pnpm](https://pnpm.io). Use a Mac or a Linux host.
 - The provider your agents run on, or both: [Claude Code](https://claude.com/claude-code) 2.1.325 or later, and [Codex](https://developers.openai.com/codex) 0.170.0 or later. The server finds them the way your terminal does, and `pnpm providers` says what it found.
 - [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), which gives the machine its address. On a Mac, `brew install cloudflared`.
 - For each person, a Claude subscription or an Anthropic API key for Claude Code, or a ChatGPT plan or an OpenAI API key for Codex.
@@ -92,6 +92,24 @@ The server listens on `127.0.0.1:4317` only. When it starts, it registers with t
 Two settings change where things live: `PORT` for the port, and `SIDEBOTS_HOME` for the data folder, which is `~/.sidebots` unless you set it. That folder holds the database, each agent's home folder with its instructions, memory and attachments, the avatars, the API keys, each person's connections, and the machine's key, address and tunnel token. If you set `SIDEBOTS_HOME` or `PORT` for the server, set them for its other commands too.
 
 To keep the server running on a Mac, use a launchd agent with `RunAtLoad` and `KeepAlive` set, `server/` as its working directory, and the full path to `node` running `src/main.ts`. Keep the code outside `~/Downloads`, `~/Documents` and `~/Desktop`, which macOS doesn't let a background service read.
+
+### Always-on Linux host
+
+Use a dedicated unprivileged account. Place the checkout at `~/sidebots`, install the dependencies, set up the provider and add a person as above. Choose the host’s time zone for jobs. The service looks for Node 24 or newer, cloudflared and provider commands in `~/.local/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`. Put overrides such as `TZ=Asia/Kolkata` or a full `PATH` in `~/.config/sidebots/server.env`, one per line. Use the same home and port for the service and CLI.
+
+From `~/sidebots/server`, install the user service and enable it at boot. Enabling lingering may require an administrator.
+
+```sh
+install -Dm644 sidebots.service ~/.config/systemd/user/sidebots.service
+systemctl --user daemon-reload
+loginctl enable-linger "$USER"
+systemctl --user enable --now sidebots.service
+journalctl --user -u sidebots.service -n 50
+pnpm status
+pnpm pair Alex
+```
+
+The service runs independently of a terminal and restarts on failure. Keep the listener on loopback and use the relay or a private HTTPS tunnel to pair. Each computer has its own agents, jobs and data. Run time-sensitive jobs on the always-on host. Local Apple apps and Mac word embeddings require a Mac.
 
 ### The relay
 
