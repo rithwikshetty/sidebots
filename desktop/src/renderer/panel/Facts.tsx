@@ -43,8 +43,8 @@ export function FactsSection({ failed, waiting, onEdit }: { failed?: string; wai
 
 /**
  * A fact's form: what it is, what it says, and what it is about. Two facts of
- * a kind can't share a name, so one saved under another's name takes its
- * place, and the form says so first.
+ * a kind can't share a name: a new one given another's takes its place, which
+ * the form says first, and a kept one can't be saved under it.
  */
 export function FactEditor({ fact, onDone }: { fact: Fact | null; onDone: () => void }) {
   const facts = useFacts();
@@ -54,12 +54,15 @@ export function FactEditor({ fact, onDone }: { fact: Fact | null; onDone: () => 
   const [error, setError] = useState<string | null>(null);
   const change = (patch: Partial<typeof draft>) => setDraft((current) => ({ ...current, ...patch }));
   const fields = { ...draft, key: draft.key.trim(), value: draft.value.trim() };
-  const replaced = facts?.find((each) => each.id !== fact?.id && each.category === fields.category && each.key.toLowerCase() === fields.key.toLowerCase());
+  const namesake = facts?.find((each) => each.id !== fact?.id && each.category === fields.category && each.key.toLowerCase() === fields.key.toLowerCase());
+
+  const ready = !saving && fields.key !== "" && fields.value !== "" && !(fact && namesake);
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (saving || !fields.key || !fields.value) return;
+    if (!ready) return;
     setSaving(true);
+    setError(null);
     try {
       await saveFact(fields, fact?.id);
       onDone();
@@ -113,9 +116,9 @@ export function FactEditor({ fact, onDone }: { fact: Fact | null; onDone: () => 
               entries={(Object.keys(FACT_CATEGORIES) as FactCategory[]).map((category) => ({ label: FACT_CATEGORIES[category], onSelect: () => change({ category }) }))}
             />
           </div>
-          <p className="text-xs text-pretty wrap-anywhere text-ink2">
-            {replaced
-              ? `You already have "${replaced.key}" there: ${replaced.value}. Saving this replaces it.`
+          <p role="status" className="text-xs text-pretty wrap-anywhere text-ink2">
+            {namesake
+              ? `You already have "${namesake.key}" there: ${namesake.value}. ${fact ? "Choose another name to save this one." : "Adding this replaces it."}`
               : fact
                 ? `${source ? `${source.name} saved this` : "Last changed"} ${listTime(fact.updated_at)}.`
                 : "All your agents know it from their next reply or job on."}
@@ -129,7 +132,7 @@ export function FactEditor({ fact, onDone }: { fact: Fact | null; onDone: () => 
           </p>
         ) : null}
         <div className="flex gap-2">
-          <Button type="submit" variant="primary" busy={saving} disabled={!fields.key || !fields.value} data-testid="save-fact">
+          <Button type="submit" variant="primary" busy={saving} disabled={!ready} data-testid="save-fact">
             {fact ? "Save fact" : "Add fact"}
           </Button>
           <Button variant="ghost" disabled={saving} onClick={onDone}>

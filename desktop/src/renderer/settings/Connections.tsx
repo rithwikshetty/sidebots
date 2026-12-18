@@ -3,6 +3,7 @@ import { SERVER_NAME_CHARS, type Connected } from "@server/contract.ts";
 import { ApiError } from "@client/api.ts";
 import { ACCOUNTS_NOTE, MAC_ONLY, SERVERS_NOTE, connectedAs, connectionGroups, takesAccounts } from "@client/connections.ts";
 import { confirmRemoveConnection, problem } from "../lib/alerts.ts";
+import { useActiveComputer } from "../lib/computers.ts";
 import { cn } from "../lib/cn.ts";
 import { UPDATE, addServer, connect, loadConnections, setLocalConnection, useConnections, useSignIn } from "../lib/store.ts";
 import { BrandLogo } from "../ui/BrandLogo.tsx";
@@ -25,6 +26,7 @@ const signIn = ({ connection }: Connected) => void connect(connection).catch((re
  * when it asks, and removes. It shows what the app last had while it asks the computer again.
  */
 export function Connections() {
+  const computer = useActiveComputer();
   const connections = useConnections();
   const groups = connections ? connectionGroups(connections) : null;
   const [failure, setFailure] = useState<string | null>(null);
@@ -47,7 +49,7 @@ export function Connections() {
                 <ConnectionRow key={connected.connection} connected={connected} />
               ))}
             </Group>
-            <Group title="On this Mac">
+            <Group title={computer?.host ? `On ${computer.machine}` : "On this Mac"}>
               {groups.local.map((connected) => (
                 <ConnectionRow key={connected.connection} connected={connected} />
               ))}

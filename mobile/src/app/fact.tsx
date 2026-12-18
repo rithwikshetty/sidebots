@@ -41,8 +41,8 @@ function KeptFact({ id }: { id: string }) {
 
 /**
  * A fact's form: what it is, what it says, and what it is about. Two facts of
- * a kind can't share a name, so one saved under another's name takes its
- * place, and the form says so first.
+ * a kind can't share a name: a new one given another's takes its place, which
+ * the form says first, and a kept one can't be saved under it.
  */
 function FactForm({ fact }: { fact?: Fact }) {
   const theme = useTheme();
@@ -55,7 +55,7 @@ function FactForm({ fact }: { fact?: Fact }) {
   const [error, setError] = useState<string | null>(null);
   const change = (patch: Partial<typeof draft>) => setDraft((current) => ({ ...current, ...patch }));
   const fields = { ...draft, key: draft.key.trim(), value: draft.value.trim() };
-  const replaced = facts?.find((each) => each.id !== fact?.id && each.category === fields.category && each.key.toLowerCase() === fields.key.toLowerCase());
+  const namesake = facts?.find((each) => each.id !== fact?.id && each.category === fields.category && each.key.toLowerCase() === fields.key.toLowerCase());
 
   const save = async () => {
     Keyboard.dismiss();
@@ -76,7 +76,7 @@ function FactForm({ fact }: { fact?: Fact }) {
   return (
     <>
       <Stack.Title>{fact ? "Edit fact" : "New fact"}</Stack.Title>
-      <SheetEdits busy={busy} canSave={fields.key !== "" && fields.value !== ""} onSave={() => void save()} />
+      <SheetEdits busy={busy} canSave={fields.key !== "" && fields.value !== "" && !(fact && namesake)} onSave={() => void save()} />
       <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.page} {...TYPING_SCROLL}>
         <SectionTitle style={title}>Name</SectionTitle>
         <TextInput
@@ -118,8 +118,8 @@ function FactForm({ fact }: { fact?: Fact }) {
           </MessageMenuView>
         </View>
         <FadingText style={[styles.note, { color: theme.ink2 }]}>
-          {replaced
-            ? `You already have "${replaced.key}" there: ${replaced.value}. Saving this replaces it.`
+          {namesake
+            ? `You already have "${namesake.key}" there: ${namesake.value}. ${fact ? "Choose another name to save this one." : "Saving this replaces it."}`
             : fact
               ? `${source ? `${source.name} saved this` : "Last changed"} ${listTime(fact.updated_at)}.`
               : "All your agents know it from their next reply or job on."}

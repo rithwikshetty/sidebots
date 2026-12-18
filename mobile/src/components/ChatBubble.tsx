@@ -50,7 +50,7 @@ const styles = StyleSheet.create({
   end: { marginLeft: "auto" },
   job: { flexDirection: "row", alignItems: "center", gap: 8, marginRight: "auto", flexShrink: 1, minHeight: 30 },
   jobTitle: { fontSize: 20, lineHeight: 26, fontWeight: "600", letterSpacing: -0.55, flexShrink: 1 },
-  user: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 18, borderCurve: "continuous" },
+  user: { maxWidth: "85%", paddingHorizontal: 14, paddingVertical: 9, borderRadius: 18, borderCurve: "continuous" },
   bubble: { maxWidth: "80%", paddingHorizontal: 14, paddingVertical: 10, borderRadius: 20, borderCurve: "continuous" },
   mine: { borderBottomRightRadius: 6 },
   theirs: { maxWidth: "92%", borderBottomLeftRadius: 6 },

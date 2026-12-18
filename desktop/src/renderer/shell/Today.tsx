@@ -4,6 +4,7 @@ import { avatarStateOf } from "@server/contract.ts";
 import { dateLine, itemTime, quickStart, today, type Jump, type SectionId, type StartStep, type TodayItem, type TodaySection } from "@client/today.ts";
 import { cn } from "../lib/cn.ts";
 import { todayLine } from "../lib/commitments.ts";
+import { useActiveComputer } from "../lib/computers.ts";
 import { useAgents, useAvatars, useBehind, useChatColor, useCommitments, useConnections, useOnline } from "../lib/store.ts";
 import { openChat, openNewAgent, openPanel, openSettings } from "../lib/view.ts";
 import { useMinute, useToday } from "../lib/window.ts";
@@ -24,6 +25,7 @@ function go(jump: Jump): void {
 }
 
 export function Today() {
+  const computer = useActiveComputer();
   const agents = useAgents();
   const behind = useBehind();
   const loaded = useAvatars().length > 0;
@@ -64,9 +66,11 @@ export function Today() {
             <Button variant="primary" onClick={openNewAgent}>
               New agent
             </Button>
-            <Button variant="ghost" onClick={() => openSettings("phones")}>
-              Pair a phone
-            </Button>
+            {computer?.host ? null : (
+              <Button variant="ghost" onClick={() => openSettings("phones")}>
+                Pair a phone
+              </Button>
+            )}
           </EmptyState>
         </div>
       ) : (

@@ -51,7 +51,7 @@ export default function PinsSheet() {
         {pinned.length === 0 && state !== "loading" ? (
           <Animated.View entering={SHOW}>
             <FadingText style={[styles.empty, { color: theme.ink2 }]}>
-              {state === "failed" ? "Couldn’t load your pinned messages." : "Nothing pinned. Tap the dots by a reply, or hold a message of yours, and choose Pin to keep it here."}
+              {state === "failed" ? "Couldn’t load your pinned messages." : "Nothing pinned. Tap the dots by a message and choose Pin to keep it here."}
             </FadingText>
           </Animated.View>
         ) : null}

@@ -1,10 +1,11 @@
 import type { ComponentType, KeyboardEvent } from "react";
-import { Activity, ArrowUpRight, Cable, ChartNoAxesColumn, Info, Smartphone, X } from "lucide-react";
+import { Activity, ArrowUpRight, Cable, ChartNoAxesColumn, Info, Laptop, Smartphone, X } from "lucide-react";
 import { cn } from "../lib/cn.ts";
-import { useConnection } from "../lib/store.ts";
+import { useActiveComputer } from "../lib/computers.ts";
 import { closeSettings, openSettings, useSettings, type SettingsSection } from "../lib/view.ts";
 import { IconButton } from "../ui/Button.tsx";
 import { Dialog, DialogClose } from "../ui/Dialog.tsx";
+import { Computers } from "./Computers.tsx";
 import { Connections } from "./Connections.tsx";
 import { Diagnostics } from "./Diagnostics.tsx";
 import { Fact, SectionTitle } from "./Group.tsx";
@@ -18,6 +19,7 @@ const PRIVACY = "https://sidebots.app/privacy";
 const SECTIONS: Record<SettingsSection, { name: string; icon: ComponentType<{ className?: string; strokeWidth?: number }>; Body: ComponentType }> = {
   usage: { name: "Usage", icon: ChartNoAxesColumn, Body: Usage },
   connections: { name: "Connections", icon: Cable, Body: Connections },
+  computers: { name: "Computers", icon: Laptop, Body: Computers },
   phones: { name: "Phones", icon: Smartphone, Body: Phones },
   diagnostics: { name: "Diagnostics", icon: Activity, Body: Diagnostics },
   about: { name: "About", icon: Info, Body: About },
@@ -41,7 +43,7 @@ export function Settings() {
   const { Body } = SECTIONS[section];
   return (
     <Dialog open={settings !== null} onOpenChange={(open) => !open && closeSettings()} label="Settings" width="sections" className="h-[680px] overflow-hidden" testId="settings">
-      <nav aria-label="Settings" onKeyDown={(event) => moveSection(event, section)} className="flex shrink-0 items-center gap-7 px-8 pt-5">
+      <nav aria-label="Settings" onKeyDown={(event) => moveSection(event, section)} className="flex shrink-0 items-center gap-4.5 px-8 pt-5">
         {IDS.map((id) => {
           const { name, icon: Icon } = SECTIONS[id];
           return (
@@ -74,16 +76,16 @@ export function Settings() {
   );
 }
 
-/** The app and the computer it runs on, with the app's site and its privacy policy. */
+/** The app and the computer it shows, with the app's site and its privacy policy. */
 function About() {
-  const connection = useConnection();
+  const computer = useActiveComputer();
   return (
     <>
       <SectionTitle>About</SectionTitle>
       <dl className="text-sm">
         <Fact label="App">Sidebots</Fact>
         <Fact label="Version">{window.desktop.version}</Fact>
-        <Fact label="Computer">{connection.phase === "ready" ? connection.machine : "Your computer"}</Fact>
+        <Fact label="Computer">{computer?.machine ?? "Your computer"}</Fact>
       </dl>
       <div className="mt-4 flex flex-col">
         <Link href={SITE}>sidebots.app</Link>

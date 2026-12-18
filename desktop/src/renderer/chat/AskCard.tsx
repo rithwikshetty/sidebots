@@ -5,6 +5,7 @@ import { askOutcome } from "@client/messages.ts";
 import type { Stacked } from "@client/suggestions.ts";
 import { problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
+import { useActiveName } from "../lib/computers.ts";
 import { answerAsk, connect, useAgent, useConnections } from "../lib/store.ts";
 import { Avatar } from "../ui/Avatar.tsx";
 import { BrandLogo } from "../ui/BrandLogo.tsx";
@@ -151,6 +152,7 @@ export function AskAnswer({ message, ask }: { message: Message; ask: Ask }) {
 }
 
 function AnswerField({ question, sending, answer }: { question: Question; sending: boolean; answer: (value: AskReply) => void }) {
+  const computer = useActiveName();
   const [text, setText] = useState("");
   const secret = question.kind === "secret";
   const placeholder = secret ? "Private value" : "Type another answer";
@@ -167,7 +169,7 @@ function AnswerField({ question, sending, answer }: { question: Question; sendin
   return (
     <div className="mt-2 flex max-w-md flex-col gap-2" data-testid="ask-answers">
       {secret ? (
-        <p className="text-sm text-ink2">This stays out of chat. The agent can read it in a temporary file on this computer until this turn ends.</p>
+        <p className="text-sm text-ink2">{`This stays out of chat. The agent can read it in a temporary file on ${computer} until this turn ends.`}</p>
       ) : question.options?.map((choice) => (
         <Button key={choice} disabled={sending} onClick={() => answer({ choice })} className="h-auto min-h-9 justify-start rounded-lg py-2 text-left wrap-anywhere whitespace-normal">
           {choice}

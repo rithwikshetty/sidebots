@@ -1,6 +1,7 @@
-// The window: where the app stands with the server on this computer, and once
-// it is ready, the agents and their chats, with Settings and the new agent
-// and commitment dialogs over them. Once the window holds a copy of the agents, it keeps
+// The window: where the app stands with the server on the computer in use, and
+// once it is ready, the agents and their chats, with the new agent and
+// commitment dialogs over them. Settings opens over any of it, so the person
+// can switch from a computer that is out of reach. Once the window holds a copy of the agents, it keeps
 // showing them while the server is out of reach or starting, as the phone
 // does, and only nobody set up or another version of the contract takes their
 // place. Someone the computer has just set up is first shown the steps that
@@ -26,12 +27,15 @@ export function App() {
   // The avatars come with the server's first answer and are saved with the rest, so the window holds a copy once it has them.
   const held = useAvatars().length > 0;
   const kept = held && (connection.phase === "starting" || (connection.phase === "failed" && !connection.behind));
+  const ready = connection.phase === "ready" || kept;
+  useShortcuts(ready);
   return (
     <ToastProvider>
       <TooltipProvider>
         <div data-phase={connection.phase} className="h-full">
-          {connection.phase === "ready" || kept ? <Ready /> : connection.phase === "setup" ? <Setup /> : connection.phase === "failed" ? <Failed message={connection.message} /> : <Starting />}
+          {ready ? <Ready /> : connection.phase === "setup" ? <Setup /> : connection.phase === "failed" ? <Failed message={connection.message} /> : <Starting />}
         </div>
+        <Settings />
         <ConfirmDialog />
       </TooltipProvider>
     </ToastProvider>
@@ -39,7 +43,6 @@ export function App() {
 }
 
 function Ready() {
-  useShortcuts();
   useNotifications();
   const chat = useOpenChat();
   const [welcome, setWelcome] = useState(window.desktop.welcome);
@@ -50,7 +53,6 @@ function Ready() {
       {welcome && !chat ? <Welcome onNobody={() => setWelcome(false)} /> : <Frame />}
       <NewAgent />
       <CommitmentDialog />
-      <Settings />
     </>
   );
 }

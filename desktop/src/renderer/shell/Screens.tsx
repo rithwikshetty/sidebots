@@ -2,6 +2,8 @@ import { useState, type ComponentProps, type ReactNode } from "react";
 import type { AvatarState } from "@server/contract.ts";
 import moss from "../../../../avatars/moss/spritesheet.png";
 import { cn } from "../lib/cn.ts";
+import { useActiveComputer } from "../lib/computers.ts";
+import { openSettings } from "../lib/view.ts";
 import { Button } from "../ui/Button.tsx";
 import { Sprite } from "../ui/Avatar.tsx";
 import { TopBar } from "./TopBar.tsx";
@@ -32,7 +34,8 @@ export function Screen({ state = "resting", art, title, note, children, classNam
 
 /** While the server starts, or the app pairs with it. It shows only after a moment, so a quick start never flashes it. */
 export function Starting() {
-  return <Screen state="working" title="Starting Sidebots…" className="[animation:fade-in_200ms_var(--ease-out)_400ms_both]" />;
+  const computer = useActiveComputer();
+  return <Screen state="working" title={computer?.host ? `Connecting to ${computer.machine}…` : "Starting Sidebots…"} className="[animation:fade-in_200ms_var(--ease-out)_400ms_both]" />;
 }
 
 /** When nobody has set Sidebots up on this computer yet. When the app can't send the person to setup, it says where to go instead, in the main process's words. */
@@ -50,10 +53,11 @@ export function Setup() {
   return (
     <Screen state="resting" title="Set up Sidebots" note="Sign in to Claude Code or Codex on this computer, and your agents will be here.">
       {/* The words hang under the button, so the screen doesn't move when they come. */}
-      <div className="relative">
+      <div className="relative flex gap-2">
         <Button variant="primary" size="lg" busy={busy} onClick={setUp}>
           Set up
         </Button>
+        <AnotherComputer />
         <p role="status" className="absolute top-full left-1/2 mt-3 w-[340px] -translate-x-1/2 text-sm text-pretty text-ink2" data-testid="setup-failure">
           {failure ? <span className="animate-fade-in">{failure}</span> : null}
         </p>
@@ -66,8 +70,20 @@ export function Setup() {
 export function Failed({ message }: { message: string }) {
   return (
     <Screen state="failed" title={message}>
-      <RetryButton variant="primary" size="lg" />
+      <div className="flex gap-2">
+        <RetryButton variant="primary" size="lg" />
+        <AnotherComputer />
+      </div>
     </Screen>
+  );
+}
+
+/** Opens the computers in Settings, to switch to one or add one, from a screen with no agents to show. */
+function AnotherComputer() {
+  return (
+    <Button variant="ghost" size="lg" onClick={() => openSettings("computers")} data-testid="another-computer">
+      Use another computer
+    </Button>
   );
 }
 

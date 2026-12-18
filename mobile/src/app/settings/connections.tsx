@@ -9,7 +9,7 @@ import { FadingText } from "@/components/FadingText";
 import { Rule, Section } from "@/components/Section";
 import { SheetDone } from "@/components/SheetBar";
 import { confirmRemoveConnection, problem } from "@/lib/alerts";
-import { ApiError, UPDATE } from "@/lib/api";
+import { ApiError, UPDATE, useMachine } from "@/lib/api";
 import { haptics } from "@/lib/haptics";
 import { HIDE, MOVE, SHOW } from "@/lib/motion";
 import { connect, loadConnections, setLocalConnection, useConnections, useSignIn } from "@/lib/state";
@@ -28,6 +28,7 @@ export default function ConnectionsPage() {
   const theme = useTheme();
   const router = useRouter();
   const first = useNavigation().getState()?.index === 0;
+  const machine = useMachine();
   const connections = useConnections();
   const groups = connections ? connectionGroups(connections) : null;
   const [failure, setFailure] = useState<string | null>(null);
@@ -49,7 +50,7 @@ export default function ConnectionsPage() {
               <Section title="Cloud accounts" note={ACCOUNTS_NOTE}>
                 <Rows connections={groups.cloud} />
               </Section>
-              <Section title="On this Mac">
+              <Section title={`On ${machine ?? "your computer"}`}>
                 <Rows connections={groups.local} />
               </Section>
               <Section title="Tool servers" note={SERVERS_NOTE}>

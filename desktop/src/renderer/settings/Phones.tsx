@@ -4,6 +4,8 @@ import QRCode from "qrcode";
 import type { Phone, PhonePairing } from "../../bridge.ts";
 import { problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
+import { useActiveComputer } from "../lib/computers.ts";
+import { openSettings } from "../lib/view.ts";
 import { Button } from "../ui/Button.tsx";
 import { confirm } from "../ui/Confirm.tsx";
 import { CopyLine } from "../ui/CopyLine.tsx";
@@ -14,11 +16,27 @@ const SITE = "https://sidebots.app";
 // How often the code's side looks whether a phone has paired with it, and whether it has run out.
 const WATCH_MS = 2_000;
 
-/**
- * The phones paired with this computer, each with when it paired and a way
- * to remove it, and Pair a phone, which shows the code another phone scans.
- */
+/** The phones paired with this computer. A computer's phones are managed on it, so while the window shows another's agents it says so instead. */
 export function Phones() {
+  const computer = useActiveComputer();
+  return (
+    <>
+      <SectionTitle>Phones</SectionTitle>
+      <p className="mb-4 px-0.5 text-sm text-pretty text-ink2">Sidebots is also on iPhone and iPad. A phone you pair with a computer has all its agents and their chats, wherever you are.</p>
+      {computer?.host ? (
+        <div className="flex flex-col items-start gap-4" data-testid="phones-elsewhere">
+          <p className="px-0.5 text-sm text-pretty">{`You're using ${computer.machine}. Pair its phones from Sidebots on ${computer.machine}. To manage the phones of this computer, switch back to it.`}</p>
+          <Button onClick={() => openSettings("computers")}>Show computers</Button>
+        </div>
+      ) : (
+        <PairedPhones />
+      )}
+    </>
+  );
+}
+
+/** Each paired phone, with when it paired and a way to remove it, and Pair a phone, which shows the code another phone scans. */
+function PairedPhones() {
   const [phones, setPhones] = useState<Phone[] | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [pairing, setPairing] = useState(false);
@@ -38,48 +56,39 @@ export function Phones() {
     await reload();
   }
 
+  if (!phones) return failure ? <Failure>{failure}</Failure> : <Loading label="Loading phones" />;
   return (
-    <>
-      <SectionTitle>Phones</SectionTitle>
-      <p className="mb-4 px-0.5 text-sm text-pretty text-ink2">Sidebots is also on iPhone and iPad. A phone you pair here has all your agents and their chats, wherever you are.</p>
-      {phones ? (
-        <div className="flex flex-col gap-4">
-          <Group testId="phones">
-            {phones.length ? (
-              phones.map((phone) => (
-                <div key={phone.id} className="flex items-center gap-3 px-0.5 py-3" data-testid={`phone-${phone.id}`}>
-                  <span className="grid size-7 shrink-0 place-items-center text-ink2">
-                    <Smartphone aria-hidden className="size-4" strokeWidth={2} />
-                  </span>
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span data-selectable className="truncate text-sm font-medium">
-                      {phone.name}
-                    </span>
-                    <span className="text-xs text-ink2">{`Paired ${pairedWhen(phone.pairedAt)}`}</span>
-                  </div>
-                  <Button size="sm" variant="ghost" className="text-danger" onClick={() => void remove(phone)} aria-label={`Remove ${phone.name}`}>
-                    Remove
-                  </Button>
-                </div>
-              ))
-            ) : (
-              <p className="px-0.5 py-3 text-sm text-ink2">No phones yet</p>
-            )}
-          </Group>
-          {pairing ? (
-            <Pairing onPhones={setPhones} onDone={() => setPairing(false)} />
-          ) : (
-            <Button className="self-start" onClick={() => setPairing(true)} data-testid="pair-phone">
-              Pair a phone
-            </Button>
-          )}
-        </div>
-      ) : failure ? (
-        <Failure>{failure}</Failure>
+    <div className="flex flex-col gap-4">
+      <Group testId="phones">
+        {phones.length ? (
+          phones.map((phone) => (
+            <div key={phone.id} className="flex items-center gap-3 px-0.5 py-3" data-testid={`phone-${phone.id}`}>
+              <span className="grid size-7 shrink-0 place-items-center text-ink2">
+                <Smartphone aria-hidden className="size-4" strokeWidth={2} />
+              </span>
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span data-selectable className="truncate text-sm font-medium">
+                  {phone.name}
+                </span>
+                <span className="text-xs text-ink2">{`Paired ${pairedWhen(phone.pairedAt)}`}</span>
+              </div>
+              <Button size="sm" variant="ghost" className="text-danger" onClick={() => void remove(phone)} aria-label={`Remove ${phone.name}`}>
+                Remove
+              </Button>
+            </div>
+          ))
+        ) : (
+          <p className="px-0.5 py-3 text-sm text-ink2">No phones yet</p>
+        )}
+      </Group>
+      {pairing ? (
+        <Pairing onPhones={setPhones} onDone={() => setPairing(false)} />
       ) : (
-        <Loading label="Loading phones" />
+        <Button className="self-start" onClick={() => setPairing(true)} data-testid="pair-phone">
+          Pair a phone
+        </Button>
       )}
-    </>
+    </div>
   );
 }
 

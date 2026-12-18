@@ -13,7 +13,7 @@ import { EdgeFade } from "@/components/EdgeFade";
 import { FadingText } from "@/components/FadingText";
 import { Section } from "@/components/Section";
 import { TextButton } from "@/components/TextButton";
-import { UPDATE } from "@/lib/api";
+import { UPDATE, computerKey } from "@/lib/api";
 import { todayLine } from "@/lib/commitments";
 import { HIDE, POP_IN, POP_OUT, SHOW } from "@/lib/motion";
 import { useMinute, useSideMenu, useSplit, useToday, useWindowControls } from "@/lib/layout";
@@ -43,12 +43,12 @@ export function Today() {
   const now = useMinute();
   const commitments = useCommitments();
   const sections = today(agents, day);
-  const [startHidden, setStartHidden] = useState(() => Storage.getItemSync(START_HIDDEN) === "1");
+  const [startHidden, setStartHidden] = useState(() => Storage.getItemSync(computerKey(START_HIDDEN)) === "1");
   const steps = quickStart(agents, connections);
   const starting = !startHidden && agents.length > 0 && steps.some((step) => !step.done);
   const unread = unreadOf(agents);
   const hideStart = () => {
-    void Storage.setItem(START_HIDDEN, "1");
+    void Storage.setItem(computerKey(START_HIDDEN), "1");
     setStartHidden(true);
   };
 

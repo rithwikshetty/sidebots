@@ -126,6 +126,8 @@ export default function Layout() {
                           <Stack.Screen name="fact" options={{ ...SHEET_BAR, presentation: "modal" }} />
                           <Stack.Screen name="pins" options={{ ...SHEET_BAR, presentation: "modal" }} />
                           <Stack.Screen name="exchange" options={{ ...SHEET_BAR, ...CLEAR_BAR, presentation: "modal" }} />
+                          {/* The scanner over Settings that adds a computer, up as the camera is. */}
+                          <Stack.Screen name="add-computer" options={{ presentation: "fullScreenModal", animation: "fade", contentStyle: { backgroundColor: theme.viewer }, statusBarStyle: "light" }} />
                           <Stack.Screen
                             name="camera"
                             // Full screen and a quick fade, so the camera is up the moment it's chosen. The status bar is light on its black.

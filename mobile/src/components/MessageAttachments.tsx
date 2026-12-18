@@ -505,7 +505,7 @@ function FullScreenPage({ page, title, html, onClose }: { page: Shown; title: st
 }
 
 const styles = StyleSheet.create({
-  photos: { flexDirection: "row", flexWrap: "wrap", gap: 4, maxWidth: PHOTO_TILE * 3 + 8 },
+  photos: { flexShrink: 1, flexDirection: "row", flexWrap: "wrap", gap: 4, maxWidth: PHOTO_TILE * 3 + 8 },
   tile: { borderRadius: 16, borderCurve: "continuous", overflow: "hidden" },
   tileFailed: { flex: 1, alignItems: "center", justifyContent: "center", gap: 4, padding: 6 },
   tileFailedText: { fontSize: 13, lineHeight: 18, fontWeight: "500", textAlign: "center" },
@@ -520,6 +520,7 @@ const styles = StyleSheet.create({
   card: {
     width: FILE_CARD_WIDTH,
     maxWidth: "100%",
+    flexShrink: 1,
     minHeight: 56,
     paddingVertical: 7,
     flexDirection: "row",

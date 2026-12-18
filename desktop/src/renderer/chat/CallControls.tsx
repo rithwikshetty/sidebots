@@ -3,18 +3,20 @@ import { Mic, MicOff, Phone, PhoneOff } from "lucide-react";
 import type { AgentWithLatest } from "@server/contract.ts";
 import { callTime, voiceLabel } from "@client/voice.ts";
 import { cn } from "../lib/cn.ts";
+import { useActiveName } from "../lib/computers.ts";
 import { useAgent } from "../lib/store.ts";
 import { startCall, useVoice, voice } from "../lib/voice.ts";
 import { IconButton } from "../ui/Button.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 
 export function CallControls({ agent, online }: { agent: AgentWithLatest; online: boolean }) {
+  const computer = useActiveName();
   const call = useVoice();
   const other = useAgent(call.status !== "idle" && call.agentId !== agent.id ? (call.agentId ?? "") : "");
   const now = useSecond(call.startedAt !== null);
 
   if (call.status === "idle" || call.agentId !== agent.id) {
-    const label = other ? `On a call with ${other.name}` : online ? `Call ${agent.name}` : "Calls need Sidebots on this computer";
+    const label = other ? `On a call with ${other.name}` : online ? `Call ${agent.name}` : `Calls need Sidebots on ${computer}`;
     return <IconButton icon={Phone} label={label} disabled={!online || call.status !== "idle"} onClick={() => void startCall(agent.id)} data-testid="call-start" />;
   }
 

@@ -6,6 +6,7 @@ import { preview } from "@client/messages.ts";
 import type { Beside } from "@client/suggestions.ts";
 import { problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
+import { useActiveName } from "../lib/computers.ts";
 import type { AgentChanges } from "../lib/store.ts";
 import { openPanel } from "../lib/view.ts";
 import { useVoice } from "../lib/voice.ts";
@@ -66,6 +67,7 @@ export function Composer({
   online: boolean;
 }) {
   const { name } = agent;
+  const computer = useActiveName();
   const picker = useRef<HTMLInputElement>(null);
   const inCall = useVoice().status !== "idle";
   const dictation = useDictation(field, inCall, (error) => problem("Couldn't dictate", error));
@@ -98,7 +100,7 @@ export function Composer({
     >
       {online ? null : (
         <p role="status" className="mb-2 animate-fade-in text-center text-sm text-ink2" data-testid="offline-line">
-          Can't reach Sidebots on this computer.
+          {`Can't reach Sidebots on ${computer}.`}
         </p>
       )}
       {beside ? (

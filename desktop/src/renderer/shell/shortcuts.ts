@@ -25,16 +25,25 @@ const MENU: Record<MenuAction, () => void> = {
 /**
  * Carries out what the app menu asks, and the shortcuts the menu doesn't
  * hold: ⌘1 to ⌘9, with Ctrl elsewhere, open the first nine agents of the
- * sidebar.
+ * sidebar. Until the window is `ready` to show the agents, only Settings
+ * opens, at the computers the person can use instead.
  */
-export function useShortcuts(): void {
+export function useShortcuts(ready: boolean): void {
   const agents = useAgents();
   const listed = useRef(agents);
   listed.current = agents;
 
-  useEffect(() => window.desktop.onMenu((action) => MENU[action]()), []);
+  useEffect(
+    () =>
+      window.desktop.onMenu((action) => {
+        if (ready) MENU[action]();
+        else if (action === "settings") openSettings("computers");
+      }),
+    [ready],
+  );
 
   useEffect(() => {
+    if (!ready) return;
     const press = (event: KeyboardEvent) => {
       const digit = /^Digit([1-9])$/.exec(event.code)?.[1];
       if (!digit || !withCommand(event) || event.altKey || event.shiftKey) return;
@@ -45,5 +54,5 @@ export function useShortcuts(): void {
     };
     window.addEventListener("keydown", press);
     return () => window.removeEventListener("keydown", press);
-  }, []);
+  }, [ready]);
 }

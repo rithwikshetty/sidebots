@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View, type ListViewToken } from "react-native";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -494,7 +494,7 @@ function Row({ message, openedAt, flashing, surfaced, children }: { message: Mes
 /**
  * A message in the chat. A swipe left on it replies to it, and its menu
  * offers Reply, Copy text and Pin: the agent's opens from the dots by its
- * name, and the person's from holding it. A pinned message says so under it,
+ * name, and the person's from the dots beside it. A pinned message says so under it,
  * which opens the chat's pins. `quoted` is the message it answers, when it
  * answers one the app has.
  */
@@ -529,29 +529,34 @@ function Bubble({
   const shown = message.attachments.map((path) => ({ ...attachment(message.agent_id, path), name: fileName(path) }));
   // A page is the agent's to send. An HTML file from the person is a file, as it is to the agent.
   const drawn = (item: Shown) => !mine && isPage(item.name);
-  const menu = {
-    actions: [
-      { id: "reply", title: "Reply", systemImage: "arrowshape.turn.up.left" },
-      ...(message.body ? [{ id: "copy", title: "Copy text", systemImage: "doc.on.doc", copies: message.body }] : []),
-      message.pinned ? { id: "pin", title: "Unpin", systemImage: "pin.slash" } : { id: "pin", title: "Pin", systemImage: "pin" },
-    ],
-    onAction: ({ nativeEvent }: { nativeEvent: { id: string } }) => {
-      if (nativeEvent.id === "reply") return onReply();
-      if (nativeEvent.id !== "pin") return;
-      haptics.select();
-      togglePin(agent.id, message.id, !message.pinned).catch((failure) => problem(message.pinned ? "Couldn't unpin it" : "Couldn't pin it", failure));
-    },
+  const act = (id: string) => {
+    if (id === "reply") return onReply();
+    if (id !== "pin") return;
+    haptics.select();
+    togglePin(agent.id, message.id, !message.pinned).catch((failure) => problem(message.pinned ? "Couldn't unpin it" : "Couldn't pin it", failure));
   };
+  const menu = (
+    <MessageMenuView
+      actions={[
+        { id: "reply", title: "Reply", systemImage: "arrowshape.turn.up.left" },
+        ...(message.body ? [{ id: "copy", title: "Copy text", systemImage: "doc.on.doc", copies: message.body }] : []),
+        message.pinned ? { id: "pin", title: "Unpin", systemImage: "pin.slash" } : { id: "pin", title: "Pin", systemImage: "pin" },
+      ]}
+      onAction={({ nativeEvent }) => act(nativeEvent.id)}
+      opensOnTap
+      label="More for this message"
+      style={[styles.more, mine ? styles.beside : styles.atEnd]}>
+      <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
+        <Ellipsis size={18} color={theme.ink2} />
+      </View>
+    </MessageMenuView>
+  );
   return (
     <SwipeToReply onReply={onReply}>
       <View style={mine ? styles.mine : styles.theirs}>
         {mine || from || isSuggestion(message) ? null : (
           <Byline agent={agent} job={job} time={message.created_at}>
-            <MessageMenuView {...menu} opensOnTap label="More for this message" style={styles.more}>
-              <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
-                <Ellipsis size={18} color={theme.ink2} />
-              </View>
-            </MessageMenuView>
+            {menu}
           </Byline>
         )}
         <Sent
@@ -561,7 +566,7 @@ function Bubble({
           pages={shown.filter(drawn)}
           files={shown.filter((item) => !isImage(item.name) && !drawn(item))}
           mine={mine}
-          held={mine ? menu : undefined}
+          menu={mine ? menu : undefined}
           theme={theme}
           asked={message.question ?? undefined}
           from={from}
@@ -706,8 +711,8 @@ function AnswerField({ question, sending, answer }: { question: Question; sendin
   );
 }
 
-/** What a message holds. `held` is the menu that holding the person's words opens. */
-function Sent({ body, quote, photos, pages = [], files, mine, held, theme, asked, from, place, foot }: { body: string; quote?: string; photos: Shown[]; pages?: Shown[]; files: Shown[]; mine: boolean; held?: Pick<ComponentProps<typeof MessageMenuView>, "actions" | "onAction">; theme: Theme; asked?: Question; from?: string; place?: Stacked; foot?: ReactNode }) {
+/** What a message holds, each part of the person's own on a row at the right. `menu` is the button that opens theirs, beside the last part. */
+function Sent({ body, quote, photos, pages = [], files, mine, menu, theme, asked, from, place, foot }: { body: string; quote?: string; photos: Shown[]; pages?: Shown[]; files: Shown[]; mine: boolean; menu?: ReactNode; theme: Theme; asked?: Question; from?: string; place?: Stacked; foot?: ReactNode }) {
   const quiet = mine ? theme.ink : theme.ink2;
   const content = (
     <>
@@ -719,33 +724,30 @@ function Sent({ body, quote, photos, pages = [], files, mine, held, theme, asked
       {asked ? (
         <AskCard question={asked} from={from} place={place} />
       ) : body && mine ? (
-        <Text style={[styles.text, { color: theme.ink }]}>{body}</Text>
+        <Text selectable selectionColor={theme.tintInk} style={[styles.text, { color: theme.ink }]}>{body}</Text>
       ) : body ? (
         <Markdown text={body} on="page" />
       ) : null}
       {foot}
     </>
   );
-  return (
-    <>
-      {photos.length ? <MessagePhotos photos={photos} end={mine} /> : null}
-      {pages.map((page) => (
-        <MessagePage key={page.uri} page={page} />
-      ))}
-      {files.map((file) => (
-        <FileCard key={file.uri} file={file} />
-      ))}
-      {body || quote || asked ? (
-        mine ? (
-          <MessageMenuView actions={[]} onAction={() => {}} {...held} style={styles.held}>
-            <ChatBubble mine muted>{content}</ChatBubble>
-          </MessageMenuView>
-        ) : (
-          <View style={[styles.reply, asked?.kind === "work" && [styles.suggestion, { borderLeftColor: theme.tintInk }]]}>{content}</View>
-        )
-      ) : null}
-    </>
-  );
+  const parts = [
+    photos.length ? <MessagePhotos key="photos" photos={photos} end={mine} /> : null,
+    ...pages.map((page) => <MessagePage key={page.uri} page={page} />),
+    ...files.map((file) => <FileCard key={file.uri} file={file} />),
+    !body && !quote && !asked ? null : mine ? (
+      <ChatBubble key="words" mine muted>{content}</ChatBubble>
+    ) : (
+      <View key="words" style={[styles.reply, asked?.kind === "work" && [styles.suggestion, { borderLeftColor: theme.tintInk }]]}>{content}</View>
+    ),
+  ].filter((part) => part !== null);
+  if (!mine) return parts;
+  return parts.map((part, index) => (
+    <View key={part.key} style={styles.part}>
+      {index === parts.length - 1 ? menu : null}
+      {part}
+    </View>
+  ));
 }
 
 
@@ -778,9 +780,11 @@ const styles = StyleSheet.create({
   mine: { alignItems: "flex-end", marginTop: 20, gap: 4 },
   theirs: { alignItems: "flex-start", marginTop: 20, gap: 8 },
   reply: { alignSelf: "stretch" },
-  held: { maxWidth: "85%" },
-  // The dots' target reaches past the line they sit on.
-  more: { width: 44, height: 44, marginVertical: -10, marginRight: -13, alignItems: "center", justifyContent: "center" },
+  part: { alignSelf: "stretch", flexDirection: "row", alignItems: "center", justifyContent: "flex-end" },
+  // The dots' target reaches past the line or the part they sit by.
+  more: { width: 44, height: 44, marginVertical: -10, alignItems: "center", justifyContent: "center" },
+  atEnd: { marginRight: -13 },
+  beside: { marginLeft: -5, marginRight: -6 },
   pinned: { flexDirection: "row", alignItems: "center", gap: 4, marginHorizontal: 4 },
   pinnedText: { fontSize: 12, lineHeight: 16 },
   suggestion: { borderLeftWidth: 2, paddingLeft: 14 },
