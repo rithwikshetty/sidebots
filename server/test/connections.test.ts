@@ -1,3 +1,4 @@
+import { mcpCall, mcpReply } from "./workspace.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -7,28 +8,29 @@ import { openStore, type ConditionCheck } from "../src/store.ts";
 import { createConnections } from "../src/connections.ts";
 
 // What a sign-in to Gmail, one to Google Calendar and one to Google Drive ask Google to allow, as Google names it back.
-const EVERYTHING = ["openid", "userinfo.email", "gmail.modify", "gmail.send", "calendar.events", "calendar.calendarlist.readonly", "drive.readonly", "drive.file"].map((scope) => (scope === "openid" ? scope : `https://www.googleapis.com/auth/${scope}`)).join(" ");
+const EVERYTHING = ["openid", "userinfo.email", "gmail.modify", "calendar.events", "calendar.calendarlist.readonly", "drive.readonly", "drive.file"].map((scope) => (scope === "openid" ? scope : `https://www.googleapis.com/auth/${scope}`)).join(" ");
 
 /** A person with Gmail, Google Calendar and Google Drive connected, and a Google that answers each request as `answer` does, with a refusal when that is a `Response`, and keeps what it was sent. Its sign-ins let their holder do what `allows` names. */
-function setup(answer: (request: string) => unknown = () => ({}), allows = EVERYTHING) {
+function setup(answer: (name: string, args: Record<string, any>) => unknown = () => ({}), allows = EVERYTHING) {
   const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-test-")));
   const person = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
   store.setConnection(person.id, "gmail", { account: "alex@example.com", token: "lasting" });
   store.setConnection(person.id, "calendar", { account: "alex@example.com", token: "lasting" });
   store.setConnection(person.id, "drive", { account: "alex@example.com", token: "lasting" });
-  const sent: [request: string, body: unknown][] = [];
+  const sent: [name: string, args: Record<string, any>][] = [];
   const connections = createConnections(store, { google: "sidebots-test.apps.googleusercontent.com" }, async (url, init) => {
     if (String(url) === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "access", expires_in: 3600, scope: allows });
-    const request = `${init?.method ?? "GET"} ${String(url)}`;
-    sent.push([request, init?.body ? JSON.parse(String(init.body)) : undefined]);
-    if (init?.method === "DELETE") return new Response(null, { status: 204 });
-    const answered = answer(request);
-    return answered instanceof Response ? answered : Response.json(answered);
+    const { id, params } = mcpCall(init);
+    sent.push([params.name, params.arguments]);
+    const answered = answer(params.name, params.arguments);
+    return answered instanceof Response ? answered : mcpReply(id, answered);
   });
+  const prepareCalendar = (tool: string, input: object) => connections.calendarQuestion(person.id, tool, input, new AbortController().signal);
   return {
     sent,
-    calendarQuestion: (tool: string, input: object) => connections.calendarQuestion(person.id, tool, input, new AbortController().signal).then((r) => r.question),
-    use: (tool: string, input: unknown) => connections.use(person.id, tool, input),
+    prepareCalendar,
+    calendarQuestion: (tool: string, input: object) => prepareCalendar(tool, input).then((r) => r.question),
+    use: (tool: string, input: unknown, context?: { agentHome?: string }) => connections.use(person.id, tool, input, context),
     account: () => connections.account(person.id, "calendar"),
     meetings: (minutes: number, last?: ConditionCheck) => connections.approachingMeetings(person.id, minutes, last, new AbortController().signal),
     ended: (minutes: number, last?: ConditionCheck) => connections.endedMeetings(person.id, minutes, last, new AbortController().signal),
@@ -36,40 +38,41 @@ function setup(answer: (request: string) => unknown = () => ({}), allows = EVERY
   };
 }
 
-test("a mail is sent as the person, with a subject outside ASCII encoded, and an answer joins the thread of the mail it answers", async () => {
-  const { sent, use } = setup(() => ({
-    id: "m1",
-    threadId: "t1",
-    payload: { headers: [{ name: "Message-Id", value: "<one@mail.example>" }, { name: "References", value: "<zero@mail.example>" }, { name: "Subject", value: "Friday" }] },
-  }));
-  /** The mail Gmail was last sent, as its thread, the lines of its head and what it says. */
-  const mailed = () => {
-    const [request, mail] = sent.at(-1) as [string, { raw: string; threadId?: string }];
-    assert.equal(request, "POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send");
-    const [head, encoded] = Buffer.from(mail.raw, "base64url").toString().split("\r\n\r\n");
-    assert.ok(encoded.split("\r\n").every((line) => line.length <= 76));
-    return { thread: mail.threadId, head: head.split("\r\n"), body: Buffer.from(encoded, "base64").toString() };
-  };
+test("mail and drafts use plain text, and replies use the original subject and message id", async () => {
+  const { sent, use } = setup((name) => name === "get_message" ? { id: "m1", subject: "Friday" } : { id: "d1" });
+  const to = ["anna@example.com"];
+  const cc = ["sam@example.com"];
   const body = "Hello Anna,\n\nFriday at 3 works. I'll bring the old cable so you can match it.\n\nAlex";
-  const how = ["MIME-Version: 1.0", "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: base64"];
+  assert.equal(await use("gmail_send", { to, subject: "Café on Friday\nBcc: someone@else.example", body, cc }), "Sent to anna@example.com, sam@example.com.");
+  assert.deepEqual(sent, [["send_message", { to, cc, subject: "Café on Friday Bcc: someone@else.example", body }]]);
 
-  assert.equal(await use("gmail_send", { to: ["anna@example.com"], subject: "Café on Friday\nBcc: someone@else.example", body, cc: ["sam@example.com"] }), "Sent to anna@example.com, sam@example.com.");
-  // A line break in a subject can't start a header of its own.
-  assert.deepEqual(mailed(), {
-    thread: undefined,
-    head: ["To: anna@example.com", "Cc: sam@example.com", `Subject: =?UTF-8?B?${Buffer.from("Café on Friday Bcc: someone@else.example").toString("base64")}?=`, ...how],
-    body,
-  });
-
-  // An answer goes under the subject of the mail it answers, whatever subject it was given, since Gmail keeps the two together only then.
-  await use("gmail_send", { to: ["anna@example.com"], subject: "See you there", body: "Yes.", answers: "m1" });
-  assert.deepEqual(mailed(), {
-    thread: "t1",
-    head: ["To: anna@example.com", "Subject: Re: Friday", "In-Reply-To: <one@mail.example>", "References: <zero@mail.example> <one@mail.example>", ...how],
-    body: "Yes.",
-  });
+  const reply = { to, subject: "See you there", body: "Yes.", answers: "m1" };
+  const args = { to, subject: "Re: Friday", body: "Yes.", replyToMessageId: "m1" };
+  await use("gmail_send", reply);
+  assert.deepEqual(sent.slice(1), [["get_message", { messageId: "m1", messageFormat: "MINIMAL" }], ["send_message", args]]);
+  assert.equal(await use("gmail_draft", reply), 'Saved draft d1 ("Re: Friday") for anna@example.com.');
+  assert.deepEqual(sent.slice(3), [["get_message", { messageId: "m1", messageFormat: "MINIMAL" }], ["create_draft", args]]);
   assert.equal(await use("gmail_send", { to: [], subject: "Hello", body: "Hi" }), "Say who the mail goes to.");
-  assert.equal(await use("gmail_send", { to: ["anna@example.com"], body: "Hi" }), "Say the mail's subject.");
+  assert.equal(await use("gmail_send", { to, body: "Hi" }), "Say the mail's subject.");
+  assert.equal(sent.length, 5);
+});
+
+test("Gmail resolves label names and ids, reports partial updates and trashes separately", async () => {
+  const { sent, use } = setup((name, args) => {
+    if (name === "list_labels") return { labels: [{ labelId: "Label_1", name: "Travel" }, { labelId: "Label_2", name: "Work" }] };
+    if (args.messageId === "m2") return Response.json({ error: { message: "Not found" } }, { status: 404 });
+    return {};
+  });
+  const result = await use("gmail_modify", { ids: ["m1", "m2"], star: true, archive: true, mark_read: true, add_labels: ["travel"], remove_labels: ["Label_2"] });
+  assert.match(result, /Updated 1 of 2 emails\. Failed: m2/);
+  const labels = { addLabelIds: ["STARRED", "Label_1"], removeLabelIds: ["INBOX", "UNREAD", "Label_2"] };
+  assert.deepEqual(sent, [
+    ["list_labels", {}],
+    ["update_message_labels", { messageId: "m1", ...labels }],
+    ["update_message_labels", { messageId: "m2", ...labels }],
+  ]);
+  assert.equal(await use("gmail_modify", { ids: ["m1"], trash: true }), "Moved 1 email to Trash.");
+  assert.deepEqual(sent.at(-1), ["trash_message", { messageId: "m1" }]);
 });
 
 test("a token asked for under a sign-in the person has since replaced is not used, and its refusal leaves the new connection be", async () => {
@@ -78,7 +81,10 @@ test("a token asked for under a sign-in the person has since replaced is not use
   store.setConnection(person.id, "gmail", { account: "alex@example.com", token: "old" });
   const used: string[] = [];
   const connections = createConnections(store, { google: "sidebots-test.apps.googleusercontent.com" }, async (url, init) => {
-    if (String(url) !== "https://oauth2.googleapis.com/token") return (used.push(new Headers(init?.headers).get("Authorization")!), Response.json({ messages: [] }));
+    if (String(url) !== "https://oauth2.googleapis.com/token") {
+      used.push(new Headers(init?.headers).get("Authorization")!);
+      return mcpReply(mcpCall(init).id, {});
+    }
     const lasting = new URLSearchParams(String(init?.body)).get("refresh_token");
     if (lasting === "new") return Response.json({ access_token: "access-new", expires_in: 3600, scope: EVERYTHING });
     // The person re-signs in the same account while Google is asked about the old token.
@@ -102,7 +108,7 @@ test("an expired personal account never silently falls back to a connected work 
       return Response.json({ access_token: "work-token", expires_in: 3600, scope: EVERYTHING });
     }
     sentAuth.push(new Headers(init?.headers).get("Authorization") ?? "");
-    return Response.json({ id: "sent-1" });
+    return mcpReply(mcpCall(init).id, { id: "sent-1" });
   });
   const reply = await connections.use(person.id, "gmail_send", { to: ["mom@example.com"], subject: "Hi", body: "Hello" });
   assert.match(reply, /Gmail \(personal@example\.com\) is no longer connected/);
@@ -113,148 +119,212 @@ test("an expired personal account never silently falls back to a connected work 
 
 test("a mail with no plain text is read as the words of its page", async () => {
   const page = "<html><head><style>p { color: red }</style></head><body><p>Your order &amp; receipt</p><table><tr><td>Total:</td><td>&lt;£20&gt;</td></tr></table><div>Thanks<br><a class='button' data-href='https://shop.example/not-this' href='https://shop.example/track?order=7&#38;key=k'>Track it</a> <a href=\"https://shop.example/o'brien\">Yours</a></div></body></html>";
-  const { use } = setup(() => ({
+  const { sent, use } = setup(() => ({
     id: "m2",
-    threadId: "t2",
-    payload: {
-      mimeType: "multipart/mixed",
-      headers: [{ name: "From", value: "Shop <shop@example.com>" }, { name: "Reply-To", value: "orders@shop.example" }],
-      parts: [
-        // A plain part with nothing in it is no reason to pass over the page.
-        { mimeType: "text/plain", body: { data: Buffer.from(" \r\n").toString("base64url") } },
-        { mimeType: "text/html", body: { data: Buffer.from(page).toString("base64url") } },
-        { mimeType: "application/pdf", filename: "receipt.pdf", body: {} },
-      ],
-    },
+    sender: "shop@example.com",
+    addressDisplayNames: [{ emailAddress: "shop@example.com", displayName: "Shop" }],
+    plaintextBody: " \r\n",
+    htmlBody: page,
+    attachments: [{ id: "a1", filename: "receipt.pdf", mimeType: "application/pdf" }],
+    viewUrl: "https://mail.google.com/mail/u/0/#all/m2",
   }));
-  // The cells of a row stay apart, a link keeps where it goes, and the mail says where an answer to it goes.
-  assert.equal(await use("gmail_read", { id: "m2" }), "From: Shop <shop@example.com>\nReply-To: orders@shop.example\nFiles: receipt.pdf\n\nYour order & receipt\nTotal: <£20>\nThanks\nTrack it (https://shop.example/track?order=7&key=k) Yours (https://shop.example/o'brien)");
-
-  // A mail that says what it says in parts, around a picture, is read as all of them.
-  const part = (text: string) => ({ mimeType: "text/plain", body: { data: Buffer.from(text).toString("base64url") } });
-  const around = setup(() => ({ id: "m3", payload: { mimeType: "multipart/mixed", parts: [part("Here is the photo."), { mimeType: "image/jpeg", filename: "photo.jpg", body: {} }, part("See you Friday.")] } }));
-  assert.equal(await around.use("gmail_read", { id: "m3" }), "Files: photo.jpg\n\nHere is the photo.\n\nSee you Friday.");
+  assert.equal(await use("gmail_read", { id: "m2" }), "From: Shop <shop@example.com>\nFiles: receipt.pdf (application/pdf)\nOpen in Gmail: https://mail.google.com/mail/u/0/#all/m2\n\nYour order & receipt\nTotal: <£20>\nThanks\nTrack it (https://shop.example/track?order=7&key=k) Yours (https://shop.example/o'brien)");
+  assert.deepEqual(sent, [["get_message", { messageId: "m2", messageFormat: "FULL_CONTENT" }]]);
+  const plain = setup(() => ({ id: "m3", plaintextBody: "Here is the photo.\n\nSee you Friday.", htmlBody: page, attachments: [{ filename: "photo.jpg" }] }));
+  assert.equal(await plain.use("gmail_read", { id: "m3" }), "Files: photo.jpg\n\nHere is the photo.\n\nSee you Friday.");
 });
 
-test("a search reads a day by this machine's clock, and says when more mail matches than it answers", async () => {
-  const { sent, use } = setup((request) => (request.includes("/messages?") ? { messages: [{ id: "m1" }], ...(new URL(request.slice("GET ".length)).searchParams.get("maxResults") === "1" && { nextPageToken: "more" }) } : { id: "m1", labelIds: ["DRAFT"], snippet: "See you at 3", payload: { headers: [{ name: "To", value: "anna@example.com" }] } }));
-  assert.equal(await use("gmail_search", { query: "from:anna after:2026/11/20 before:2026-11-21 OLDER:2026/11/21", most: 1 }), "id m1, a draft that isn't sent\nTo: anna@example.com\nSee you at 3\n\nMore mail matches than this. Ask for more at once, up to 25, or search for less.");
-  // Gmail takes a day alone as one in California, and an instant as it is.
-  const seconds = (day: Date) => Math.floor(day.getTime() / 1000);
-  assert.equal(new URL(sent[0][0].slice("GET ".length)).searchParams.get("q"), `from:anna after:${seconds(new Date(2026, 10, 20))} before:${seconds(new Date(2026, 10, 21))} OLDER:${seconds(new Date(2026, 10, 21))}`);
-  assert.equal(await use("gmail_search", { query: "newer_than:2d" }), "id m1, a draft that isn't sent\nTo: anna@example.com\nSee you at 3");
-  assert.equal(new URL(sent.at(-2)![0].slice("GET ".length)).searchParams.get("q"), "newer_than:2d");
-  assert.deepEqual(new URL(sent.at(-1)![0].slice("GET ".length)).searchParams.getAll("metadataHeaders"), ["From", "To", "Subject", "Date"]);
-});
-
-test("the events of every calendar the person has ticked are looked at as one, and an event is added, changed and removed on the calendar named, with times read by this machine's clock", async () => {
-  const event = { id: "e1", iCalUID: "bike@calendar.example", summary: "Bike repair", htmlLink: "https://calendar.example/e1", hangoutLink: "https://meet.example/bike", start: { dateTime: "2026-11-20T15:00:00+11:00" }, end: { dateTime: "2026-11-20T16:00:00+11:00" }, location: "The shop", attendees: [{ email: "anna@example.com", responseStatus: "accepted" }, { email: "alex@example.com", self: true, responseStatus: "tentative" }] };
-  // A calendar from work that the person follows and gave a name, their own, one they have unticked, and one whose owner has taken it back.
-  const WORK = "work@import.calendar.google.com";
-  const calendars = [
-    { id: WORK, summary: "Calendar", summaryOverride: "Work", selected: true, accessRole: "reader" },
-    { id: "alex@example.com", summary: "alex@example.com", primary: true, selected: true, accessRole: "owner" },
-    { id: "races@import.calendar.google.com", summary: "Races" },
-    { id: "gone@group.calendar.google.com", summary: "Club", selected: true },
-  ];
-  const notes = `Agenda: the week ahead. ${"_".repeat(300)} Join the call: https://calls.example/standup`;
-  // Google marks as `self` the guest whose calendar an event is on, which on the calendar from work is the one at work who shared it.
-  const standup = { id: "w2", iCalUID: "standup@work.example", summary: "Standup", recurringEventId: "w", conferenceData: { entryPoints: [{ entryPointType: "phone", uri: "tel:+61-2-5550-0100" }, { entryPointType: "video", uri: "https://calls.example/abc" }] }, description: notes, start: { dateTime: "2026-11-20T09:30:00+11:00" }, end: { dateTime: "2026-11-20T10:00:00+11:00" }, attendees: [{ email: "sam@work.example", self: true, responseStatus: "declined" }] };
-  // The calendar from work has its own copy of the bike repair, since someone there is its guest, and a day off that ended as the look begins.
-  const atWork = [{ id: "w0", summary: "Day off", start: { date: "2026-11-18" }, end: { date: "2026-11-19" } }, { id: "w1", summary: "Offsite", start: { date: "2026-11-19" }, end: { date: "2026-11-20" } }, standup, { ...event, id: "w3", attendees: [] }, { ...standup, id: "w4", description: undefined, start: { dateTime: "2026-11-20T23:30:00+11:00" }, end: { dateTime: "2026-11-20T23:45:00+11:00" } }, { id: "w5", summary: "Day after", start: { date: "2026-11-21" }, end: { date: "2026-11-22" } }];
-  const { sent, use } = setup((request) => {
-    if (request.startsWith("GET https://www.googleapis.com/calendar/v3/users/me/calendarList")) return { items: calendars };
-    if (request.includes("gone%40group")) return Response.json({ error: { message: "Not Found" } }, { status: 404 });
-    if (request.includes("/events/w2?")) return standup;
-    if (!request.startsWith("GET")) return event;
-    return request.includes(encodeURIComponent(WORK)) ? { items: atWork, ...(request.includes("q=busy") && { nextPageToken: "more" }) } : { items: [event] };
+test("Gmail search reads a day by this machine's clock and reports more matches and omitted conversations", async () => {
+  const threads = [{ id: "t1", messages: [{ id: "m1", labelIds: ["UNREAD"], toRecipients: ["anna@example.com"], snippet: "See you at 3" }] }];
+  const { sent, use } = setup((_, args) => {
+    if (args.pageSize === 1) return { threads, nextPageToken: "more" };
+    if (!args.pageToken) return { nextPageToken: "next", omittedContent: { omittedReasonCounts: [{ omittedCount: 2, reason: "CONFIDENTIAL" }] } };
+    return { threads };
   });
-  const [from, to] = ["2026-11-19", "2026-11-21T00:00"];
-  // A time with more events than one look answers says so, so the agent doesn't take the rest of it for free.
-  assert.match(await use("calendar_events", { from, to, text: "busy" }), /\n\nThe calendars have more then than this\. Look in a shorter time for the rest\.\n\n/);
-  sent.length = 0;
+  const first = "id m1, unread\nTo: anna@example.com\nSee you at 3";
+  assert.equal(await use("gmail_search", { query: "from:anna after:2026/11/20 before:2026-11-21 OLDER:2026/11/21", most: 1 }), `${first}\n\nMore mail matches than this. Ask for more at once, up to 25, or search for less.`);
+  const seconds = (day: Date) => Math.floor(day.getTime() / 1000);
+  const query = `from:anna after:${seconds(new Date(2026, 10, 20))} before:${seconds(new Date(2026, 10, 21))} OLDER:${seconds(new Date(2026, 10, 21))}`;
+  assert.deepEqual(sent, [["search_threads", { query, pageSize: 1, view: "THREAD_VIEW_SUMMARY" }]]);
+  assert.equal(await use("gmail_search", { query: "newer_than:2d" }), `${first}\n\nGmail omitted conversations: 2 confidential.`);
+  const args = { query: "newer_than:2d", pageSize: 10, view: "THREAD_VIEW_SUMMARY" };
+  assert.deepEqual(sent.slice(1), [["search_threads", args], ["search_threads", { ...args, pageToken: "next" }]]);
+});
 
-  // The events come earliest first whichever calendar each is on, and one on a calendar that isn't the person's own names it. One that two calendars have is told once, as the person's, and each time of one that repeats is told. A whole day that Google answers from outside the look by this machine's clock is left out, and so, in words, is a calendar Google won't show.
-  const work = `Calendar: Work, id ${WORK}, read only`;
-  const repeats = "One time of an event that repeats. Changing or removing it leaves the other times as they are.";
-  const standupLines = `id w2\n${work}\nStandup\n2026-11-20T09:30:00+11:00 to 2026-11-20T10:00:00+11:00\n${repeats}\nJoin at https://calls.example/abc\nWith sam@work.example (declined)`;
+test("calendar searches read the primary or a named calendar with local times, notes and meeting links", async () => {
+  const work = "work@import.calendar.google.com";
+  const notes = `Agenda: the week ahead. ${"_".repeat(300)} Join the call: https://calls.example/standup`;
+  const event = {
+    id: "e1",
+    summary: "Bike repair",
+    conferenceUrl: "https://meet.example/bike",
+    start: { dateTime: new Date("2026-11-20T15:00").toISOString() },
+    end: { dateTime: new Date("2026-11-20T16:00").toISOString() },
+    location: "The shop",
+    attendees: [{ email: "anna@example.com", responseStatus: "accepted" }, { email: "alex@example.com", self: true, responseStatus: "tentative" }],
+  };
+  const standup = {
+    id: "w2",
+    summary: "Standup",
+    recurringEventId: "w",
+    conferenceData: { videoEntryPoint: { uri: "https://calls.example/abc" } },
+    description: notes,
+    start: { dateTime: new Date("2026-11-20T09:30").toISOString() },
+    end: { dateTime: new Date("2026-11-20T10:00").toISOString() },
+    attendees: [{ email: "sam@work.example", self: true, responseStatus: "declined" }],
+  };
+  const { sent, use } = setup((name, args) => {
+    if (name === "list_calendars") return args.pageToken ? { calendars: [{ id: work, summary: "Work" }] } : { calendars: [{ id: "alex@example.com", summary: "Alex" }], nextPageToken: "next" };
+    if (name === "get_event") return standup;
+    if (args.calendarId === work) return {
+      accessRole: "reader",
+      events: [
+        standup,
+        { id: "w0", summary: "Day off", start: { date: "2026-11-18" }, end: { date: "2026-11-19" } },
+        { id: "w1", summary: "Offsite", start: { date: "2026-11-19" }, end: { date: "2026-11-20" } },
+        { id: "w5", summary: "Day after", start: { date: "2026-11-21" }, end: { date: "2026-11-22" } },
+      ],
+    };
+    return { events: [event], ...(args.fullText === "busy" && { nextPageToken: "more" }) };
+  });
+  const from = "2026-11-19";
+  const to = "2026-11-21T00:00";
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const range = { startTime: "2026-11-19T00:00:00", endTime: "2026-11-21T00:00:00", timeZone, orderBy: "startTime", pageSize: 50, eventType: ["DEFAULT", "OUT_OF_OFFICE", "FOCUS_TIME", "WORKING_LOCATION", "BIRTHDAY", "FROM_GMAIL"] };
   assert.equal(
-    await use("calendar_events", { from, to, text: "bike" }),
-    [
-      "Not looked at, since the person has them unticked: Races.",
-      `id w1\n${work}\nOffsite\n2026-11-19 to 2026-11-20`,
-      `${standupLines}\n${notes.slice(0, 299)}…`,
-      "id e1\nBike repair\n2026-11-20T15:00:00+11:00 to 2026-11-20T16:00:00+11:00\nAt The shop\nJoin at https://meet.example/bike\nWith anna@example.com (accepted), alex@example.com (the person, tentative)",
-      `${standupLines.replace("id w2", "id w4").replace("09:30:00+11:00 to 2026-11-20T10:00", "23:30:00+11:00 to 2026-11-20T23:45")}`,
-      "The calendar Club is left out. Google Calendar refused that: Not Found",
-    ].join("\n\n"),
+    await use("calendar_events", { from, to, text: "bike", calendar: "primary" }),
+    "id e1\nBike repair\n2026-11-20T15:00:00 to 2026-11-20T16:00:00\nAt The shop\nJoin at https://meet.example/bike\nWith anna@example.com (accepted), alex@example.com (the person, tentative)",
   );
-  const looked = sent.map(([request]) => new URL(request.slice("GET ".length)));
-  assert.deepEqual(
-    looked.map((look) => decodeURIComponent(look.pathname)),
-    ["/calendar/v3/users/me/calendarList", `/calendar/v3/calendars/${WORK}/events`, "/calendar/v3/calendars/alex@example.com/events", "/calendar/v3/calendars/gone@group.calendar.google.com/events"],
-  );
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  assert.deepEqual(
-    ["timeMin", "timeMax", "timeZone", "singleEvents", "orderBy", "q"].map((name) => looked[2].searchParams.get(name)),
-    // A day alone is the start of it by this machine's clock.
-    [new Date(`${from}T00:00`).toISOString(), new Date(to).toISOString(), zone, "true", "startTime", "bike"],
-  );
-  // One calendar is looked at alone when it is named, ticked or not, and its refusal is then the look's.
-  sent.length = 0;
-  assert.match(await use("calendar_events", { from: "2026-11-19", to, calendar: "races" }), /^id e1\nCalendar: Races, id races@import\.calendar\.google\.com\nBike repair\n/);
-  assert.deepEqual(sent.map(([request]) => decodeURIComponent(new URL(request.slice("GET ".length)).pathname)), ["/calendar/v3/users/me/calendarList", "/calendar/v3/calendars/races@import.calendar.google.com/events"]);
-  assert.equal(await use("calendar_events", { from, to, calendar: "Club" }), "Google Calendar refused that: Not Found");
-  // One event is read with all its notes, on the calendar named by the name the person gave it.
-  assert.equal(await use("calendar_event", { id: "w2", calendar: "work" }), `${standupLines}\n${notes}`);
-  assert.equal(sent.at(-1)![0], `GET https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(WORK)}/events/w2?timeZone=${encodeURIComponent(zone)}`);
-  // The calendars are listed, and an event is added to the one named. A name no one calendar has is answered with those there are.
-  assert.equal(
-    await use("calendar_list", {}),
-    ["Provider google, account alex@example.com", `Work, id ${WORK}, ticked, read only`, "alex@example.com, id alex@example.com, the person's own, ticked", "Races, id races@import.calendar.google.com, unticked", "Club, id gone@group.calendar.google.com, ticked"].join("\n"),
-  );
-  assert.equal(await use("calendar_add_event", { title: "Dinner", start: "2026-11-20T19:00", end: "2026-11-20T21:00", calendar: "Races" }), "Added, as event e1: https://calendar.example/e1");
-  assert.equal(sent.at(-1)![0], "POST https://www.googleapis.com/calendar/v3/calendars/races%40import.calendar.google.com/events?sendUpdates=all");
-  assert.equal(
-    await use("calendar_add_event", { title: "Dinner", start: "2026-11-20T19:00", end: "2026-11-20T21:00", calendar: "Wedding" }),
-    `The person has no one calendar called Wedding. Their calendars: Work (id ${WORK}), alex@example.com (id alex@example.com), Races (id races@import.calendar.google.com), Club (id gone@group.calendar.google.com).`,
-  );
+  assert.deepEqual(sent, [["list_events", { ...range, fullText: "bike" }]]);
+  assert.match(await use("calendar_events", { from, to, text: "busy" }), /The calendars have more then than this\. Look in a shorter time for the rest\.$/);
+  assert.deepEqual(sent.slice(-2).map(([, args]) => args.calendarId), ["alex@example.com", work]);
   assert.equal(await use("calendar_events", { from: "next Friday", to }), "from must be a time such as 2026-11-16T17:00.");
 
-  assert.equal(await use("calendar_add_event", { title: "Bike repair", start: "2026-11-20T15:00", end: "2026-11-20T16:00", guests: ["anna@example.com"] }), "Added, as event e1: https://calendar.example/e1");
-  assert.deepEqual(sent.at(-1), [
-    "POST https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=all",
-    {
-      summary: "Bike repair",
-      start: { date: null, dateTime: new Date("2026-11-20T15:00").toISOString() },
-      end: { date: null, dateTime: new Date("2026-11-20T16:00").toISOString() },
-      attendees: [{ email: "anna@example.com" }],
-    },
-  ]);
-  // A change sends only what changes, to the calendar the event is on, and a day alone is an event that takes whole days.
-  await use("calendar_change_event", { id: "w2", calendar: WORK, start: "2026-11-21", end: "2026-11-22" });
-  assert.deepEqual(sent.at(-1), [
-    `PATCH https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(WORK)}/events/w2?sendUpdates=all`,
-    { start: { date: "2026-11-21", dateTime: null }, end: { date: "2026-11-22", dateTime: null } },
-  ]);
-  // The person's own calendar goes by Google's name for it too, and is found without a look at the list.
   sent.length = 0;
+  assert.equal(await use("calendar_list", {}), `Provider google, account alex@example.com\nAlex, id alex@example.com, the person's own, selection unknown\nWork, id ${work}, selection unknown`);
+  assert.deepEqual(sent, [["list_calendars", { pageSize: 250 }], ["list_calendars", { pageSize: 250, pageToken: "next" }]]);
+  const label = `Calendar: Work, id ${work}`;
+  const lines = "Standup\n2026-11-20T09:30:00 to 2026-11-20T10:00:00\nOne time of an event that repeats. Changing or removing it leaves the other times as they are.\nJoin at https://calls.example/abc\nWith sam@work.example (declined)";
+  assert.equal(
+    await use("calendar_events", { from, to, calendar: "work" }),
+    `id w1\n${label}, read only\nOffsite\n2026-11-19 to 2026-11-20\n\nid w2\n${label}, read only\n${lines}\n${notes.slice(0, 299)}…`,
+  );
+  assert.deepEqual(sent.at(-1), ["list_events", { ...range, calendarId: work }]);
+  assert.equal(await use("calendar_event", { id: "w2", calendar: work }), `id w2\n${label}\n${lines}\n${notes}`);
+  assert.deepEqual(sent.at(-1), ["get_event", { eventId: "w2", calendarId: work }]);
+});
+
+test("Google Calendar merges selected calendars, prefers the primary copy and identifies skipped or unavailable calendars", async () => {
+  const work = "work@import.calendar.google.com";
+  const calendars = [
+    { id: work, summary: "Calendar", summaryOverride: "Work", selected: true, accessRole: "reader" },
+    { id: "alex@example.com", summary: "Alex", selected: true },
+    { id: "races", summary: "Races", selected: false },
+    { id: "gone", summary: "Club", selected: true },
+  ];
+  const bike = { id: "e1", iCalUID: "bike", summary: "Bike repair", start: { date: "2026-11-20" }, end: { date: "2026-11-21" } };
+  const standup = { id: "w1", iCalUID: "standup", summary: "Standup", start: { date: "2026-11-19" }, end: { date: "2026-11-20" } };
+  const { sent, use } = setup((name, args) => {
+    if (name === "list_calendars") return { calendars };
+    if (args.calendarId === "gone") return Response.json({ error: { message: "Not Found" } }, { status: 404 });
+    if (args.calendarId === work) return { events: [standup, { ...bike, id: "w2" }, { ...standup, id: "w3", start: { date: "2026-11-21" }, end: { date: "2026-11-22" } }] };
+    return { events: [bike] };
+  });
+  const range = { from: "2026-11-19", to: "2026-11-22" };
+  const label = `Calendar: Work, id ${work}, read only`;
+  assert.equal(await use("calendar_events", { ...range, text: "bike" }), [
+    "Not looked at, since the person has them unticked: Races.",
+    `id w1\n${label}\nStandup\n2026-11-19 to 2026-11-20`,
+    "id e1\nBike repair\n2026-11-20 to 2026-11-21",
+    `id w3\n${label}\nStandup\n2026-11-21 to 2026-11-22`,
+    "The calendar Club is left out. Google Calendar refused that: Not Found",
+  ].join("\n\n"));
+  assert.deepEqual(sent.slice(1).map(([name, args]) => [name, args.calendarId, args.fullText]), [work, "alex@example.com", "gone"].map((id) => ["list_events", id, "bike"]));
+  assert.equal(await use("calendar_list", {}), [
+    "Provider google, account alex@example.com",
+    `Work, id ${work}, ticked, read only`,
+    "Alex, id alex@example.com, the person's own, ticked",
+    "Races, id races, unticked",
+    "Club, id gone, ticked",
+  ].join("\n"));
+  sent.length = 0;
+  assert.match(await use("calendar_events", { ...range, calendar: "Races" }), /^id e1\nCalendar: Races, id races\nBike repair\n/);
+  assert.deepEqual(sent.map(([name, args]) => [name, args.calendarId]), [["list_calendars", undefined], ["list_events", "races"]]);
+  assert.equal(await use("calendar_events", { ...range, calendar: "Club" }), "Google Calendar refused that: Not Found");
+});
+
+test("calendar writes target only the requested calendar and fields, notify guests and keep the end shown for a start-only change", async () => {
+  const work = "work@group.calendar.google.com";
+  const event = {
+    id: "e1",
+    summary: "Bike repair",
+    htmlLink: "https://calendar.example/e1",
+    start: { dateTime: new Date("2026-11-20T15:00").toISOString() },
+    end: { dateTime: new Date("2026-11-20T16:00").toISOString() },
+    attendees: [{ email: "alex@example.com", self: true }, { email: "owner@example.com", organizer: true }, { email: "anna@example.com", responseStatus: "accepted" }, { email: "sam@example.com" }],
+  };
+  const { use, sent, calendarQuestion } = setup((name) => (name === "list_calendars" ? { calendars: [{ id: work, summary: "Work" }] } : event));
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const input = { title: "Bike repair", start: "2026-11-20T15:00", end: "2026-11-20T16:00", guests: ["anna@example.com"] };
+  assert.equal(await use("calendar_add_event", { ...input, calendar: "Wedding" }), `The person has no one calendar called Wedding. Their calendars: Work (id ${work}).`);
+  assert.deepEqual(sent, [["list_calendars", { pageSize: 250 }]]);
+  assert.equal(await use("calendar_add_event", { ...input, calendar: "Work", account: "alex@example.com" }), "Added, as event e1: https://calendar.example/e1");
+  assert.deepEqual(sent.at(-1), ["create_event", {
+    calendarId: work, summary: "Bike repair", startTime: "2026-11-20T15:00:00", endTime: "2026-11-20T16:00:00", timeZone, allDay: false, attendees: [{ email: "anna@example.com" }], notificationLevel: "ALL",
+  }]);
+  await use("calendar_change_event", { id: "e1", calendar: work, start: "2026-11-21", end: "2026-11-22" });
+  assert.deepEqual(sent.at(-1), ["update_event", { calendarId: work, eventId: "e1", startTime: "2026-11-21T00:00:00", endTime: "2026-11-22T00:00:00", timeZone, allDay: true, notificationLevel: "ALL" }]);
+  const move = { id: "e1", start: "2026-11-20T15:30", account: "alex@example.com" };
+  const question = await calendarQuestion("calendar_change_event", move);
+  assert.deepEqual(question.facts[1], ["Account", move.account]);
+  assert.match(question.facts.at(-1)![1].replace(/\s+/g, " "), /3:30 – 4:00 pm/);
+  assert.deepEqual(JSON.parse(question.detail), move);
+  await use("calendar_change_event", move);
+  assert.deepEqual(sent.slice(-2), [
+    ["get_event", { eventId: "e1" }],
+    ["update_event", { eventId: "e1", startTime: "2026-11-20T15:30:00", endTime: "2026-11-20T16:00:00", timeZone, allDay: false, notificationLevel: "ALL" }],
+  ]);
+  await use("calendar_change_event", { id: "e1", calendar: work, guests: ["Anna@example.com", "pat@example.com"] });
+  assert.deepEqual(sent.slice(-2), [
+    ["get_event", { calendarId: work, eventId: "e1" }],
+    ["update_event", { calendarId: work, eventId: "e1", addedAttendees: [{ email: "pat@example.com" }], removedAttendeeEmails: ["sam@example.com"], notificationLevel: "ALL" }],
+  ]);
+  await use("calendar_change_event", { id: "e1", guests: [] });
+  assert.deepEqual(sent.at(-1), ["update_event", { eventId: "e1", removedAttendeeEmails: ["anna@example.com", "sam@example.com"], notificationLevel: "ALL" }]);
+  sent.length = 0;
+  await use("calendar_change_event", { id: "e1", title: "Dinner", place: "", notes: "" });
+  assert.deepEqual(sent, [["update_event", { eventId: "e1", summary: "Dinner", location: "", description: "", notificationLevel: "ALL" }]]);
   assert.equal(await use("calendar_remove_event", { id: "e1", calendar: "primary" }), "Removed.");
-  assert.deepEqual(sent.map(([request]) => request), ["DELETE https://www.googleapis.com/calendar/v3/calendars/primary/events/e1?sendUpdates=all"]);
+  assert.deepEqual(sent.at(-1), ["delete_event", { eventId: "e1", notificationLevel: "ALL" }]);
+});
+
+test("adding keeps the calendar id even if its name is reused, and removing stops after a rename of the event", async () => {
+  let calendar = "original";
+  const event = { id: "e1", summary: "Call" };
+  const { prepareCalendar, use, sent } = setup((name) => name === "list_calendars" ? { calendars: [{ id: calendar, summary: "Work" }] } : event);
+  const add = await prepareCalendar("calendar_add_event", { calendar: "Work", title: "Call", start: "2026-12-23", end: "2026-12-24" });
+  calendar = "replacement";
+  await use("calendar_add_event", add.updatedInput);
+  assert.deepEqual(sent.map(([name, args]) => [name, args.calendarId]), [["list_calendars", undefined], ["create_event", "original"]]);
+  const remove = await prepareCalendar("calendar_remove_event", { id: "e1" });
+  event.summary = "Another call";
+  assert.match(await use("calendar_remove_event", remove.updatedInput), /changed during approval/);
+  assert.ok(!sent.some(([name]) => name === "delete_event"));
 });
 
 test("Google Calendar checks all pages for duplicate names and reports skipped names alongside events", async () => {
-  const { use, sent } = setup((request) => {
-    if (request.includes("pageToken=second")) return { items: [{ id: "other", summary: "Home", selected: false }] };
-    if (request.includes("/calendarList")) return { items: [{ id: "one", summary: "Home", selected: true }], nextPageToken: "second" };
-    return { items: [{ id: "e1", summary: "Practice", start: { date: "2026-12-01" }, end: { date: "2026-12-02" } }] };
+  const { use, sent } = setup((name, args) => {
+    if (name === "list_calendars") return args.pageToken === "second"
+      ? { calendars: [{ id: "other", summary: "Home", selected: false }] }
+      : { calendars: [{ id: "one", summary: "Home", selected: true }], nextPageToken: "second" };
+    return { events: [{ id: "e1", summary: "Practice", start: { date: "2026-12-01" }, end: { date: "2026-12-02" } }] };
   });
   assert.match(await use("calendar_remove_event", { calendar: "Home", id: "e1" }), /no one calendar called Home/);
-  assert.ok(sent.every(([request]) => request.includes("calendarList")));
+  assert.deepEqual(sent.map(([name]) => name), ["list_calendars", "list_calendars"]);
   const result = await use("calendar_events", { from: "2026-12-01", to: "2026-12-02" });
   assert.match(result, /unticked: Home \(id other\)/);
   assert.match(result, /Practice/);
-  assert.equal(sent.some(([request]) => request.includes("/other/events")), false);
+  assert.deepEqual(sent.filter(([name]) => name === "list_events").map(([, args]) => args.calendarId), ["one"]);
 });
 
 test("calendar approvals show the actual days off and name the event being changed or removed", async () => {
@@ -274,26 +344,27 @@ test("calendar approvals show the actual days off and name the event being chang
   assert.deepEqual(JSON.parse(invite.detail).guests, guests);
 });
 
-test("a look that finds nothing names the calendars the person has unticked, which it didn't look at", async () => {
-  const { use } = setup((request) => (request.includes("/calendarList") ? { items: [{ id: "alex@example.com", primary: true, selected: true }, { id: "work@import.calendar.google.com", summary: "Work" }] } : {}));
-  assert.equal(await use("calendar_events", { from: "2026-11-20", to: "2026-11-21" }), "The calendars have nothing then. Not looked at, since the person has them unticked: Work.");
-  assert.equal(await use("calendar_events", { from: "2026-11-20", to: "2026-11-21", calendar: "Work" }), "The calendars have nothing then.");
-
-  // A calendar that is left out doesn't stand for the ones that had nothing.
-  const broken = setup((request) => {
-    if (request.includes("/calendarList")) return { items: [{ id: "alex@example.com", primary: true, selected: true }, { id: "club@group.calendar.google.com", summary: "Club", selected: true }, { id: "work@import.calendar.google.com", summary: "Work" }] };
-    return request.includes("club%40group") ? Response.json({ error: { message: "Not Found" } }, { status: 404 }) : {};
-  });
-  assert.equal(
-    await broken.use("calendar_events", { from: "2026-11-20", to: "2026-11-21" }),
-    "The calendars have nothing then. Not looked at, since the person has them unticked: Work.\n\nThe calendar Club is left out. Google Calendar refused that: Not Found",
-  );
+test("calendar changes stop when Google cannot identify the calendar or the requested event", async () => {
+  const { use, sent } = setup((name) => (name === "list_calendars" ? { calendars: [{ summary: "Work" }] } : { id: "another" }));
+  assert.match(await use("calendar_remove_event", { id: "e1", calendar: "Work" }), /calendar without an id/);
+  assert.match(await use("calendar_change_event", { id: "e1", guests: [] }), /couldn't find that event/);
+  assert.deepEqual(sent.map(([name]) => name), ["list_calendars", "get_event"]);
 });
 
-test("a connection whose sign-in allows less than it needs is forgotten, so that the agent asks the person to sign in again", async () => {
+test("a calendar search distinguishes no matches from an unreadable calendar", async () => {
+  const { use } = setup((name, args) => {
+    if (name === "list_calendars") return { calendars: [{ id: "club@group.calendar.google.com", summary: "Club" }] };
+    return args.calendarId ? Response.json({ error: { message: "Not Found" } }, { status: 404 }) : {};
+  });
+  const range = { from: "2026-11-20", to: "2026-11-21" };
+  assert.equal(await use("calendar_events", { ...range, calendar: "primary" }), "The calendars have nothing then.");
+  assert.match(await use("calendar_events", { ...range, calendar: "Club" }), /Not Found|404/);
+});
+
+test("a partial grant prompts for updated permissions without treating it as a disconnect", async () => {
   const { sent, use, account } = setup(undefined, EVERYTHING.replace(" https://www.googleapis.com/auth/calendar.calendarlist.readonly", ""));
-  assert.equal(await use("calendar_events", { from: "2026-11-20T00:00", to: "2026-11-21T00:00" }), "Google Calendar is no longer connected. Call `connect` with `calendar`, which asks the person to sign in to it.");
-  assert.deepEqual([sent, account()], [[], null]);
+  assert.match(await use("calendar_events", { from: "2026-11-20T00:00", to: "2026-11-21T00:00" }), /needs updated permissions.*reconnect: true/);
+  assert.deepEqual([sent, account()], [[], "alex@example.com"]);
 });
 
 test("a turn reaches Notion's own server through the gateway and never holds its token, once the person has signed in with the file that says what Sidebots is", async (t) => {
@@ -389,7 +460,7 @@ test("removing an account during exchange discards the reply and a Mac login ref
   const device = { id: "mac", kind: "desktop" } as const;
   const swaps: string[] = [];
   const connections = createConnections(store, clients, async (url, init) => {
-    if (String(url) !== "https://oauth2.googleapis.com/token") return Response.json({ messages: [] });
+    if (String(url) !== "https://oauth2.googleapis.com/token") return mcpReply(mcpCall(init).id, {});
     assert.equal(init?.redirect, "error");
     swaps.push(new URLSearchParams(String(init.body)).get("client_id")!);
     return Response.json({ access_token: "access", refresh_token: "lasting", expires_in: 120, scope: EVERYTHING });
@@ -411,76 +482,114 @@ test("removing an account during exchange discards the reply and a Mac login ref
 
 const DOC = "application/vnd.google-apps.document";
 
-test("a Drive search looks in every drive the person reaches for files that say the words, kept to a kind and a folder, and with no words answers those changed last", async () => {
+test("a Drive search looks for files that say the words, kept to a kind and a folder, and with no words answers those changed last", async () => {
   const { sent, use } = setup(() => ({
-    files: [{ id: "d1", name: "Plan", mimeType: DOC, modifiedTime: "2026-12-01T10:00:00Z", webViewLink: "https://docs.google.com/document/d/d1", owners: [{ displayName: "Anna", emailAddress: "anna@example.com" }] }],
+    files: [{ id: "d1", title: "Plan", mimeType: DOC, modifiedTime: "2026-12-01T10:00:00Z", viewUrl: "https://docs.google.com/document/d/d1", owner: "anna@example.com" }],
     nextPageToken: "more",
-    incompleteSearch: true,
   }));
   assert.equal(
     await use("drive_search", { text: " Anna's plan ", kind: "doc", folder: "f1", most: 50 }),
     [
       "id d1\nPlan\nGoogle Doc\nChanged 2026-12-01T10:00:00Z\nOwned by anna@example.com\nhttps://docs.google.com/document/d/d1",
       "More files match than this. Ask for more at once, up to 25, or search for less.",
-      "Google searched only part of the shared drives, so files there can be missing.",
     ].join("\n\n"),
   );
-  const asked = (at: number) => new URL(sent[at][0].replace(/^GET /, "")).searchParams;
-  assert.equal(asked(0).get("q"), "trashed = false and fullText contains 'Anna\\'s plan' and mimeType = 'application/vnd.google-apps.document' and 'f1' in parents");
-  assert.deepEqual(["pageSize", "corpora", "includeItemsFromAllDrives", "supportsAllDrives", "orderBy"].map((name) => asked(0).get(name)), ["25", "allDrives", "true", "true", null]);
+  assert.deepEqual(sent[0], ["search_files", {
+    query: "trashed = false and fullText contains 'Anna\\'s plan' and mimeType = 'application/vnd.google-apps.document' and parentId = 'f1'",
+    pageSize: 25,
+    excludeContentSnippets: true,
+  }]);
   await use("drive_search", {});
-  assert.deepEqual(["q", "orderBy", "pageSize"].map((name) => asked(1).get(name)), ["trashed = false", "modifiedTime desc", "10"]);
+  assert.deepEqual(sent[1], ["search_files", { query: "trashed = false", orderBy: "modifiedTime desc", pageSize: 10, excludeContentSnippets: true }]);
 });
 
 test("a Drive file is read a bounded part at a time: a document as Markdown without its pictures' data, a sheet's first tab through a shortcut, a text file as it is, and any other file only as what it is", async () => {
   const words = `# Plan\n\n![][image1]\n\n${"a".repeat(45_000)}\n\n[image1]: <data:image/png;base64,iVBORw0KGgo=>`;
   const files: Record<string, object> = {
-    d1: { id: "d1", name: "Plan", mimeType: DOC },
-    s1: { id: "s1", name: "Budget", mimeType: "application/vnd.google-apps.shortcut", shortcutDetails: { targetId: "sh1" } },
-    sh1: { id: "sh1", name: "Budget", mimeType: "application/vnd.google-apps.spreadsheet" },
-    p1: { id: "p1", name: "Archive.zip", mimeType: "application/zip", webViewLink: "https://drive.google.com/file/d/p1" },
-    t1: { id: "t1", name: "notes.txt", mimeType: "text/plain" },
-    big: { id: "big", name: "log.txt", mimeType: "text/plain" },
+    d1: { id: "d1", title: "Plan", mimeType: DOC },
+    s1: { id: "s1", title: "Budget", mimeType: "application/vnd.google-apps.shortcut", shortcutDetails: { targetFileId: "sh1" } },
+    sh1: { id: "sh1", title: "Budget", mimeType: "application/vnd.google-apps.spreadsheet" },
+    p1: { id: "p1", title: "Archive.zip", mimeType: "application/zip", viewUrl: "https://drive.google.com/file/d/p1" },
+    t1: { id: "t1", title: "notes.txt", mimeType: "text/plain" },
+    big: { id: "big", title: "log.txt", mimeType: "text/plain" },
   };
-  const { sent, use } = setup((request) => {
-    const url = new URL(request.replace(/^GET /, ""));
-    const id = url.pathname.split("/")[4];
-    if (url.pathname.endsWith("/export")) return new Response(url.searchParams.get("mimeType") === "text/markdown" ? words : "a,b\n1,2");
-    if (url.searchParams.get("alt") === "media") return new Response(id === "big" ? "x".repeat(10 * 1024 * 1024 + 10) : "hello");
-    return files[id];
+  const { sent, use } = setup((name, { fileId, exportMimeType }) => {
+    if (name === "get_file_metadata") return files[fileId];
+    const text = exportMimeType === "text/markdown" ? words : exportMimeType === "text/csv" ? "a,b\n1,2" : fileId === "big" ? "x".repeat(10 * 1024 * 1024 + 10) : "hello";
+    return { id: fileId, content: Buffer.from(text).toString("base64") };
   });
   const first = await use("drive_read", { id: "d1" });
   assert.ok(first.startsWith("id d1\nPlan\nGoogle Doc\n\n# Plan\n\n![][image1]"));
   assert.ok(first.endsWith("The file goes on. Read on with from 40000."));
   assert.ok(first.length < 40_200);
-  assert.match(sent[1][0], /\/files\/d1\/export\?mimeType=text%2Fmarkdown$/);
+  assert.deepEqual(sent, [
+    ["get_file_metadata", { fileId: "d1", excludeContentSnippets: true }],
+    ["download_file_content", { fileId: "d1", exportMimeType: "text/markdown" }],
+  ]);
   const rest = await use("drive_read", { id: "d1", from: 40_000 });
   assert.match(rest, /From character 40000:/);
   assert.match(rest, /\[image1\]: \(a picture\)$/);
   assert.doesNotMatch(rest, /base64/);
 
   assert.equal(await use("drive_read", { id: "s1" }), "id sh1\nBudget\nGoogle Sheet\n\na,b\n1,2\n\nThat is the sheet's first tab. Pass `list_tabs: true` to list all tabs, or `sheet` with a tab name to read another tab.");
-  assert.match(sent.at(-1)![0], /\/files\/sh1\/export\?mimeType=text%2Fcsv$/);
+  assert.deepEqual(sent.slice(-3), [
+    ["get_file_metadata", { fileId: "s1", excludeContentSnippets: true }],
+    ["get_file_metadata", { fileId: "sh1", excludeContentSnippets: true }],
+    ["download_file_content", { fileId: "sh1", exportMimeType: "text/csv" }],
+  ]);
 
   const before = sent.length;
   assert.equal(await use("drive_read", { id: "p1" }), "id p1\nArchive.zip\napplication/zip\nhttps://drive.google.com/file/d/p1\n\nSidebots can't read this kind of file as words. Use drive_download to save a copy locally, or open it at its link.");
   assert.equal(sent.length, before + 1);
 
   assert.equal(await use("drive_read", { id: "t1" }), "id t1\nnotes.txt\ntext/plain\n\nhello");
-  assert.match(sent.at(-1)![0], /\/files\/t1\?alt=media&supportsAllDrives=true$/);
+  assert.deepEqual(sent.at(-1), ["download_file_content", { fileId: "t1" }]);
   assert.match(await use("drive_read", { id: "big", from: 10 * 1024 * 1024 - 5 }), /x{5}\n\nThe file goes on, past the 10 MB that Sidebots reads of a file\.$/);
 });
 
-test("a meeting check finds each meeting about to start on the person's ticked calendars once, leaves out what they declined, what takes the day and what is under way, and finds a moved meeting anew", async () => {
+test("Drive downloads save decoded exports under attachments and refuse invalid content and oversized files", async () => {
+  const { readFileSync, readdirSync } = await import("node:fs");
+  const agentHome = mkdtempSync(join(tmpdir(), "sidebots-test-"));
+  const data = Buffer.from([0, 255, 128, 1]);
+  const { sent, use } = setup((name, { fileId }) => {
+    if (name === "get_file_metadata") {
+      if (fileId === "big") return { id: fileId, title: "large.zip", mimeType: "application/zip", fileSize: String(25 * 1024 * 1024 + 1) };
+      return { id: fileId, title: "../Plan", mimeType: DOC };
+    }
+    return { id: fileId, content: fileId === "bad" ? "!!!!" : data.toString("base64") };
+  });
+  assert.match(await use("drive_download", { id: "d1" }, { agentHome }), /attachments\/Plan\.pdf \(4 bytes\)/);
+  assert.deepEqual(sent.at(-1), ["download_file_content", { fileId: "d1", exportMimeType: "application/pdf" }]);
+  assert.deepEqual(readFileSync(join(agentHome, "attachments", "Plan.pdf")), data);
+  assert.match(await use("drive_download", { id: "bad" }, { agentHome }), /invalid file content/);
+  assert.match(await use("drive_download", { id: "big" }, { agentHome }), /25 MB download limit/);
+  assert.equal(sent.at(-1)![0], "get_file_metadata");
+  assert.deepEqual(readdirSync(join(agentHome, "attachments")), ["Plan.pdf"]);
+});
+
+test("Drive creation converts Markdown to a Doc and keeps plain text and CSV in their original formats", async () => {
+  const { sent, use } = setup((_, { title }) => ({ id: "d1", title, viewUrl: "https://docs.google.com/document/d/d1" }));
+  assert.equal(await use("drive_create", { name: "Plan", content: "# Café", folder: " f1 ", account: "alex@example.com" }), "Created Plan (id d1): https://docs.google.com/document/d/d1.");
+  await use("drive_create", { name: "Notes", content: "hello", kind: "text" });
+  await use("drive_create", { name: "Data", content: "a,b", kind: "csv" });
+  assert.deepEqual(sent, [
+    ["create_file", { title: "Plan", contentMimeType: "text/markdown", textContent: "# Café", disableConversionToGoogleType: false, parentId: "f1" }],
+    ["create_file", { title: "Notes", contentMimeType: "text/plain", textContent: "hello", disableConversionToGoogleType: true }],
+    ["create_file", { title: "Data", contentMimeType: "text/csv", textContent: "a,b", disableConversionToGoogleType: true }],
+  ]);
+});
+
+test("a meeting check finds each meeting about to start on the primary calendar once, leaves out what they declined, what takes the day and what is under way, and finds a moved meeting anew", async () => {
   const start = Date.now();
   const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
-  const event = (id: string, minutes: number, extra: object = {}) => ({ id, iCalUID: `${id}@google.com`, start: { dateTime: at(minutes) }, end: { dateTime: at(minutes + 30) }, ...extra });
+  const event = (id: string, minutes: number, extra: object = {}) => ({ id, start: { dateTime: at(minutes) }, end: { dateTime: at(minutes + 30) }, ...extra });
   let moved = 25;
-  const { sent, meetings } = setup((request) => {
-    if (request.includes("/calendarList")) return { items: [{ id: "alex@example.com", primary: true, selected: true }, { id: "team", summary: "Team", selected: true }, { id: "off", selected: false }] };
-    if (request.includes("/calendars/team/")) return { items: [event("e1", 10), event("e7", moved)] };
+  const { sent, meetings } = setup((_, args) => {
+    if (args.pageToken === "more") return { events: [event("e1", 10), event("e7", moved)] };
     return {
-      items: [
+      nextPageToken: "more",
+      events: [
+        event("cancelled", 10, { status: "cancelled" }),
         event("e1", 10, { attendees: [{ email: "alex@example.com", self: true, responseStatus: "accepted" }] }),
         event("e3", 20, { attendees: [{ email: "alex@example.com", self: true, responseStatus: "declined" }] }),
         { id: "e4", start: { date: at(0).slice(0, 10) }, end: { date: at(24 * 60).slice(0, 10) } },
@@ -489,36 +598,34 @@ test("a meeting check finds each meeting about to start on the person's ticked c
     };
   });
   const first = await meetings(30);
-  assert.deepEqual(first.fresh, ["id e1 on calendar alex@example.com", "id e7 on calendar team"]);
+  assert.deepEqual(first.fresh, ["id e1 on calendar alex@example.com", "id e7 on calendar alex@example.com"]);
   assert.equal(first.check.account, "alex@example.com");
-  assert.ok(!sent.some(([request]) => request.includes("/calendars/off/")));
-  const looked = new URL(sent.at(-1)![0].replace(/^GET /, "")).searchParams;
-  assert.equal(Date.parse(looked.get("timeMax")!) - Date.parse(looked.get("timeMin")!), 30 * 60_000 + 1000);
+  assert.deepEqual(sent.map(([name, args]) => [name, args.calendarId, args.pageToken]), [["list_events", undefined, undefined], ["list_events", undefined, "more"]]);
+  const looked = sent.at(-1)![1];
+  assert.equal(Date.parse(looked.endTime) - Date.parse(looked.startTime), 30 * 60_000 + 1000);
   const second = await meetings(30, first.check);
   assert.deepEqual(second.fresh, []);
   moved = 28;
-  assert.deepEqual((await meetings(30, second.check)).fresh, ["id e7 on calendar team"]);
+  assert.deepEqual((await meetings(30, second.check)).fresh, ["id e7 on calendar alex@example.com"]);
   await assert.rejects(() => meetings(30, { ...first.check, account: "other@example.com" }), /no longer connected/);
 });
 
 test("a meeting at the end of the window is found despite Google's exclusive upper bound", async () => {
-  const { meetings } = setup((request) => {
-    if (request.includes("/calendarList")) return { items: [{ id: "primary", selected: true }] };
-    const query = new URL(request.slice(4)).searchParams;
-    const start = Date.parse(query.get("timeMin")!) + 15 * 60_000;
-    const before = Date.parse(query.get("timeMax")!);
-    return { items: [start, start + 500].filter((at) => at < before).map((at) => ({ id: at === start ? "due" : "later", start: { dateTime: new Date(at).toISOString() } })) };
+  const { meetings } = setup((_, args) => {
+    const start = Date.parse(args.startTime) + 15 * 60_000;
+    const before = Date.parse(args.endTime);
+    return { events: [start, start + 500].filter((at) => at < before).map((at) => ({ id: at === start ? "due" : "later", start: { dateTime: new Date(at).toISOString() } })) };
   });
-  assert.deepEqual((await meetings(15)).fresh, ["id due on calendar primary"]);
+  assert.deepEqual((await meetings(15)).fresh, ["id due on calendar alex@example.com"]);
 });
 
 const MINUTE = 60_000;
 const DAY_MS = 24 * 60 * MINUTE;
 
-test("a check for meetings that ended tells each once, from where the last check stopped, over days with no check, and again after a calendar it couldn't read", async (t) => {
+test("a check for meetings that ended tells each once, from where the last check stopped, over days with no check, and retries a failed page", async (t) => {
   const start = new Date(2026, 10, 16, 9, 0).getTime();
   t.mock.timers.enable({ apis: ["Date"], now: start });
-  const event = (id: string, ended: number, extra: object = {}) => ({ id, iCalUID: `${id}@google.com`, start: { dateTime: new Date(ended - 30 * MINUTE).toISOString() }, end: { dateTime: new Date(ended).toISOString() }, ...extra });
+  const event = (id: string, ended: number, extra: object = {}) => ({ id, start: { dateTime: new Date(ended - 30 * MINUTE).toISOString() }, end: { dateTime: new Date(ended).toISOString() }, ...extra });
   const all: { id: string; start: { date?: string; dateTime?: string }; end: { date?: string; dateTime?: string } }[] = [
     event("before", start - 5 * MINUTE),
     event("standup", start + 10 * MINUTE),
@@ -528,11 +635,12 @@ test("a check for meetings that ended tells each once, from where the last check
     event("weekend", start + 3 * DAY_MS),
   ];
   let down = false;
-  const { sent, ended } = setup((request) => {
-    if (request.includes("/calendarList")) return { items: [{ id: "alex@example.com", primary: true, selected: true }, { id: "team", summary: "Team", selected: true }] };
-    if (request.includes("/calendars/team/")) return down ? new Response("{}", { status: 503 }) : { items: [event("review", start + 4 * DAY_MS)].filter(() => Date.now() > start + 4 * DAY_MS) };
-    const query = new URL(request.slice(4)).searchParams;
-    return { items: all.filter((each) => Date.parse((each.end.dateTime ?? `${each.end.date}T00:00`)!) > Date.parse(query.get("timeMin")!) && Date.parse((each.start.dateTime ?? `${each.start.date}T00:00`)!) < Date.parse(query.get("timeMax")!)) };
+  const { sent, ended } = setup((_, args) => {
+    if (args.pageToken === "more") return down ? new Response("{}", { status: 503 }) : { events: [event("review", start + 4 * DAY_MS)] };
+    const from = Date.parse(args.startTime);
+    const to = Date.parse(args.endTime);
+    const events = all.filter((each) => Date.parse(each.end.dateTime ?? `${each.end.date}T00:00`) > from && Date.parse(each.start.dateTime ?? `${each.start.date}T00:00`) < to);
+    return { events, ...(from < start + 4 * DAY_MS && to >= start + 4 * DAY_MS && { nextPageToken: "more" }) };
   });
   // As the job is saved it starts from then, so what ended before is left alone.
   const pinned = { account: "alex@example.com", at: start, ids: [] };
@@ -546,51 +654,61 @@ test("a check for meetings that ended tells each once, from where the last check
   t.mock.timers.setTime(start + 5 * DAY_MS);
   down = true;
   sent.length = 0;
-  const second = await ended(10, first.check);
-  assert.deepEqual(second.fresh, ["id late on calendar alex@example.com", "id weekend on calendar alex@example.com"]);
-  assert.equal(second.check.at, first.check.at);
-  assert.equal(second.check.ids.length, 2);
-  assert.equal(sent.filter(([request]) => request.includes("/calendars/team/")).length, 5);
+  await assert.rejects(() => ended(10, first.check));
+  assert.equal(sent.at(-1)![1].pageToken, "more");
   down = false;
+  const second = await ended(10, first.check);
+  assert.deepEqual(second.fresh, ["id late on calendar alex@example.com", "id weekend on calendar alex@example.com", "id review on calendar alex@example.com"]);
+  assert.deepEqual(second.check, { account: "alex@example.com", at: start + 5 * DAY_MS - 10 * MINUTE, ids: [] });
   const third = await ended(10, second.check);
-  assert.deepEqual(third, { check: { account: "alex@example.com", at: start + 5 * DAY_MS - 10 * MINUTE, ids: [] }, fresh: ["id review on calendar team"] });
+  assert.deepEqual(third.fresh, []);
   // A job that was off for months looks back a week and no further.
   t.mock.timers.setTime(start + 60 * DAY_MS);
   sent.length = 0;
   await ended(10, third.check);
-  assert.equal(sent.filter(([request]) => request.includes("/calendars/team/")).length, 7);
+  assert.equal(sent.filter(([name]) => name === "list_events").length, 7);
   await assert.rejects(() => ended(10, { ...pinned, account: "other@example.com" }), /no longer connected/);
 });
 
 test("a check for mail with no answer finds the last mail of each thread the person sent someone that long ago, and takes an automatic reply for no answer", async (t) => {
   const start = new Date(2026, 10, 16, 9, 0).getTime();
   t.mock.timers.enable({ apis: ["Date"], now: start });
-  const mail = (id: string, days: number, sent: boolean, headers: Record<string, string> = {}, labels: string[] = []) => ({
+  const mail = (id: string, days: number, sent: boolean, to = sent ? "anna@example.com" : "alex@example.com") => ({
     id,
-    internalDate: String(start - days * DAY_MS),
-    labelIds: [...(sent ? ["SENT"] : ["INBOX"]), ...labels],
-    payload: { headers: Object.entries({ To: sent ? "Anna <anna@example.com>" : "alex@example.com", ...headers }).map(([name, value]) => ({ name, value })) },
+    date: new Date(start - days * DAY_MS).toISOString(),
+    labelIds: [sent ? "SENT" : "INBOX"],
+    toRecipients: [to],
   });
   const threads: Record<string, object[] | undefined> = {
     quiet: [mail("q1", 4, true)],
     answered: [mail("a1", 4, true), mail("a2", 1, false)],
-    away: [mail("w1", 4, true), mail("w2", 4, false, { "Auto-Submitted": "auto-replied" })],
+    away: [mail("w1", 4, true), mail("w2", 4, false)],
+    complex: [mail("x1", 4, true), mail("x2", 1, false)],
     chased: [mail("c1", 5, true), mail("c2", 1, true)],
-    draft: [mail("d1", 4, true), mail("d2", 1, true, {}, ["DRAFT"])],
-    self: [mail("s1", 4, true, { To: "Alex <Alex@example.com>" })],
+    trashed: [mail("d1", 4, true), { ...mail("d2", 1, true), labelIds: ["SENT", "TRASH"] }],
+    self: [mail("s1", 4, true, "Alex@example.com")],
     old: [mail("o1", 11, true)],
     deleted: undefined,
   };
-  const { sent, unanswered } = setup((request) => {
-    const thread = request.match(/threads\/(\w+)\?/)?.[1];
-    if (thread) return threads[thread] ? { messages: threads[thread] } : Response.json({ error: { message: "Not found" } }, { status: 404 });
-    return { messages: Object.keys(threads).flatMap((threadId) => [{ id: `${threadId}-1`, threadId }, { id: `${threadId}-2`, threadId }]) };
+  const { sent, unanswered } = setup((name, args) => {
+    if (name === "get_message") {
+      if (args.messageId === "x2") return Response.json({ error: { message: "INVALID_ARGUMENT" } }, { status: 400 });
+      return { raw: args.messageId === "w2" ? "Auto-Submitted: auto-replied\r\n\r\nAway" : "Subject: Reply\r\n\r\nAuto-Submitted: auto-replied" };
+    }
+    if (name === "get_thread") {
+      const messages = threads[args.threadId];
+      return messages ? { id: args.threadId, messages } : Response.json({ error: { message: "Not found" } }, { status: 404 });
+    }
+    const ids = Object.keys(threads);
+    return args.pageToken ? { threads: ids.slice(1).map((id) => ({ id })) } : { threads: [{ id: ids[0] }], nextPageToken: "next" };
   });
   const first = await unanswered(3);
   assert.deepEqual(first, { check: { account: "alex@example.com", at: start - 3 * DAY_MS, ids: [] }, fresh: ["q1", "w1", "d1"] });
-  const search = new URL(sent[0][0].slice(4)).searchParams.get("q")!;
-  assert.equal(search, `in:sent after:${(start - 10 * DAY_MS) / 1000 - 1} before:${(start - 3 * DAY_MS) / 1000 + 1}`);
-  assert.equal(sent.length, 1 + Object.keys(threads).length);
+  const query = `in:sent after:${(start - 10 * DAY_MS) / 1000 - 1} before:${(start - 3 * DAY_MS) / 1000 + 1}`;
+  const args = { query, pageSize: 50, view: "THREAD_VIEW_IDS_ONLY" };
+  assert.deepEqual(sent.slice(0, 2), [["search_threads", args], ["search_threads", { ...args, pageToken: "next" }]]);
+  assert.deepEqual(sent.filter(([name]) => name === "get_thread"), Object.keys(threads).map((threadId) => ["get_thread", { threadId, messageFormat: "METADATA_ONLY" }]));
+  assert.deepEqual(sent.filter(([name]) => name === "get_message").map(([, args]) => args).sort((a, b) => a.messageId.localeCompare(b.messageId)), ["a2", "w2", "x2"].map((messageId) => ({ messageId, messageFormat: "RAW" })));
   // The same time isn't looked at twice, and a mail that chased an earlier one has days of its own.
   sent.length = 0;
   assert.deepEqual(await unanswered(3, first.check), { check: first.check, fresh: [] });
@@ -604,6 +722,62 @@ test("a check for mail with no answer finds the last mail of each thread the per
   await assert.rejects(() => unanswered(3, first.check, () => ((allowed = !allowed) ? "Not allowed." : null)), /Not allowed/);
 });
 
+test("declining a Gmail preview stops the bulk action before another message or confirmation", async (t) => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-test-")));
+  t.after(() => store.close());
+  const person = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
+  store.setConnection(person.id, "gmail", { account: "alex@example.com", token: "lasting" });
+  const seen: string[] = [];
+  const connections = createConnections(store, { google: "client" }, async (url, init) => {
+    if (String(url).endsWith("/token")) return Response.json({ access_token: "test", scope: EVERYTHING });
+    const { id, params } = mcpCall(init);
+    assert.equal(params.name, "get_message");
+    seen.push(params.arguments.messageId);
+    if ("requestState" in params) return mcpReply(id, {});
+    const field = { title: "Read this message?", enum: ["ALLOW_ONCE", "DENY_ONCE"], enumNames: ["Allow", "Deny"] };
+    const form = { method: "elicitation/create", params: { mode: "form", message: "Preview", requestedSchema: { properties: { approval_choice: field } } } };
+    return Response.json({ jsonrpc: "2.0", id, result: { resultType: "input_required", requestState: "private", inputRequests: { approval_choice: form } } });
+  });
+  const input = { ids: ["first", "second"], trash: true };
+  await assert.rejects(connections.gmailQuestion(person.id, "gmail_modify", input, AbortSignal.timeout(5000), undefined, async () => "Deny"), /declined/);
+  assert.deepEqual(seen, ["first", "first"]);
+});
+
+test("a disabled Drive service directs the owner to the Cloud project instead of another sign-in", async () => {
+  const { use } = setup(() => Response.json({ error: { message: "Drive MCP API has not been used in project 123 before or it is disabled." } }, { status: 403 }));
+  assert.match(await use("drive_search", { text: "Garden" }), /project 123 to enable drive\.googleapis\.com and drivemcp\.googleapis\.com/);
+});
+
+test("a scheduled check uses Google's unattended tools and fails closed on an approval request or a policy block", async () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-test-")));
+  const person = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
+  store.setConnection(person.id, "gmail", { account: "alex@example.com", token: "lasting" });
+  const results = [
+    { resultType: "input_required", requestState: "private" },
+    { resultType: "complete", isError: true, content: [{ type: "text", text: "Blocked by administrator" }] },
+  ];
+  const connections = createConnections(store, { google: "client" }, async (url, init) => {
+    if (String(url).endsWith("/token")) return Response.json({ access_token: "test", scope: EVERYTHING });
+    assert.equal(url, "https://gmailmcp.googleapis.com/mcp/v1self");
+    const { id, params } = mcpCall(init);
+    assert.equal(params.name, "search_threads");
+    return Response.json({ jsonrpc: "2.0", id, result: results.shift() });
+  });
+  const check = () => connections.matchingMail(person.id, "from:alex", undefined, new AbortController().signal);
+  await assert.rejects(check, /needs your approval/);
+  await assert.rejects(check, /Blocked by administrator/);
+  store.close();
+});
+
+test("the agent can find the earlier matching message when Gmail returns a later reply", async () => {
+  const { use, sent } = setup((name) => name === "get_message"
+    ? { id: "last", threadId: "conversation", sender: "alex@example.com", plaintextBody: "Paid." }
+    : { messages: [{ id: "invoice", sender: "anna@example.com", subject: "Invoice" }, { id: "last", sender: "alex@example.com" }] });
+  const read = await use("gmail_read", { id: "last", conversation: true });
+  assert.match(read, /Paid\.[\s\S]*id invoice\nFrom: anna@example.com\nSubject: Invoice/);
+  assert.deepEqual(sent.at(-1), ["get_thread", { threadId: "conversation", messageFormat: "MINIMAL" }]);
+});
+
 test("Drive probes a live files list before saving a grant, rejects disabled APIs and respects cancellation during the probe", async () => {
   const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-drive-")));
   const { id } = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
@@ -614,11 +788,14 @@ test("Drive probes a live files list before saving a grant, rejects disabled API
       access_token: "new", refresh_token: "new-lasting", scope: EVERYTHING,
       id_token: `x.${Buffer.from(JSON.stringify({ email: account })).toString("base64url")}.x`,
     });
-    assert.equal(new URL(String(url)).pathname, "/drive/v3/files");
+    assert.equal(url, "https://drivemcp.googleapis.com/mcp/v1self");
+    const { id: requestId, params } = mcpCall(init);
+    assert.equal(params.name, "search_files");
+    assert.equal(params.arguments.pageSize, 1);
     assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer new");
     if (status === "disabled") return Response.json({ error: { details: [{ reason: "SERVICE_DISABLED", metadata: { consumer: "projects/12345" } }] } }, { status: 403 });
     if (status === "cancel") connections.remove(id, "drive");
-    return Response.json({ files: [] });
+    return mcpReply(requestId, { files: [] });
   });
   const signIn = () => {
     const { url, redirect } = connections.signIn(id, "drive");
@@ -646,8 +823,10 @@ test("an existing disabled Drive grant is flagged per account, recovers on succe
   let reason = "accessNotConfigured";
   const connections = createConnections(store, {}, async (url, init) => {
     if (String(url).endsWith("/token")) return Response.json({ access_token: new URLSearchParams(String(init?.body)).get("refresh_token"), scope: EVERYTHING });
+    const { id, params } = mcpCall(init);
+    assert.equal(params.name, reason === "insufficientFilePermissions" ? "get_file_metadata" : "search_files");
     if (reason && new Headers(init?.headers).get("Authorization") === "Bearer one") return Response.json({ error: { errors: [{ reason }] } }, { status: 403 });
-    return Response.json({ files: [] });
+    return mcpReply(id, { files: [] });
   });
   const accounts = () => connections.list(id).find((c) => c.connection === "drive")!.accounts;
   await connections.checkDrive(id);
@@ -670,17 +849,27 @@ test("native Sheets edits require app authorization, unchanged version and expli
   const input = { id: file.id, sheet: "Jan's", changes: [{ cell: "B3", expected: 12, value: "=literal" }] };
   const writes: unknown[] = [];
   let saved = false;
+  let confirm = false;
   const connections = createConnections(store, {}, async (url, init) => {
     if (String(url).endsWith("/token")) return Response.json({ access_token: "one", scope: EVERYTHING });
-    if (String(url).includes("/drive/v3/")) return Response.json(file);
-    if (init?.method === "POST") {
-      assert.equal(String(url), "https://sheets.googleapis.com/v4/spreadsheets/d1:batchUpdate");
-      writes.push(JSON.parse(String(init.body)));
-      return Response.json({});
+    if (new URL(String(url)).pathname === "/drive/v3/files/d1") return Response.json(file);
+    assert.equal(url, "https://sheetsmcp.googleapis.com/mcp/v1");
+    const { id, params } = mcpCall(init);
+    assert.equal(params.arguments.spreadsheetId, file.id);
+    if (params.name === "update_spreadsheet") {
+      if (confirm && !("requestState" in params)) {
+        const field = { title: "Update this sheet?", enum: ["ALLOW_ONCE", "DENY_ONCE"], enumNames: ["Allow", "Deny"] };
+        const form = { method: "elicitation/create", params: { mode: "form", message: "Budget", requestedSchema: { properties: { approval_choice: field } } } };
+        return Response.json({ jsonrpc: "2.0", id, result: { resultType: "input_required", requestState: "private", inputRequests: { approval_choice: form } } });
+      }
+      writes.push(params.arguments);
+      return mcpReply(id, {});
     }
-    assert.equal(new URL(String(url)).searchParams.get("ranges"), "'Jan''s'!B3");
+    assert.equal(params.name, "get_spreadsheet");
+    assert.equal(params.arguments.includeGridData, true);
+    assert.deepEqual(params.arguments.ranges, ["'Jan''s'!B3"]);
     const userEnteredValue = saved && writes.length > 1 ? { stringValue: "=literal" } : { numberValue: 12 };
-    return Response.json({ sheets: [{ properties: { title: input.sheet, sheetId: 0 }, data: [{ startRow: 2, startColumn: 1, rowData: [{ values: [{ userEnteredValue }] }] }] }] });
+    return mcpReply(id, { content: { sheets: [{ properties: { title: input.sheet, sheetId: 0 }, data: [{ startRow: 2, startColumn: 1, rowData: [{ values: [{ userEnteredValue }] }] }] }] } });
   });
   const yes = async () => ({ allowed: true } as const);
   const edit = () => connections.use(id, "drive_edit_sheet", input, { ask: yes });
@@ -692,13 +881,20 @@ test("native Sheets edits require app authorization, unchanged version and expli
     file.version = "2";
     return yes();
   } }), /sheet changed/);
+  confirm = true;
+  assert.match(await connections.use(id, "drive_edit_sheet", input, { ask: yes, choose: async (question) => {
+    assert.equal(question.title, "Google Sheets");
+    file.version = "3";
+    return "Allow";
+  } }), /sheet changed/);
+  confirm = false;
   assert.equal(writes.length, 0);
   assert.match(await edit(), /Could not confirm/);
   saved = true;
   assert.match(await edit(), /Saved and verified/);
-  assert.deepEqual(writes[1], { requests: [{ updateCells: { start: { sheetId: 0, rowIndex: 2, columnIndex: 1 }, rows: [{ values: [{ userEnteredValue: { stringValue: "=literal" } }] }], fields: "userEnteredValue" } }] });
+  assert.deepEqual(writes[1], { spreadsheetId: file.id, requests: [{ updateCells: { start: { sheetId: 0, rowIndex: 2, columnIndex: 1 }, rows: [{ values: [{ userEnteredValue: { stringValue: "=literal" } }] }], fields: "userEnteredValue" } }] });
   const legacy = setup(undefined, EVERYTHING.replace(" https://www.googleapis.com/auth/drive.file", ""));
-  assert.match(await legacy.use("drive_edit_sheet", input), /Reconnect/);
+  assert.match(await legacy.use("drive_edit_sheet", input), /needs updated permissions.*reconnect: true/);
   assert.equal(legacy.sent.length, 0);
 });
 
@@ -713,12 +909,14 @@ test("a Drive probe flags a rejected token, renews on retry and ignores a late 4
   const connections = createConnections(store, {}, async (url, init) => {
     if (String(url).endsWith("/token")) return Response.json({ access_token: String(++renewals), scope: EVERYTHING, expires_in: 3600 });
     const auth = new Headers(init?.headers).get("Authorization");
+    const { id, params } = mcpCall(init);
+    assert.equal(params.name, "search_files");
     if (auth === "Bearer 1") return new Response(null, { status: 401 });
-    if (auth === "Bearer 2" && new URL(String(url)).searchParams.get("pageSize") === "1") {
+    if (auth === "Bearer 2" && params.arguments.pageSize === 1) {
       probing.resolve();
       return pending.promise;
     }
-    return Response.json({ files: [] });
+    return mcpReply(id, { files: [] });
   }, () => now);
   const issue = () => connections.list(id).find((c) => c.connection === "drive")!.accounts[0].problem;
   await connections.checkDrive(id);
@@ -746,11 +944,14 @@ test("Sheets refuses generated cells before approval and on recheck, and returns
   let asks = 0;
   const connections = createConnections(store, {}, async (url, init) => {
     if (String(url).endsWith("/token")) return Response.json({ access_token: "one", scope: EVERYTHING });
-    if (String(url).includes("/drive/v3/")) return Response.json({ id: "test", mimeType: "application/vnd.google-apps.spreadsheet", isAppAuthorized: true, capabilities: { canEdit: true }, version: "1" });
-    if (init?.method === "POST") writes++;
-    const fields = new URL(String(url)).searchParams.get("fields")!;
-    for (const field of ["effectiveValue", "pivotTable", "dataSourceTable", "dataSourceFormula"]) assert.ok(fields.includes(field));
-    return Response.json({ sheets: [{ properties: { sheetId: 0, title: "Tab" }, data: [{ rowData: [{ values: [cell] }] }] }] });
+    if (new URL(String(url)).pathname === "/drive/v3/files/test") return Response.json({ id: "test", mimeType: "application/vnd.google-apps.spreadsheet", isAppAuthorized: true, capabilities: { canEdit: true }, version: "1" });
+    assert.equal(url, "https://sheetsmcp.googleapis.com/mcp/v1");
+    const { id, params } = mcpCall(init);
+    if (params.name === "update_spreadsheet") writes++;
+    assert.equal(params.name, "get_spreadsheet");
+    const fields = params.arguments.fields;
+    for (const field of ["effectiveValue", "pivotTable", "dataSourceTable", "dataSourceFormula"]) assert.ok(fields.includes(`sheets.data.rowData.values.${field}`));
+    return mcpReply(id, { content: { sheets: [{ properties: { sheetId: 0, title: "Tab" }, data: [{ rowData: [{ values: [cell] }] }] }] } });
   });
   const edit = (duringApproval?: object) => connections.use(id, "drive_edit_sheet", {
     id: "test", sheet: "Tab", changes: [{ cell: "A1", expected: null, value: 1 }],

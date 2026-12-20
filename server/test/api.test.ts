@@ -1,18 +1,19 @@
+import { mcpCall, mcpReply } from "./workspace.ts";
 import { test, type TestContext } from "node:test";
 import type { spawn } from "node:child_process";
 import { createDecipheriv, createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StatementSync } from "node:sqlite";
 import { z } from "zod";
 import { makeZip } from "./zip.ts";
-import { openStore } from "../src/store.ts";
+import { googleSource, openStore } from "../src/store.ts";
 import { keepMacAwake } from "../src/awake.ts";
 import { createConnections } from "../src/connections.ts";
-import { addFirstAgent, createQueue, toolsFor, type Driver, type Turn, type TurnResult } from "../src/runner.ts";
+import { addFirstAgent, createQueue, runTool, toolsFor, type Driver, type Turn, type TurnResult } from "../src/runner.ts";
 import { claude } from "../src/claude.ts";
 import { codex } from "../src/codex.ts";
 import { createApi } from "../src/api.ts";
@@ -1491,14 +1492,11 @@ test("a person starts with an agent that knows it briefs them every morning, has
   const [listed] = (await call(ME, "GET", "/agents")).json;
   assert.deepEqual([listed.name, listed.avatar_id, listed.unread], ["Ruby", "cog", 1]);
   assert.match(listed.latest.body, /^Hi, I'm Ruby\. Every morning at 8/);
-  // Under it are the two apps a brief reads, each offered as a card that connects it.
   const offered = (await call(ME, "GET", `/agents/${ruby.id}/messages`)).json.slice(1);
   assert.deepEqual(offered.map((m: { ask: string; question: Question }) => [m.ask, m.question.kind, m.question.what, m.question.connection]), [
-    ["waiting", "work", "Connect Google Calendar", "calendar"],
-    ["waiting", "work", "Connect Gmail", "gmail"],
+    ["waiting", "work", "Summarize today and tomorrow in Google Calendar", undefined],
+    ["waiting", "work", "Find recent Gmail messages that need a reply", undefined],
   ]);
-  // A yes to one is making the connection, as for an agent's own ask for one.
-  assert.equal((await call(ME, "POST", `/agents/${ruby.id}/asks/${offered[0].id}`, { allow: true })).status, 409);
   const about = (await call(ME, "GET", `/agents/${ruby.id}/about`)).json;
   assert.match(about.instructions, /You brief Alex every morning/);
   assert.doesNotMatch(about.instructions, /You don't have a role yet/);
@@ -1532,33 +1530,57 @@ test("the first agent briefs at the time the person chose, or has no brief when 
   const messages = (await call("Robin", "GET", `/agents/${plain.id}/messages`)).json;
   assert.match(messages[0].body, /^Hi, I'm Ruby\. Ask me for anything\./);
   assert.doesNotMatch(messages[0].body, /brief/);
-  // The two apps are offered either way.
-  assert.deepEqual(messages.slice(1).map((m: Message) => m.question?.connection), ["calendar", "gmail"]);
+  assert.deepEqual(messages.slice(1).map((m: Message) => m.question?.kind), ["work", "work"]);
 });
 
-test("connecting an app from the first agent's suggestion starts the agent on what it now sees there", async () => {
+test("connecting Google apps leaves Ruby's suggestions waiting until the person starts one", async () => {
   const runs: string[] = [];
   const { store, queue, web, call } = setup(async (turn) => {
     runs.push(turn.prompt.text);
     return reply("Two emails need you.", "work-session");
   });
   google(web, "alex@example.com");
-  const ruby = addFirstAgent(store, store.personByName(ME)!);
-  const gmail = (await call(ME, "GET", `/agents/${ruby.id}/messages`)).json[2];
+  const person = store.personByName(ME)!;
+  const ruby = addFirstAgent(store, person, null);
+  const [calendar, gmail] = store.waitingSuggestions(ruby.id);
 
   const signIn = (await call(ME, "POST", "/connections/gmail/sign-in")).json as { url: string; redirect: string };
   const made = await call(ME, "PUT", "/connections/gmail", { url: `${signIn.redirect}?state=${new URL(signIn.url).searchParams.get("state")}&code=one-time` });
   assert.equal(made.status, 200);
+  queue.connected(person.id, "calendar");
   await queue.kick(ruby.id);
+  assert.deepEqual(runs, []);
+  assert.deepEqual(store.waitingSuggestions(ruby.id), [calendar, gmail]);
 
-  const after = (await call(ME, "GET", `/agents/${ruby.id}/messages`)).json.slice(1);
-  assert.deepEqual(after.map((m: Message) => [m.question?.what ?? m.body, m.ask, m.status, m.reply_to]), [
-    ["Connect Google Calendar", "waiting", "done", null],
-    ["Connect Gmail", "allowed", "done", null],
-    ["Two emails need you.", null, "done", gmail.id],
-  ]);
-  assert.match(runs[0], /^Alex started a piece of work you suggested: "Connect Gmail"\.[\s\S]*Gmail is connected now\./);
+  assert.equal((await call(ME, "POST", `/agents/${ruby.id}/asks/${gmail.id}`, { allow: true })).status, 200);
+  await queue.kick(ruby.id);
   assert.equal(runs.length, 1);
+  assert.match(runs[0], /Find recent Gmail messages that need a reply[\s\S]*If Gmail isn't connected, use `connect`/);
+  assert.equal(store.messages(ruby.id).at(-1)?.reply_to, gmail.id);
+  assert.deepEqual(store.waitingSuggestions(ruby.id), [calendar]);
+});
+
+test("recovery retires pending connection suggestions without running them", async () => {
+  const runs: string[] = [];
+  const { store, queue } = setup(async (turn) => {
+    runs.push(turn.prompt.text);
+    return reply("Unexpected summary");
+  });
+  const person = store.personByName(ME)!;
+  const ruby = store.createAgent(person, "Ruby", "cog", "claude");
+  for (const connection of ["calendar", "gmail"] as const) {
+    const question: Question = { kind: "work", title: "Suggestion", what: `Connect ${CONNECTIONS[connection].name}`, connection, facts: [], detail: "Read and summarize." };
+    const card = store.addMessage(ruby.id, "agent", question.what, "done", { interim: true, question, ask: "waiting" });
+    if (connection === "calendar") {
+      queue.connected(person.id, connection);
+      assert.equal(store.message(ruby.id, card.id)?.ask, "waiting");
+      assert.equal(queue.answer(ruby.id, card.id, true), false);
+    } else store.answerAsk(card.id, "allowed");
+  }
+  queue.recover();
+  await queue.kick(ruby.id);
+  assert.deepEqual(runs, []);
+  assert.deepEqual(store.messages(ruby.id).map((m) => m.ask), ["unanswered", "unanswered"]);
 });
 
 test("a reply is shown the latest twenty of what the agent's jobs sent that its session hasn't been told of, and told when there were more", async () => {
@@ -1711,17 +1733,17 @@ test("a monthly subscription job keeps its schedule when receipts move and retur
   let time = new Date(2027, 0, 1).getTime();
   const custom = { unit: "month", interval: 1, start: "2027-02-01", time: "09:00", on: { day: 1 } };
   const what = "Reconcile the previous calendar month. Exclude personal plans.";
-  const { store, queue, say, home, call, web } = setup(async (turn) => {
+  const { store, queue, say, home, web } = setup(async (turn) => {
     const tools = Object.fromEntries(toolsFor(turn).map((tool) => [tool.name, tool]));
     const use = (name: string, args: object) => tools[name].run(z.object(tools[name].input).parse(args));
-    if (turn.keepSession) {
+    if (turn.followUps) {
       const [saved] = store.jobs(agent.id);
-      const sources = saved ? "~/Downloads, Gmail and work mail" : "Drive and Gmail";
+      const sources = saved ? "~/Downloads, Drive, Gmail and work mail" : "Drive and Gmail";
       if (saved) assert.ok((await use("list_jobs", {})).includes(saved.what));
       await use("remember_fact", { category: "routine", key: "Subscription receipts", value: sources });
       return reply(await use("schedule_job", { ...(saved ? { id: saved.id } : { title: "Monthly subscriptions", custom }), what: saved?.what ?? what, subscription_sources: sources }));
     }
-    assert.match(turn.prompt.text, /Approved sources: ~\/Downloads, Gmail and work mail/);
+    assert.match(turn.prompt.text, /Approved sources: ~\/Downloads, Drive, Gmail and work mail/);
     assert.doesNotMatch(turn.prompt.text, /Drive and Gmail/);
     assert.equal(turn.prompt.text.match(/Approved sources:/g)?.length, 1);
     assert.ok(turn.prompt.text.includes(what));
@@ -1732,8 +1754,9 @@ test("a monthly subscription job keeps its schedule when receipts move and retur
     assert.equal(tools.prepare_subscription_pack.checked, "reads");
     assert.match(await use("prepare_subscription_pack", { month: "2027-01", entries: [], gaps: ["private-test-key"] }), /Keep private values out/);
     const file = store.keepFile(agent.id, { name: "receipt.pdf", bytes: Buffer.from("original") });
-    const saved = await use("gmail_attachment", { id: "m1", attachment_id: "credit", filename: "credit.pdf" });
-    assert.match(saved, /Saved attachment to attachments\/credit.pdf/);
+    await use("track_commitment", { title: "Find missing Studio receipts for January" });
+    const saved = await use("drive_download", { id: "credit", filename: "credit.pdf" });
+    assert.match(saved, /Downloaded "credit.pdf" to attachments\/credit\.pdf/);
     const paid = { vendor: "Studio", currency: "USD", date: "2027-01-04", kind: "payment", amount: "10.10", source: "Downloads", evidence: "original" };
     const review = await use("prepare_subscription_pack", {
       month: "2027-01",
@@ -1741,33 +1764,34 @@ test("a monthly subscription job keeps its schedule when receipts move and retur
         { ...paid, reference: "one", file },
         { ...paid, reference: "two", source: "Gmail", evidence: "bank_alert" },
         { ...paid, reference: "three", file: join(home, "outside.pdf") },
-        { ...paid, reference: "four", source: "Gmail m1", file: "attachments/credit.pdf", kind: "refund", amount: "1.25" },
+        { ...paid, reference: "four", source: "Drive credit", file: "attachments/credit.pdf", kind: "refund", amount: "1.25" },
       ],
       gaps: ["Work mail unavailable"],
     });
     assert.match(review, /Follow up/);
-    await use("track_commitment", { title: "Find missing Studio receipts for January" });
+    assert.match(await use("track_commitment", { title: "Save the Drive refund" }), /Keep Google results out of saved commitments/);
     return reply(review);
   }, () => time);
   const person = store.personByName(ME)!;
   const agent = store.createAgent(person, "Ruby", "cog", "claude");
   store.setApiKey(person.id, "claude", "private-test-key");
-  google(web, "billing@example.com");
-  const { url, redirect } = (await call(ME, "POST", "/connections/gmail/sign-in")).json;
-  await call(ME, "PUT", "/connections/gmail", { url: `${redirect}?state=${new URL(url).searchParams.get("state")}&code=one-time` });
+  store.setConnection(person.id, "drive", { account: "billing@example.com", token: "test", expires: null });
   writeFileSync(join(home, "outside.pdf"), "private");
   await say(ME, agent.id, "Prepare a monthly subscription review.");
   await queue.kick(agent.id);
   const [job] = store.jobs(agent.id);
   assert.match(job.what, /Drive and Gmail/);
-  await say(ME, agent.id, "My receipts moved to Downloads. Check both mailboxes too.");
+  await say(ME, agent.id, "Check Downloads and work mail too.");
   await queue.kick(agent.id);
   assert.deepEqual(store.jobs(agent.id).map((j) => [j.id, j.next_at]), [[job.id, job.next_at]]);
   time = job.next_at!;
-  const request = web.request;
   web.request = async (url, init) => {
-    if (url.endsWith("/messages/m1/attachments/credit")) return Response.json({ data: Buffer.from("credit note").toString("base64url") });
-    return request(url, init);
+    assert.equal(url, "https://drivemcp.googleapis.com/mcp/v1");
+    const { id, params } = mcpCall(init);
+    assert.equal(params.arguments.fileId, "credit");
+    if (params.name === "get_file_metadata") return mcpReply(id, { id: "credit", title: "credit.pdf", mimeType: "application/pdf" });
+    assert.equal(params.name, "download_file_content");
+    return mcpReply(id, { content: Buffer.from("credit note").toString("base64") });
   };
   await queue.kick(agent.id);
   const message = store.messages(agent.id).at(-1)!;
@@ -2144,9 +2168,10 @@ test("a calendar move asks with the event and both local times, and withdrawing 
   const requests: string[] = [];
   web.request = async (url, init) => {
     if (url.endsWith("/token")) return Response.json({ access_token: "access", expires_in: 3600, scope: "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly" });
-    requests.push(`${init?.method} ${new URL(url).pathname}`);
-    if (url.includes("/calendarList")) return Response.json({ items: [{ id: input.calendar, summary: "Work" }] });
-    return Response.json({ id: "e1", summary: "Call Alex", start: { dateTime: new Date("2026-12-15T10:00").toISOString() }, end: { dateTime: new Date("2026-12-15T10:15").toISOString() } });
+    const { id, params } = mcpCall(init);
+    requests.push(params.name);
+    if (params.name === "list_calendars") return mcpReply(id, { calendars: [{ id: input.calendar, summary: "Work" }] });
+    return mcpReply(id, { id: "e1", summary: "Call Alex", start: { dateTime: new Date("2026-12-15T10:00").toISOString() }, end: { dateTime: new Date("2026-12-15T10:15").toISOString() } });
   };
   await say(ME, agent.id, "move the call");
   await pushed();
@@ -2162,7 +2187,58 @@ test("a calendar move asks with the event and both local times, and withdrawing 
     ["To", "Wed, 23 Dec 2026, 10:00 – 10:15 am"],
   ]);
   assert.equal(store.message(agent.id, message.id)?.ask, "unanswered");
-  assert.deepEqual(requests, ["GET /calendar/v3/users/me/calendarList", "GET /calendar/v3/calendars/work%40group.calendar.google.com/events/e1"]);
+  assert.deepEqual(requests, ["list_calendars", "get_event"]);
+});
+
+test("a calendar write keeps the approved calendar and checks for edits at both approval prompts", async () => {
+  const input = { id: "e1", calendar: "Work", start: "2026-12-23T10:15", guests: ["anna@example.com"] };
+  const { store, queue, say, call, web } = setup(async (turn) => {
+    const tool = toolsFor(turn).find((each) => each.name === "calendar_change_event")!;
+    return reply((await runTool(turn, tool, input, turn.stop.signal)).text);
+  });
+  const person = store.personByName(ME)!;
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  store.setConnection(person.id, "calendar", { account: "alex@example.com", token: "refresh" });
+  const event = { id: "e1", summary: "Call", start: { dateTime: "2026-12-23T10:00" }, end: { dateTime: "2026-12-23T11:00" }, attendees: [{ email: "anna@example.com" }] };
+  const writes: string[] = [];
+  let calendar = "work-id";
+  web.request = async (url, init) => {
+    if (url.endsWith("/token")) return Response.json({ access_token: "access", expires_in: 3600, scope: "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly" });
+    const { id, params } = JSON.parse(String(init?.body));
+    if (params.name === "list_calendars") return mcpReply(id, { calendars: [{ id: calendar, summary: "Work" }] });
+    assert.equal(params.arguments.calendarId, "work-id");
+    if (params.name === "get_event") return mcpReply(id, event);
+    assert.equal(params.name, "update_event");
+    assert.equal(params.arguments.endTime, "2026-12-23T11:00:00");
+    writes.push(params.inputResponses?.approval_choice.content.approval_choice ?? "preview");
+    if (params.requestState) return mcpReply(id, event);
+    const field = { title: "Update?", enum: ["ALLOW_ONCE", "DENY_ONCE"], enumNames: ["Allow", "Deny"] };
+    const form = { method: "elicitation/create", params: { mode: "form", message: "Preview", requestedSchema: { properties: { approval_choice: field } } } };
+    return Response.json({ jsonrpc: "2.0", id, result: { resultType: "input_required", requestState: "private", inputRequests: { approval_choice: form } } });
+  };
+  const approve = async (body: object) => {
+    const card = store.messages(agent.id).at(-1)!;
+    assert.equal(card.ask, "waiting");
+    assert.equal((await call(ME, "POST", `/agents/${agent.id}/asks/${card.id}`, body)).status, 200);
+  };
+  for (const change of ["end", "guests", "none"]) {
+    calendar = "work-id";
+    event.end.dateTime = "2026-12-23T11:00";
+    event.attendees.length = 1;
+    await say(ME, agent.id, "Move the call");
+    await pushed();
+    calendar = "replacement";
+    if (change === "end") event.end.dateTime = "2026-12-23T12:00";
+    await approve({ allow: true });
+    if (change !== "end") {
+      await pushed();
+      if (change === "guests") event.attendees.push({ email: "pat@example.com" });
+      await approve({ choice: "Allow" });
+    }
+    await queue.kick(agent.id);
+    if (change !== "none") assert.match(store.messages(agent.id).at(-1)!.body, /changed during approval/);
+  }
+  assert.deepEqual(writes, ["preview", "preview", "ALLOW_ONCE"]);
 });
 
 test("an ask closes unanswered when the person sends a message instead, takes too long, or the turn ends, and a restart closes the ones it left", async (t) => {
@@ -3481,7 +3557,7 @@ test("each message the stream brings carries its chat's count of changes, one mo
   assert.deepEqual(events.slice(-2), [{ deleted: cog.id }, { message: null, agent: now }]);
 });
 
-const GMAIL_SCOPES = "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send";
+const GMAIL_SCOPES = "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.modify";
 
 /**
  * Google, as it answers Sidebots: tokens for the account `email`, which let
@@ -3497,18 +3573,22 @@ function google(web: ReturnType<typeof setup>["web"], email: string, allows = GM
     threadId: "t1",
     labelIds: ["UNREAD"],
     snippet: "See you at 3",
-    payload: { mimeType: "text/plain", headers: [{ name: "From", value: "Anna <anna@example.com>" }, { name: "Subject", value: "Friday" }], body: { data: Buffer.from("See you at 3, at the shop.").toString("base64url") } },
+    sender: "anna@example.com",
+    addressDisplayNames: [{ emailAddress: "anna@example.com", displayName: "Anna" }],
+    subject: "Friday",
+    plaintextBody: "See you at 3, at the shop.",
   };
   web.request = async (url, init) => {
-    asked.push([`${init?.method ?? "GET"} ${url.split("?")[0]}`, `${new Headers(init?.headers).get("Authorization") ?? ""} ${String(init?.body ?? "")}`.trim()]);
+    asked.push([`${init?.method ?? "GET"} ${url.split("?")[0]}`, `${new Headers(init?.headers).get("Authorization") ?? ""} ${url.endsWith("/token") ? String(init?.body) : ""}`.trim()]);
     if (url === "https://oauth2.googleapis.com/token") {
       if (state.ended) return Response.json({ error: "invalid_grant", error_description: "Token has been expired or revoked." }, { status: 400 });
       const first = new URLSearchParams(String(init?.body)).get("grant_type") === "authorization_code";
       const who = Buffer.from(JSON.stringify({ email })).toString("base64url");
       return Response.json({ access_token: `access-${++granted}`, expires_in: 3600, scope: allows, ...(first && { refresh_token: "lasting", id_token: `head.${who}.signature` }) });
     }
-    if (url.startsWith("https://gmail.googleapis.com/gmail/v1/users/me/messages?")) return Response.json({ messages: [{ id: "m1" }] });
-    if (url.startsWith("https://gmail.googleapis.com/gmail/v1/users/me/messages/m1?")) return Response.json(mail);
+    const { id, params } = mcpCall(init);
+    if (params.name === "search_threads") return mcpReply(id, { threads: [{ id: "t1", messages: [mail] }] });
+    if (params.name === "get_message" && params.arguments.messageId === "m1") return mcpReply(id, mail);
     return Response.json({ error: { message: "Requested entity was not found." } }, { status: 404 });
   };
   return { asked, state };
@@ -3517,9 +3597,14 @@ function google(web: ReturnType<typeof setup>["web"], email: string, allows = GM
 test("an agent asks for a connection, the person makes it by signing in on their phone, and all their agents then use it", async () => {
   const told: string[] = [];
   const { home, queue, web, call, say } = setup(async (turn) => {
-    if (turn.prompt.text.includes("check my mail")) {
+    if (turn.prompt.text.endsWith("check my mail")) {
+      assert.equal(turn.keepSession, true);
       told.push(await turn.useConnection("gmail_search", { query: "is:unread" }));
       told.push(await turn.connect("gmail"));
+      told.push(await turn.useConnection("gmail_search", { query: "is:unread" }));
+    } else if (turn.prompt.text.endsWith("continue")) {
+      assert.equal(turn.keepSession, false);
+      assert.equal(turn.sessionId, null);
       told.push(await turn.useConnection("gmail_search", { query: "is:unread" }));
     } else told.push(await turn.useConnection("gmail_read", { id: "m1" }));
     return reply("Done.");
@@ -3559,7 +3644,7 @@ test("an agent asks for a connection, the person makes it by signing in on their
   assert.equal(`${page.origin}${page.pathname}`, "https://accounts.google.com/o/oauth2/v2/auth");
   assert.deepEqual(
     ["client_id", "redirect_uri", "response_type", "scope", "access_type", "code_challenge_method"].map((name) => page.searchParams.get(name)),
-    ["sidebots-test.apps.googleusercontent.com", signIn.redirect, "code", "openid email https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send", "offline", "S256"],
+    ["sidebots-test.apps.googleusercontent.com", signIn.redirect, "code", "openid email https://www.googleapis.com/auth/gmail.modify", "offline", "S256"],
   );
   const back = `${signIn.redirect}?state=${page.searchParams.get("state")}&code=one-time`;
   // A sign-in is its own person's to finish, and Sidebots has no connection by another name.
@@ -3574,7 +3659,14 @@ test("an agent asks for a connection, the person makes it by signing in on their
   assert.deepEqual([swap.get("code"), swap.get("client_id"), swap.get("redirect_uri")], ["one-time", "sidebots-test.apps.googleusercontent.com", signIn.redirect]);
   assert.equal(createHash("sha256").update(swap.get("code_verifier")!).digest("base64url"), page.searchParams.get("code_challenge"));
   await turn;
-  assert.deepEqual(told, [NOT_CONNECTED, "Gmail is connected, as alex@example.com. You and Alex's other agents can use it from now on. If you have no tools of its yet, they reach you on your next turn: tell Alex it is connected, and to ask again.", "id m1, unread\nFrom: Anna <anna@example.com>\nSubject: Friday\nSee you at 3"]);
+  assert.equal(told[0], NOT_CONNECTED);
+  assert.match(told[1], /^Gmail is connected.*temporary session/);
+  assert.doesNotMatch(told[1], /alex@example.com/);
+  assert.match(told[2], /temporary session/);
+  assert.ok(!asked.some(([request]) => request.includes("gmailmcp.googleapis.com")));
+  await say(ME, theo.id, "continue");
+  await queue.kick(theo.id);
+  assert.equal(told.at(-1), "id m1, unread\nFrom: Anna <anna@example.com>\nSubject: Friday\nSee you at 3");
   assert.equal(((await call(ME, "GET", `/agents/${theo.id}/messages`)).json as Message[]).find((message) => message.id === ask.id)!.ask, "allowed");
   // The code works once, and the token that lasts is in a file only this account can read.
   assert.equal((await call(ME, "PUT", "/connections/gmail", { url: back })).json.error, "That sign-in has run out. Start it again.");
@@ -3584,7 +3676,7 @@ test("an agent asks for a connection, the person makes it by signing in on their
   await say(ME, ruby.id, "read it");
   await queue.kick(ruby.id);
   assert.equal(told.at(-1), "From: Anna <anna@example.com>\nSubject: Friday\n\nSee you at 3, at the shop.");
-  assert.deepEqual(asked.filter(([request]) => request.startsWith("GET")).map(([, sent]) => sent), ["Bearer access-1", "Bearer access-1", "Bearer access-1"]);
+  assert.deepEqual(asked.filter(([request]) => request.includes("gmailmcp.googleapis.com")).map(([, sent]) => sent), ["Bearer access-1", "Bearer access-1"]);
   await say(HER, hers.id, "read it");
   await queue.kick(hers.id);
   assert.equal(told.at(-1), NOT_CONNECTED);
@@ -3633,10 +3725,10 @@ test("an agent is told when the person doesn't make a connection, or allows less
 test("a connection gets a new token once the one in hand has run out, and is forgotten once Google has ended it", async () => {
   let time = new Date(2026, 10, 20, 9, 0).getTime();
   const told: string[] = [];
-  const { queue, web, call, say } = setup(
+  const { store, queue, web, call, say } = setup(
     async (turn) => {
       told.push(await turn.useConnection("gmail_read", { id: "m1" }));
-      return reply("Done.");
+      return reply(told.at(-1)!);
     },
     () => time,
   );
@@ -3656,11 +3748,14 @@ test("a connection gets a new token once the one in hand has run out, and is for
   assert.deepEqual(asked.at(-2), ["POST https://oauth2.googleapis.com/token", "client_id=sidebots-test.apps.googleusercontent.com&grant_type=refresh_token&refresh_token=lasting"]);
 
   // The person took the connection back at Google, which the next token asked for finds out.
+  assert.equal(store.searchMessages(agent.person_id, "shop").length, 2);
   state.ended = true;
   time += 3600_000;
   await read();
   assert.equal(told.at(-1), "Gmail is no longer connected. Call `connect` with `gmail`, which asks the person to sign in to it.");
   assert.equal((await call(ME, "GET", "/connections")).json[0].account, null);
+  assert.deepEqual(store.searchMessages(agent.person_id, "shop"), []);
+  assert.doesNotMatch(JSON.stringify(store.messages(agent.id)), /at the shop|anna@example|alex@example/);
 });
 
 test("an emoji at a quote or history cutoff cannot leave half a character in a provider prompt", async () => {
@@ -3697,11 +3792,12 @@ test("scheduled Gmail checks only start a turn for new matches, manual runs bypa
   let matches = ["first"];
   const visibleRuns: number[] = [];
   let refuse = false;
-  web.request = async (url) => {
-    if (url.endsWith("/token")) return Response.json({ access_token: "access", expires_in: 3600, scope: "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send" });
+  web.request = async (url, init) => {
+    if (url.endsWith("/token")) return Response.json({ access_token: "access", expires_in: 3600, scope: GMAIL_SCOPES });
     visibleRuns.push(queue.diagnostics(person.id).active.length);
-    queries.push(new URL(url).searchParams.get("q")!);
-    return refuse ? Response.json({ error: { message: "Unavailable" } }, { status: 503 }) : Response.json({ messages: matches.map((id) => ({ id })) });
+    const { id, params } = mcpCall(init);
+    queries.push(params.arguments.query);
+    return refuse ? Response.json({ error: { message: "Unavailable" } }, { status: 503 }) : mcpReply(id, { threads: matches.map((id) => ({ id, messages: [{ id }] })) });
   };
   await say(ME, agent.id, "watch mail");
   await queue.kick(agent.id);
@@ -3759,7 +3855,8 @@ test("scheduled meeting checks start a run once for each meeting about to start,
   const runs: string[] = [];
   const said: string[] = [];
   const { store, call, queue, web, say } = setup(async (turn) => {
-    if (turn.prompt.text.startsWith("job ")) return reply(turn.scheduleJob(JSON.parse(turn.prompt.text.slice(4))));
+    const request = turn.prompt.text.split("\n").at(-1)!;
+    if (request.startsWith("job ")) return reply(turn.scheduleJob(JSON.parse(request.slice(4))));
     time += 3 * 60_000;
     runs.push(turn.prompt.text);
     return reply("SILENT");
@@ -3770,10 +3867,9 @@ test("scheduled meeting checks start a run once for each meeting about to start,
   const meeting = (id: string, start: number) => ({ id, start: { dateTime: new Date(start).toISOString() }, end: { dateTime: new Date(start + 30 * 60_000).toISOString() } });
   let events = [meeting("m1", time + 12 * 60_000)];
   let refuse = false;
-  web.request = async (url) => {
+  web.request = async (url, init) => {
     if (url.endsWith("/token")) return Response.json({ access_token: "access", expires_in: 3600, scope: "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly" });
-    if (url.includes("/calendarList")) return Response.json({ items: [{ id: "alex@example.com", primary: true, selected: true }] });
-    return refuse ? Response.json({ error: { message: "Unavailable" } }, { status: 503 }) : Response.json({ items: events });
+    return refuse ? Response.json({ error: { message: "Unavailable" } }, { status: 503 }) : mcpReply(mcpCall(init).id, { events });
   };
   const ask = async (request: object) => {
     await say(ME, agent.id, `job ${JSON.stringify(request)}`);
@@ -4405,18 +4501,253 @@ test("switching hosts pauses this device's notifications and keeps both phones p
   assert.equal((await call(tablet, "GET", "/agents")).status, 200);
 });
 
+test("Google's confirmation waits for an offered choice and replays only the same action under the same sign-in", async () => {
+  const input = { to: ["anna@example.com"], subject: "Friday", body: "See you at 3." };
+  const answers: string[] = [];
+  const { store, queue, web, say, call } = setup(async (turn) => {
+    answers.push(await turn.useConnection("gmail_send", input));
+    return reply(answers.at(-1)!);
+  });
+  const person = store.personByName(ME)!;
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  const account = "alex@example.com";
+  store.setConnection(person.id, "gmail", { account, token: "refresh", grant: "first" });
+  const sent: string[] = [];
+  const options = ["Allow once", "Always allow for this recipient", "Don't allow"];
+  const field = { type: "string", title: "Send this message?", enum: ["ALLOW_ONCE", "ALLOW_AUDIENCE_ALWAYS", "DENY_ONCE"], enumNames: options };
+  const message = "To Anna · Friday";
+  const form = { method: "elicitation/create", params: { mode: "form", message, requestedSchema: { properties: { approval_choice: field } } } };
+  web.request = async (url, init) => {
+    if (url.endsWith("/token")) return Response.json({ access_token: "access", expires_in: 3600, scope: GMAIL_SCOPES });
+    assert.equal(url, "https://gmailmcp.googleapis.com/mcp/v1");
+    assert.equal(init?.redirect, "error");
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("authorization"), "Bearer access");
+    assert.equal(headers.get("mcp-method"), "tools/call");
+    assert.equal(headers.get("mcp-name"), "send_message");
+    const { id, params } = JSON.parse(String(init?.body));
+    assert.equal(params.name, "send_message");
+    assert.deepEqual(params.arguments, input);
+    assert.equal(params._meta["io.modelcontextprotocol/protocolVersion"], headers.get("mcp-protocol-version"));
+    assert.deepEqual(params._meta["io.modelcontextprotocol/clientCapabilities"], { elicitation: { form: {} } });
+    if (!params.requestState) {
+      return Response.json({ jsonrpc: "2.0", id, result: { resultType: "input_required", requestState: "opaque-state", inputRequests: { approval_choice: form } } });
+    }
+    assert.equal(params.requestState, "opaque-state");
+    const answer = params.inputResponses.approval_choice;
+    assert.equal(answer.action, "accept");
+    sent.push(answer.content.approval_choice);
+    const result = { resultType: "complete", content: [{ type: "text", text: '{"id":"sent"}' }] };
+    return new Response(`: waiting\r\n\r\ndata: ${JSON.stringify({ jsonrpc: "2.0", id, result })}\r\n\r\n`, { headers: { "Content-Type": "text/event-stream" } });
+  };
+  for (const choice of [options[0], options[2], undefined, options[1]]) {
+    await say(ME, agent.id, "Send it");
+    await pushed();
+    const card = store.messages(agent.id).at(-1)!;
+    assert.equal(card.ask, "waiting");
+    assert.equal(card.question?.fixedOptions, true);
+    assert.deepEqual(card.question?.options, options);
+    assert.equal(card.question?.why, message);
+    assert.doesNotMatch(JSON.stringify(card), /opaque-state|Bearer access/);
+    const path = `/agents/${agent.id}/asks/${card.id}`;
+    assert.equal((await call(ME, "POST", path, { choice: "ALLOW_TOOL_ALWAYS" })).status, 409);
+    if (choice === options[1]) store.setConnection(person.id, "gmail", { account, token: "other", grant: "second" });
+    assert.equal((await call(ME, "POST", path, choice ? { choice } : { allow: false })).status, 200);
+    await queue.kick(agent.id);
+  }
+  assert.deepEqual(sent, ["ALLOW_ONCE", "DENY_ONCE"]);
+  assert.match(answers[0], /Sent to anna/);
+  assert.match(answers[1], /declined/);
+  assert.match(answers[2], /cancelled/);
+  assert.match(answers[3], /no longer connected/);
+});
+
+test("history from another agent waits for a temporary session when Google connects during a chat", async (t) => {
+  const turns: [boolean, string | null][] = [];
+  const { store, queue, say } = setup(async (turn) => {
+    turns.push([turn.keepSession, turn.sessionId]);
+    if (turns.length === 1) {
+      store.setConnection(person.id, "gmail", { account, token: "refresh" });
+      store.addMessage(other.id, "agent", "Confidential itinerary", "done", { google: new Set([googleSource(person.id, "gmail", account)]) });
+    }
+    return reply(await turn.searchHistory("itinerary"));
+  });
+  t.after(() => store.close());
+  const account = "alex@example.com";
+  const person = store.personByName(ME)!;
+  const other = store.createAgent(person, "Ruby", "cog", "claude");
+  store.addAccount(person.id, "codex", "/config/alex-codex");
+  const agent = store.createAgent(person, "Theo", "mochi", "codex");
+  store.updateAgent(agent, { allowed_connections: [] });
+  store.setSession(agent.id, "existing");
+  await say(ME, agent.id, "check history");
+  await queue.kick(agent.id);
+  assert.match(store.messages(agent.id).at(-1)!.body, /temporary session/);
+  await say(ME, agent.id, "continue");
+  await queue.kick(agent.id);
+  assert.deepEqual(turns, [[true, "existing"], [false, null]]);
+  const result = store.messages(agent.id).at(-1)!;
+  assert.match(result.body, /Confidential itinerary/);
+  assert.equal(result.google, true);
+  store.setConnection(person.id, "gmail", null);
+  assert.match(store.message(agent.id, result.id)!.body, /cleared/);
+});
+
+test("disconnecting Gmail clears only the chosen account's replies, previews and search results and keeps usage counts", async (t) => {
+  let account = "personal@example.com";
+  const { store, queue, web, say, call, phoneOf, open } = setup(async (turn) => {
+    assert.equal(turn.keepSession, false);
+    assert.equal(turn.sessionId, null);
+    if (turn.prompt.text.endsWith("ordinary")) return reply("Just a normal message.");
+    const result = await turn.useConnection("gmail_read", { id: "m1", account });
+    return reply(account + " " + result);
+  });
+  t.after(() => store.close());
+  google(web, account);
+  const person = store.personByName(ME)!;
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  const sent: Notice[] = [];
+  await call(ME, "PUT", "/push-token", { token: "a".repeat(64), environment: "production" });
+  const stop = startPush(store, async (_device, push) => {
+    if ("sealed" in push) sent.push(open(phoneOf(ME), push));
+    return "sent";
+  }, 0);
+  t.after(stop);
+  for (const email of [account, "work@example.com"]) store.setConnection(person.id, "gmail", { account: email, token: "refresh" });
+  await say(ME, agent.id, "check first");
+  await queue.kick(agent.id);
+  await pushed();
+  const first = store.messages(agent.id).at(-1)!;
+  assert.equal(first.google, true);
+  assert.match(first.body, /at the shop/);
+  assert.equal(sent.at(-1)?.body, "Open Sidebots to see this Google update.");
+  assert.equal(store.searchMessages(person.id, "personal").length, 1);
+  account = "work@example.com";
+  await say(ME, agent.id, "check second");
+  await queue.kick(agent.id);
+  await say(ME, agent.id, "ordinary");
+  await queue.kick(agent.id);
+  const counts = store.counts();
+  assert.equal((await call(ME, "DELETE", "/connections/gmail?account=Personal%40example.com")).status, 200);
+  assert.deepEqual(store.counts(), counts);
+  assert.deepEqual(store.searchMessages(person.id, "personal"), []);
+  const messages = store.messages(agent.id);
+  assert.equal(messages.find((row) => row.id === first.id)?.google, undefined);
+  assert.match(messages.find((row) => row.id === first.id)!.body, /cleared/);
+  assert.match(messages.at(-3)!.body, /work@example.com.*Anna/);
+  assert.equal(messages.at(-1)?.body, "Just a normal message.");
+  assert.equal(messages.at(-1)?.google, undefined);
+  assert.equal(messages[0].body, "check first");
+});
+
+test("Drive disconnect removes tracked downloads and message copies after a restart, keeping user edits", async () => {
+  const { home, store, queue, web, say } = setup(async (turn) => {
+    if (turn.prompt.text.endsWith("resend")) return reply(turn.sendFiles([join(turn.cwd, "alias.txt")]));
+    if (turn.prompt.text.endsWith("send edit")) return reply(turn.sendFiles(["attachments/Garden-2.txt"]));
+    const notice = await turn.useConnection("drive_download", { id: "one" });
+    await turn.useConnection("drive_download", { id: "one" });
+    turn.sendFiles(["attachments/Garden.txt"]);
+    return reply(notice);
+  });
+  const person = store.personByName(ME)!;
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  store.setConnection(person.id, "drive", { account: "alex@example.com", token: "refresh" });
+  web.request = async (url, init) => {
+    if (url.endsWith("/token")) return Response.json({ access_token: "test", scope: "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file" });
+    const { id, params } = mcpCall(init);
+    return mcpReply(id, params.name === "get_file_metadata" ? { id: "one", title: "Garden.txt", mimeType: "text/plain" } : { content: Buffer.from("flowers").toString("base64") });
+  };
+  await say(ME, agent.id, "send the file");
+  await queue.kick(agent.id);
+  const file = store.messages(agent.id).at(-1)!.attachments[0];
+  const dir = store.agentHome(agent.id);
+  const edited = join(dir, "attachments/Garden-2.txt");
+  assert.equal(readFileSync(edited, "utf8"), "flowers");
+  writeFileSync(edited, "a different file");
+  assert.ok(existsSync(join(dir, file)));
+  symlinkSync("attachments/Garden.txt", join(dir, "alias.txt"));
+  await say(ME, agent.id, "resend");
+  await queue.kick(agent.id);
+  const resend = store.messages(agent.id).at(-1)!;
+  assert.equal(resend.google, true);
+  assert.equal(readFileSync(join(dir, resend.attachments[0]), "utf8"), "flowers");
+  await say(ME, agent.id, "send edit");
+  await queue.kick(agent.id);
+  const edit = store.messages(agent.id).at(-1)!;
+  assert.equal(edit.google, undefined);
+  store.close();
+  const reopened = openStore(home);
+  try {
+    reopened.setConnection(person.id, "drive", null);
+    assert.equal(existsSync(join(dir, file)), false);
+    assert.equal(existsSync(join(dir, "attachments/Garden.txt")), false);
+    assert.equal(readFileSync(edited, "utf8"), "a different file");
+    assert.equal(existsSync(join(dir, resend.attachments[0])), false);
+    assert.match(reopened.message(agent.id, resend.id)!.body, /cleared/);
+    assert.deepEqual(reopened.message(agent.id, resend.id)!.attachments, []);
+    assert.equal(readFileSync(join(dir, edit.attachments[0]), "utf8"), "a different file");
+    assert.equal(reopened.message(agent.id, edit.id)!.body, edit.body);
+    assert.doesNotMatch(JSON.stringify(reopened.messages(agent.id).slice(0, -1)), /Garden/);
+  } finally {
+    reopened.close();
+  }
+});
+
+test("handoffs and subscription packs inherit the account of a saved Drive receipt", async (t) => {
+  const { store, queue, say, mochi, cog } = await twoAgents(async (turn, cogs) => {
+    if (cogs) return reply("Checked the receipt.");
+    if (turn.prompt.text.endsWith("hand off")) return reply(turn.askAgent("Cog", "Check this receipt.", [file]));
+    if (turn.prompt.text.endsWith("pack")) return reply(turn.prepareSubscriptionPack!({
+      month: "2027-01",
+      entries: [{ vendor: "Studio", currency: "USD", date: "2027-01-04", kind: "payment", amount: "10", reference: "one", source: "Drive", evidence: "original", file }],
+    }));
+    return reply("Receipt checked.");
+  });
+  t.after(() => store.close());
+  const person = store.personByName(ME)!;
+  const account = "billing@example.com";
+  store.setConnection(person.id, "drive", { account, token: "refresh" });
+  const file = store.keepFile(mochi.id, { name: "receipt.pdf", bytes: Buffer.from("original") });
+  store.trackFile(mochi.id, file, new Set([googleSource(person.id, "drive", account)]));
+  await say(ME, mochi.id, "hand off");
+  await queue.kick(mochi.id);
+  await queue.kick(cog.id);
+  await queue.kick(mochi.id);
+  const handoff = store.messages(mochi.id).find((m) => m.peer_id === cog.id)!;
+  assert.equal(handoff.google, true);
+  assert.equal(store.messages(mochi.id).at(-1)!.google, true);
+  await say(ME, mochi.id, "pack");
+  await queue.kick(mochi.id);
+  const pack = store.messages(mochi.id).at(-1)!;
+  assert.equal(pack.google, true);
+  assert.equal(pack.attachments.length, 2);
+  const copies = [
+    join(store.agentHome(mochi.id), handoff.attachments[0]),
+    join(store.agentHome(cog.id), handoff.attachments[0]),
+    ...pack.attachments.map((path) => join(store.agentHome(mochi.id), path)),
+  ];
+  assert.ok(copies.every(existsSync));
+  store.setConnection(person.id, "drive", null);
+  assert.ok(!copies.some(existsSync));
+  for (const message of [handoff, pack]) assert.match(store.message(mochi.id, message.id)!.body, /cleared/);
+});
+
 test("repeated failed Drive searches surface once in chat even if the agent moves on", async () => {
   const { store, queue, web, call, say } = setup(async (turn) => {
     for (let attempt = 0; attempt < 2; attempt++) await turn.useConnection("drive_search", {});
     return reply("I checked somewhere else.");
   });
-  web.request = async (url) => url.endsWith("/token")
-    ? Response.json({ access_token: "test", scope: "https://www.googleapis.com/auth/drive.readonly" })
-    : Response.json({ error: { details: [{ reason: "SERVICE_DISABLED" }] } }, { status: 403 });
+  const searches: string[] = [];
+  web.request = async (url, init) => {
+    if (url.endsWith("/token")) return Response.json({ access_token: "test", scope: "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file" });
+    searches.push(mcpCall(init).params.name);
+    return Response.json({ error: { details: [{ reason: "SERVICE_DISABLED" }] } }, { status: 403 });
+  };
   store.setConnection(store.personByName(ME)!.id, "drive", { account: "me", token: "test" });
   const agent = (await call(ME, "POST", "/agents", { name: "Theo", avatarId: "mochi" })).json;
   await say(ME, agent.id, "find my workbook");
   await queue.kick(agent.id);
+  assert.deepEqual(searches, ["search_files", "search_files"]);
   const messages = (await call(ME, "GET", `/agents/${agent.id}/messages`)).json as Message[];
   assert.equal(messages.filter((m) => m.body.includes("enable drive.googleapis.com")).length, 1);
   assert.equal(messages.at(-1)?.body, "I checked somewhere else.");

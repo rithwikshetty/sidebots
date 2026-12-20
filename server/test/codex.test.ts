@@ -180,7 +180,7 @@ test("a turn starts a thread with the agent's tools, on the newest model of its 
   assert.deepEqual(tools, [
     ...["ask_user", "request_secret", "search_history", "track_commitment", "list_commitments", "update_commitment", "remember_fact", "forget_fact", "list_facts"],
     ...["prepare_subscription_pack", "schedule_job", "list_jobs", "cancel_job", "run_job_now", "suggest", "withdraw_suggestion", "list_agents", "ask_agent", "send_files", "connect"],
-    ...["gmail_search", "gmail_read", "gmail_attachment", "gmail_draft", "gmail_modify", "gmail_send"],
+    ...["gmail_search", "gmail_read", "gmail_draft", "gmail_modify", "gmail_send"],
     ...["calendar_events", "calendar_event", "calendar_list", "calendar_add_event", "calendar_change_event", "calendar_remove_event"],
     ...["drive_search", "drive_read", "drive_download", "drive_create", "drive_edit_sheet"],
     ...["outlook_search", "outlook_read", "outlook_attachment", "outlook_events", "outlook_free_busy"],
@@ -215,6 +215,13 @@ test("a child that finishes first cannot answer for its parent or change its tok
   assert.deepEqual(replies, [["Hello from the parent.", ["first"]]]);
   assert.equal(compacted, 0);
   assert.deepEqual(result, { sessionId: "thread-1", contextTokens: 22907, cost: 0.137068, tokens: 68534 });
+});
+
+test("Codex output citations for Google Docs are readable links in chat", async () => {
+  const { driver, turn, replies } = setup();
+  const url = "https://docs.google.com/document/d/demo/edit?usp=drivesdk";
+  await driver.runTurn(turn(`Saved :codex-file-citation{path="${url}" purpose="output"}`));
+  assert.deepEqual(replies, [[`Read: Saved ${url}`, ["first"]]]);
 });
 
 test("Codex can report a read, compaction and completion before it answers turn/start", async () => {

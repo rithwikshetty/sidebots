@@ -368,30 +368,34 @@ function AnswerField({ question, sending, answer }: { question: Question; sendin
           <Text style={[styles.answerText, styles.choice, { color: theme.ink }]}>{choice}</Text>
         </Pressable>
       ))}
-      <TextInput
-        secureTextEntry={secret}
-        autoComplete="off"
-        autoCapitalize={secret ? "none" : "sentences"}
-        autoCorrect={!secret}
-        spellCheck={!secret}
-        accessibilityLabel={placeholder}
-        placeholder={placeholder}
-        placeholderTextColor={theme.ink2}
-        value={text}
-        onChangeText={setText}
-        editable={!sending}
-        returnKeyType="send"
-        onSubmitEditing={submit}
-        style={[styles.input, { color: theme.ink, borderColor: theme.line }]}
-      />
-      <View style={styles.answers}>
-        <Pressable onPress={skip} disabled={sending} accessibilityRole="button" style={({ pressed }) => [styles.answer, styles.wide, { backgroundColor: theme.field, opacity: pressed || sending ? 0.6 : 1 }]}>
-          <Text style={[styles.answerText, { color: theme.ink }]}>Skip</Text>
-        </Pressable>
-        <Pressable onPress={submit} disabled={disabled} accessibilityRole="button" style={({ pressed }) => [styles.answer, styles.wide, { backgroundColor: theme.tint, opacity: pressed || disabled ? 0.6 : 1 }]}>
-          <Text style={[styles.answerText, { color: theme.onTint }]}>Send</Text>
-        </Pressable>
-      </View>
+      {!question.fixedOptions ? (
+        <>
+          <TextInput
+            secureTextEntry={secret}
+            autoComplete="off"
+            autoCapitalize={secret ? "none" : "sentences"}
+            autoCorrect={!secret}
+            spellCheck={!secret}
+            accessibilityLabel={placeholder}
+            placeholder={placeholder}
+            placeholderTextColor={theme.ink2}
+            value={text}
+            onChangeText={setText}
+            editable={!sending}
+            returnKeyType="send"
+            onSubmitEditing={submit}
+            style={[styles.input, { color: theme.ink, borderColor: theme.line }]}
+          />
+          <View style={styles.answers}>
+            <Pressable onPress={skip} disabled={sending} accessibilityRole="button" style={({ pressed }) => [styles.answer, styles.wide, { backgroundColor: theme.field, opacity: pressed || sending ? 0.6 : 1 }]}>
+              <Text style={[styles.answerText, { color: theme.ink }]}>Skip</Text>
+            </Pressable>
+            <Pressable onPress={submit} disabled={disabled} accessibilityRole="button" style={({ pressed }) => [styles.answer, styles.wide, { backgroundColor: theme.tint, opacity: pressed || disabled ? 0.6 : 1 }]}>
+              <Text style={[styles.answerText, { color: theme.onTint }]}>Send</Text>
+            </Pressable>
+          </View>
+        </>
+      ) : null}
     </View>
   );
 }

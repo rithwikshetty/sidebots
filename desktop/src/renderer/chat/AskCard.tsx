@@ -364,24 +364,28 @@ function AnswerField({ question, sending, answer }: { question: Question; sendin
           {choice}
         </Button>
       ))}
-      <Input
-        type={secret ? "password" : "text"}
-        autoComplete="off"
-        spellCheck={!secret}
-        aria-label={placeholder}
-        placeholder={placeholder}
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) submit();
-        }}
-        disabled={sending}
-        className="h-9"
-      />
-      <div className="flex justify-end gap-2">
-        <Button className={NO} disabled={sending} onClick={skip}>Skip</Button>
-        <Button variant="primary" className={YES} disabled={disabled} onClick={submit}>Send</Button>
-      </div>
+      {!question.fixedOptions ? (
+        <>
+          <Input
+            type={secret ? "password" : "text"}
+            autoComplete="off"
+            spellCheck={!secret}
+            aria-label={placeholder}
+            placeholder={placeholder}
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) submit();
+            }}
+            disabled={sending}
+            className="h-9"
+          />
+          <div className="flex justify-end gap-2">
+            <Button className={NO} disabled={sending} onClick={skip}>Skip</Button>
+            <Button variant="primary" className={YES} disabled={disabled} onClick={submit}>Send</Button>
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }

@@ -6,6 +6,7 @@
 import { KEEPALIVE_MS, PAGE, WORK_LISTED, SIGN_IN_MS, isServer, signInProvider, signInState, signInReply, isSuggestion } from "../server/src/contract.ts";
 import type { About, Agent, AgentWithLatest, AskReply, Avatar, Catalogs, Commitment, CommitmentInput, CommitmentPatch, Connected, ConnectionId, Effort, Fact, FactCategory, Job, JobFields, Message, Model, Plan, Provider, SearchAll, SignIn, Skill, StreamEvent, Usage, WebhookKey } from "../server/src/contract.ts";
 import { ApiError, behind, type Behind } from "./api.ts";
+import { isGoogle } from "./connections.ts";
 import { preview } from "./messages.ts";
 
 type SavedDraft = { text: string; replyTo: Message | null; sendId?: string };
@@ -100,6 +101,43 @@ function newestOf(messages: State["messages"], open: (agentId: string) => boolea
   return long.length ? { ...messages, ...Object.fromEntries(long.map((agentId) => [agentId, messages[agentId].slice(-PAGE)])) } : messages;
 }
 
+function fromGoogle(message: Message | null | undefined): boolean {
+  return message?.google === true;
+}
+
+function offlineCopy({ online: _online, behind: _behind, holes: _holes, ...state }: State) {
+  const keep = (message: Message) => !fromGoogle(message);
+  const caughtUp = { ...state.caughtUp };
+  const messages = newestOf(state.messages, () => false);
+  const chats: State["messages"] = {};
+  for (const [id, page] of Object.entries(messages)) {
+    const saved = page.filter(keep);
+    if (saved.length !== page.length) delete caughtUp[id];
+    chats[id] = saved;
+  }
+  return {
+    ...state,
+    connections: null,
+    caughtUp,
+    messages: chats,
+    agents: state.agents.map((agent) => ({
+      ...agent,
+      latest: fromGoogle(agent.latest) ? null : agent.latest,
+      result: fromGoogle(agent.result) ? null : agent.result,
+      attention: fromGoogle(agent.attention) ? null : agent.attention,
+      work: agent.work.filter(keep),
+    })),
+    about: Object.fromEntries(Object.entries(state.about).map(([id, page]) => [id, { ...page, work: page.work.filter(keep) }])),
+    pinned: Object.fromEntries(Object.entries(state.pinned).map(([id, pins]) => [id, pins.filter(keep)])),
+  };
+}
+
+function offlineDraft(draft: SavedDraft): SavedDraft {
+  const { replyTo } = draft;
+  if (!replyTo || !fromGoogle(replyTo)) return draft;
+  return { ...draft, replyTo: { ...replyTo, body: "Google reply", attachments: [], ask: null, question: null } };
+}
+
 /** The holes that are still in their chats: each chat holds the message before its hole, and messages after it. */
 function holesIn(messages: State["messages"], holes: State["holes"]): State["holes"] {
   const gone = Object.keys(holes).filter((agentId) => {
@@ -123,6 +161,16 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   const copy = { ...EMPTY, ...saved<State>(CACHE_KEY) };
   let state: State = { ...copy, messages: newestOf(copy.messages, () => false), online: true, behind: null };
+  if (copy.connections?.some((app) => isGoogle(app) && app.account)) state.caughtUp = {};
+  function saveCache() {
+    const cache = JSON.stringify(offlineCopy(state));
+    try {
+      storage.setItem(CACHE_KEY, cache);
+    } catch {
+      return;
+    }
+  }
+  if (copy.connections) saveCache();
   const listeners = new Set<() => void>();
   const empty: Draft<Picked> = { text: "", files: [], replyTo: null };
   const drafts = new Map<string, SavedDraft & { files: Picked[] }>();
@@ -136,7 +184,8 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   function saveDrafts() {
     clearTimeout(draftTimer);
     try {
-      storage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(savedDrafts)));
+      const entries = Array.from(savedDrafts, ([id, draft]) => [id, offlineDraft(draft)]);
+      storage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(entries)));
     } catch {
       // A full cache must not prevent a send.
     }
@@ -161,10 +210,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     }
     listeners.forEach((listener) => listener());
     if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      const { online: _online, behind: _behind, holes: _holes, ...rest } = state;
-      storage.setItem(CACHE_KEY, JSON.stringify({ ...rest, messages: newestOf(rest.messages, () => false) }));
-    }, SAVE_DELAY_MS);
+    saveTimer = setTimeout(saveCache, SAVE_DELAY_MS);
   }
 
   function subscribe(listener: () => void): () => void {
@@ -303,7 +349,10 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   /** An agent's page with a suggestion the person started among the work it lists: in the place of the copy it holds, or first when it is new. */
   function withWork(about: About, message: Message): About {
-    if (!isSuggestion(message) || message.ask !== "allowed") return about;
+    if (!isSuggestion(message) || message.ask !== "allowed") {
+      if (!about.work.some((work) => work.id === message.id && fromGoogle(work))) return about;
+      return { ...about, work: about.work.filter((work) => work.id !== message.id) };
+    }
     const listed = about.work.some((work) => work.id === message.id);
     return { ...about, work: listed ? about.work.map((work) => (work.id === message.id ? message : work)) : [message, ...about.work].slice(0, WORK_LISTED) };
   }
@@ -361,14 +410,21 @@ export function createStore<Picked>(platform: Platform<Picked>) {
       if (live) live.changes[agent.id] = agent.chat_changes;
       const known = state.messages[agent.id];
       const at = state.caughtUp[agent.id];
-      const chat = known && message && (at === undefined || agent.chat_changes > at) ? upsert(known, message, state.holes[agent.id]) : known;
+      const newer = at === undefined || agent.chat_changes > at;
+      const clears = (items?: Message[]) => message && !fromGoogle(message) && items?.some((item) => item.id === message.id && fromGoogle(item));
+      const chat = known && message && (newer || clears(known)) ? upsert(known, message, state.holes[agent.id]) : known;
       const inStep = chat !== known && at === agent.chat_changes - 1;
       const stays = (!message || event.pinOnly) && state.agents.some((item) => item.id === agent.id);
       const about = message && state.about[message.agent_id];
+      const draft = drafts.get(agent.id);
+      if (message && draft?.replyTo?.id === message.id && fromGoogle(draft.replyTo) && !fromGoogle(message)) {
+        drafts.set(agent.id, { ...draft, replyTo: message });
+      }
+      if (message) abouts.get(message.agent_id)?.push((page) => { page.work = withWork(page, message).work; });
       set({
         agents: stays ? state.agents.map((item) => (item.id === agent.id ? withPending(agent) : item)) : [withPending(agent), ...state.agents.filter((item) => item.id !== agent.id)],
         messages: chat && chat !== known ? { ...state.messages, [agent.id]: chat } : state.messages,
-        pinned: message && (at === undefined || agent.chat_changes > at) ? withPin(agent.id, message) : state.pinned,
+        pinned: message && (newer || clears(state.pinned[agent.id])) ? withPin(agent.id, message) : state.pinned,
         caughtUp: inStep ? { ...state.caughtUp, [agent.id]: agent.chat_changes } : state.caughtUp,
         about: about ? { ...state.about, [message.agent_id]: withWork(about, message) } : state.about,
       });
@@ -478,8 +534,12 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     const land = (fetched: Message[], older: (message: Message) => Message[]) => {
       const known = state.messages[agentId];
       if (!known) return;
-      const closed = (message: Message) => known.find((had) => had.id === message.id && had.ask && had.ask !== "waiting");
-      const page = fetched.map((message) => (message.ask === "waiting" ? (closed(message) ?? message) : message));
+      const page = fetched.map((message) => {
+        if (message.ask !== "waiting" && !fromGoogle(message)) return message;
+        const held = known.find((had) => had.id === message.id);
+        if (held && fromGoogle(message) && !fromGoogle(held) && !before.includes(held)) return held;
+        return message.ask === "waiting" && held?.ask && held.ask !== "waiting" ? held : message;
+      });
       const joins = joinsAt(known, page);
       // The event stream adds at the chat's end, and paging back adds at its start, so what came since the page was made is what follows the last message the chat or the page already had.
       const had = new Set([...before, ...page].map((message) => message.id));
@@ -630,8 +690,16 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     set({ messages: { ...state.messages, [message.agent_id]: upsert(known, message, state.holes[message.agent_id]) } });
   }
 
+  function currentDraft(agentId: string) {
+    const draft = drafts.get(agentId);
+    if (!draft || !fromGoogle(draft.replyTo)) return draft;
+    const matches = (message: Message) => message.id === draft.replyTo?.id;
+    const replyTo = state.messages[agentId]?.find(matches) ?? state.pinned[agentId]?.find(matches);
+    return replyTo ? { ...draft, replyTo } : draft;
+  }
+
   function useDraft<K extends keyof Draft<Picked>>(agentId: string, field: K): Draft<Picked>[K] {
-    return useSyncExternalStore(subscribe, () => (drafts.get(agentId) ?? empty)[field]);
+    return useSyncExternalStore(subscribe, () => (currentDraft(agentId) ?? empty)[field]);
   }
 
   function updateDraft(agentId: string, change: Partial<Draft<Picked>> | ((current: Draft<Picked>) => Partial<Draft<Picked>>)): void {
@@ -657,7 +725,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   /** Sends a message, with any files, and the id of the message it answers when it is a reply. */
   async function send(agentId: string, retry?: (detail: string) => Promise<boolean>): Promise<boolean> {
-    const draft = drafts.get(agentId);
+    const draft = currentDraft(agentId);
     if (!draft) return false;
     const { files, replyTo } = draft;
     const body = draft.text.trim();

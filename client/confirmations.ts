@@ -1,4 +1,5 @@
 import type { Agent, Connected, Job } from "../server/src/contract.ts";
+import { isGoogle } from "./connections.ts";
 
 /** What an app asks before it does something that can't be undone: the question, what is lost, the word on the button that goes ahead, and what to say when going ahead fails. */
 export type Confirmation = { title: string; message: string; action: string; failed: string };
@@ -18,11 +19,11 @@ export const replaceKeyConfirmation: Confirmation = { title: "Replace the key?",
 
 /** Asked before removing a connection, or one account from a multi-account connection. */
 export function removeConnectionConfirmation(connected: Connected, account?: string): Confirmation {
-  if (account && connected.accounts.length > 1) {
-    return { title: `Remove ${account}?`, message: `Your agents will no longer use ${account} in ${connected.name}.`, action: "Remove", failed: "Couldn't remove it" };
-  }
   if (connected.kind === "server") {
     return { title: `Remove ${connected.name}?`, message: "None of your agents can use its tools, and Sidebots forgets its address and your sign-in.", action: "Remove", failed: "Couldn't remove it" };
   }
-  return { title: `Remove ${connected.name}?`, message: "None of your agents can use it until you connect it again.", action: "Remove", failed: "Couldn't remove it" };
+  const one = account && connected.accounts.length > 1;
+  const access = one ? `Your agents will no longer use ${account} in ${connected.name}.` : "None of your agents can use it until you connect it again.";
+  const message = isGoogle(connected) ? `${access} Sidebots will clear related replies and downloads it manages.` : access;
+  return { title: `Remove ${one ? account : connected.name}?`, message, action: "Remove", failed: "Couldn't remove it" };
 }

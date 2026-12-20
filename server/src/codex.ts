@@ -462,7 +462,7 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
       // What the agent says as it works is not its answer.
       if (item.type === "agentMessage") {
         if (item.phase === "commentary") turn.sendUpdate?.(item.text ?? "", true);
-        else answer = item.text ?? "";
+        else answer = (item.text ?? "").replace(/:codex-file-citation\{path="(https:\/\/[^"\s]+)" purpose="output"\}/g, "$1");
       }
       if (item.type === "contextCompaction") compacted();
     });

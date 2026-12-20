@@ -35,7 +35,7 @@ import { playing } from "@/lib/sound";
 import { type Theme, useTheme } from "@/lib/theme";
 
 /** A photo or file a message carries: its address, the header the computer asks for before it sends one of its own, and its own name. */
-export type Shown = { uri: string; headers?: Record<string, string>; name: string; size?: number | null };
+export type Shown = { uri: string; headers?: Record<string, string>; name: string; size?: number | null; google?: true };
 
 // A message's one photo fits this box; several are a row of square tiles.
 const PHOTO_BOX = 228;
@@ -56,7 +56,7 @@ const TAP_MS = 1000;
 // Each photo's shape once it has loaded, so a lone photo keeps its shape when the chat draws it again.
 const shapes = new Map<string, { width: number; height: number }>();
 
-// Each page's text and the copy of it saved on the phone, and how tall its content is once measured, so a page scrolled away and back shows as it was.
+// Pages without Google data keep their text, local copy and measured height between openings.
 const pages = new Map<string, { html: string; file: string }>();
 const pageHeights = new Map<string, number>();
 
@@ -68,9 +68,8 @@ function photoFrame(shape: { width: number; height: number } | undefined, box: n
 }
 
 /** Saves a sent file on the phone, so the share sheet can hand it on and a page can be read. It fails, with words for the person, when the computer doesn't send it. */
-async function local(item: Shown): Promise<string> {
+async function local(item: Shown, folder = new Directory(Paths.cache, "sent")): Promise<string> {
   if (!item.uri.startsWith("http")) return item.uri;
-  const folder = new Directory(Paths.cache, "sent");
   folder.create({ idempotent: true, intermediates: true });
   // A sent file never changes, and the computer gives each its own name, so one the phone has is the one asked for.
   const kept = new File(folder, item.uri.split("/").pop() ?? item.name);
@@ -84,8 +83,13 @@ async function local(item: Shown): Promise<string> {
 
 /** Hands a sent file to the share sheet, and says why when the phone couldn't get it. */
 async function share(item: Shown): Promise<void> {
-  const file = await local(item).catch((failure) => problem("Couldn't open it", failure));
-  if (file) await Share.share({ url: file }).catch(() => undefined);
+  const temporary = item.google && item.uri.startsWith("http") ? new Directory(Paths.cache, "sent", String(Date.now())) : undefined;
+  try {
+    const file = await local(item, temporary).catch((failure) => problem("Couldn't open it", failure));
+    if (file) await Share.share({ url: file }).catch(() => undefined);
+  } finally {
+    if (temporary?.exists) temporary.delete();
+  }
 }
 
 /**
@@ -140,6 +144,7 @@ function PhotoTile({ photo, frame, onOpen, onShape }: { photo: Shown; frame: { w
         <Image
           key={tries}
           source={{ uri: photo.uri, headers: photo.headers }}
+          cachePolicy={photo.google ? "none" : "disk"}
           contentFit="cover"
           transition={120}
           style={StyleSheet.absoluteFill}
@@ -213,6 +218,7 @@ function ViewerPage({ photo, width, height, reservedTop, reservedBottom, onClose
             <Image
               key={tries}
               source={{ uri: photo.uri, headers: photo.headers }}
+              cachePolicy={photo.google ? "none" : "disk"}
               contentFit="contain"
               transition={200}
               style={StyleSheet.absoluteFill}
@@ -502,17 +508,25 @@ function PageView({ html, scrolls, onHeight }: { html: string; scrolls: boolean;
  */
 export function MessagePage({ page }: { page: Shown }) {
   const theme = useTheme();
-  const [saved, setSaved] = useState(pages.get(page.uri));
+  const [saved, setSaved] = useState(page.google ? undefined : pages.get(page.uri));
   const [failed, setFailed] = useState(false);
-  const [measured, setMeasured] = useState(pageHeights.get(page.uri));
+  const [measured, setMeasured] = useState(page.google ? undefined : pageHeights.get(page.uri));
   const [full, setFull] = useState(false);
-  const fetchPage = useEffectEvent(() => local(page).then(async (file) => ({ html: await new File(file).text(), file })));
+  const fetchPage = useEffectEvent(async () => {
+    if (page.google) {
+      const response = await fetch(page.uri, { headers: { ...page.headers, "Cache-Control": "no-store" } });
+      if (!response.ok) throw new Error(response.statusText);
+      return { html: await response.text(), file: page.uri };
+    }
+    const file = await local(page);
+    return { html: await new File(file).text(), file };
+  });
   useEffect(() => {
-    if (pages.has(page.uri)) return;
+    if (!page.google && pages.has(page.uri)) return;
     let showing = true;
     fetchPage().then(
       (fetched) => {
-        pages.set(page.uri, fetched);
+        if (!page.google) pages.set(page.uri, fetched);
         if (showing) setSaved(fetched);
       },
       () => showing && setFailed(true),
@@ -521,7 +535,7 @@ export function MessagePage({ page }: { page: Shown }) {
       showing = false;
     };
     // The page is the same one for as long as its address is.
-  }, [page.uri]);
+  }, [page.uri, page.google]);
   if (failed) return <FileCard file={page} />;
   const title = pageTitle(page.name);
   const height = measured === undefined ? PAGE_UNMEASURED : Math.min(PAGE_TALLEST, Math.max(PAGE_SHORTEST, measured));
@@ -540,7 +554,7 @@ export function MessagePage({ page }: { page: Shown }) {
             html={saved.html}
             scrolls={false}
             onHeight={(tall) => {
-              pageHeights.set(page.uri, tall);
+              if (!page.google) pageHeights.set(page.uri, tall);
               setMeasured(tall);
             }}
           />
@@ -554,7 +568,6 @@ export function MessagePage({ page }: { page: Shown }) {
           <Text style={[styles.pageMoreText, { color: theme.tintInk }]}>Show all</Text>
         </Pressable>
       ) : null}
-      {/* Share hands on the copy the phone already has, so it works out of the computer's reach. */}
       {full && saved ? <FullScreenPage page={{ ...page, uri: saved.file }} title={title} html={saved.html} onClose={() => setFull(false)} /> : null}
     </View>
   );

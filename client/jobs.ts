@@ -6,10 +6,10 @@ import { nextDay, nextTime } from "./time.ts";
 /** What starts a job, as its form lists them: its name, when that is, and what the form says of it once it is picked. */
 export const TRIGGERS = {
   schedule: { name: "On a schedule", when: "At the times you pick", note: null },
-  gmail: { name: "New mail", when: "When mail matches a Gmail search", note: "Run only when new mail matches this search. The first check includes existing matches. Run now skips the check." },
-  unanswered: { name: "No reply", when: "When mail you sent goes unanswered", note: "Run once for each conversation whose last mail is yours and has had no reply for this long. An automatic reply doesn't count as one. The first check looks back one more week. Run now skips the check." },
-  meeting: { name: "Before a meeting", when: "Minutes before it starts", note: "Run once for each meeting on your ticked Google calendars, this many minutes before it starts. Check at least this often. Run now skips the check." },
-  ended: { name: "After a meeting", when: "Minutes after it ends", note: "Run once for each meeting on your ticked Google calendars, this many minutes after it ends. Meetings that are over already start nothing. Run now skips the check." },
+  gmail: { name: "New mail", when: "When mail matches a Gmail search", note: "Run when a matching Gmail conversation has new mail. The first check includes existing matches. Run now skips the check." },
+  unanswered: { name: "No reply", when: "When mail you sent goes unanswered", note: "Run once for each conversation whose last mail is yours and has had no reply for this long. Automatic replies are ignored when Gmail provides their headers. The first check looks back one more week. Run now skips the check." },
+  meeting: { name: "Before a meeting", when: "Minutes before it starts", note: "Run once for each meeting on your primary Google calendar, this many minutes before it starts. Check at least this often. Run now skips the check." },
+  ended: { name: "After a meeting", when: "Minutes after it ends", note: "Run once for each meeting on your primary Google calendar, this many minutes after it ends. Meetings that are over already start nothing. Run now skips the check." },
   folder: { name: "New file", when: "When a file is added to a folder", note: "Run when a file is added to this folder on your computer, once it has finished copying. Files already there start nothing. The agent gets a copy, and the file stays where it is." },
   webhook: { name: "Webhook", when: "When another service calls its address", note: "Run when another service calls this job's address. Leave the filter empty for every call, or name what a call's JSON must say, such as type=invoice.paid." },
 } as const;

@@ -8,7 +8,7 @@
  * its own. The app sends its own in the same header, and the server refuses
  * to pair an app on another version.
  */
-export const CONTRACT_VERSION = 13;
+export const CONTRACT_VERSION = 14;
 export const CONTRACT_HEADER = "Sidebots-Contract";
 export const KEY_TIMEOUT_MS = 30_000;
 
@@ -43,13 +43,13 @@ export type AskReply = boolean | { choice: string } | { secret: string };
  * do a piece of work suggests it the same way: the `kind` is `work`, `what`
  * names the work, `why` is the agent's reason for offering it now, `detail`
  * is what the agent will do, and the person says yes by starting it. One
- * with a `connection` starts once the person has signed in to that app. One
  * with `takeover` hands the person the shared browser: they say yes by
  * handing it back.
  */
 export type Question = {
   kind: "command" | "page" | "file" | "tool" | "connection" | "work" | "choice" | "secret";
   options?: string[];
+  fixedOptions?: boolean;
   selected?: string;
   title: string;
   what: string;
@@ -69,6 +69,7 @@ export function fenced(text: string): string {
 }
 
 export type Message = {
+  google?: true;
   id: string;
   agent_id: string;
   sender: Sender;
@@ -206,7 +207,7 @@ export const CONNECTIONS = {
   gmail: {
     name: "Gmail",
     kind: "oauth" as const,
-    allows: "Your agents can search, read, draft, triage and send your mail, and save attachments.",
+    allows: "Your agents can search, read, draft, triage and send your mail, and list attachments.",
     logo: { color: "#EA4335", path: "M24 5.457v13.909c0 .904-.732 1.636-1.636 1.636h-3.819V11.73L12 16.64l-6.545-4.91v9.273H1.636A1.636 1.636 0 0 1 0 19.366V5.457c0-2.023 2.309-3.178 3.927-1.964L5.455 4.64 12 9.548l6.545-4.91 1.528-1.145C21.69 2.28 24 3.434 24 5.457z" },
   },
   calendar: {
@@ -1034,8 +1035,8 @@ const ASK_LINES = 12;
  * than `room` characters or a few lines, and for one with characters that
  * draw nothing or turn text around, since it wouldn't read as what it does.
  */
-export function askInFull({ ask, question }: Pick<Message, "ask" | "question">, room: number): string | null {
-  if (ask !== "waiting" || !question || !APPROVALS.includes(question.kind) || !question.detail.trim()) return null;
+export function askInFull({ ask, question, google }: Pick<Message, "ask" | "question" | "google">, room: number): string | null {
+  if (google || ask !== "waiting" || !question || !APPROVALS.includes(question.kind) || !question.detail.trim()) return null;
   const facts = question.facts.filter(([, value]) => !question.detail.includes(value)).map(([label, value]) => `${label}: ${value}`);
   const lines = [`${question.title}: ${question.what}`, ...facts, question.detail, ...(question.why ? [question.why] : [])].join("\n").split("\n");
   const shown = lines.join("\n");

@@ -558,7 +558,7 @@ function Bubble({
   if (message.sender === "sidebots") return <Text style={[styles.note, { color: theme.ink2 }]}>{message.body}</Text>;
   const mine = message.sender === "person";
   const from = message.agent_id === agent.id ? undefined : message.agent_id;
-  const shown = message.attachments.map((path) => ({ ...attachment(message.agent_id, path), name: fileName(path) }));
+  const shown = message.attachments.map((path) => ({ ...attachment(message.agent_id, path), name: fileName(path), google: message.google }));
   // A page is the agent's to send. An HTML file from the person is a file, as it is to the agent.
   const drawn = (item: Shown) => !mine && isPage(item.name);
   const speaks = continued && message.body !== "" && !message.question;

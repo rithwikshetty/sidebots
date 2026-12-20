@@ -90,5 +90,5 @@ function notifyOf(agentId: string, message: Message): void {
   if (agent.latest?.id === message.id && !notifies(agent.latest)) return;
   const ask = askInFull(message, BODY_CHARS);
   if (ask) answerable.set(message.id, message);
-  window.desktop.notify({ title: agent.name, body: ask ?? preview(message).slice(0, BODY_CHARS), agentId: agent.id, messageId: message.id, ...(ask ? { answerable: true } : {}) });
+  window.desktop.notify({ title: agent.name, body: message.google ? "Open Sidebots to see this Google update." : ask ?? preview(message).slice(0, BODY_CHARS), agentId: agent.id, messageId: message.id, ...(ask ? { answerable: true } : {}) });
 }

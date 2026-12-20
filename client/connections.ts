@@ -34,6 +34,10 @@ export function connectionProblem({ accounts }: Connected): string {
   return accounts.flatMap(({ account, problem }) => problem ? [`${account} · ${problem}`] : []).join("\n");
 }
 
+export function isGoogle({ connection }: Connected): boolean {
+  return connection === "gmail" || connection === "calendar" || connection === "drive";
+}
+
 /** Whether the person can sign in to a connection with more than one account, as they can with Google's. */
 export function takesAccounts({ kind, connection }: Connected): boolean {
   return kind === "oauth" && connection !== "notion";
