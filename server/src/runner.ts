@@ -1407,7 +1407,8 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
               const already = connections.account(person.id, connection);
               return already ? `${name} is already turned on.` : `${name} runs locally on this Mac. Ask ${person.name} to turn it on under Settings → Connections.`;
             }
-            const already = connections.account(person.id, connection);
+            const { account: already, available, allows: setup } = connections.listed(person.id, connection);
+            if (available === false) return setup;
             if (already && !options?.addAccount && !options?.reconnect) return `${name} is already connected, as ${already}.`;
             const title = options?.reconnect ? `Reconnect ${name}` : already && connections.isMultiAccount(connection) ? `Add ${name} account` : `Connect ${name}`;
             const answer = await ask({ kind: "connection", connection, title, what: allows, facts: [], detail: "" }, stop.signal);

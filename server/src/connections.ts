@@ -16,7 +16,7 @@ import { CONNECTIONS, SERVER_LOGO, SERVER_NAME_CHARS, SIGN_IN, SIGN_IN_MS, SIGN_
 import { createGateway, discover, greet, publicAddress, reachPublic, register, type Reach } from "./mcp.ts";
 import type { Store, ConditionCheck, Device, Kept, McpServer } from "./store.ts";
 
-/** What a maker's token address answers when it grants: a token that works for `expires_in` seconds, or until it is refused when the maker doesn't say, the one that outlasts it, what they let their holder do, and who signed in: to Google, in `id_token`, and to Notion, the workspace they chose. */
+/** What a maker's token address answers when it grants: a token that works for `expires_in` seconds, or until it is refused when the maker doesn't say, the one that outlasts it, what they let their holder do, and who signed in: to Google and Microsoft, in `id_token`, and to Notion, the workspace they chose. */
 type Granted = { access_token: string; expires_in?: number; refresh_token?: string; scope?: string; id_token?: string; workspace_name?: string };
 type Refused = { error: string; error_description?: string };
 
@@ -44,19 +44,33 @@ type SignInWith = {
   redirect(client: string): string;
 };
 
-const MAKERS: Record<"google" | "notion", SignInWith> = {
+function identity(granted: Granted): { email?: string; preferred_username?: string } {
+  return JSON.parse(Buffer.from(granted.id_token?.split(".")[1] ?? "", "base64url").toString() || "{}");
+}
+
+const MAKERS: Record<keyof typeof SIGN_IN, SignInWith> = {
   google: {
-    name: "Google",
     ...SIGN_IN.google,
     // Offline access has Google grant a token that lasts, and asking for consent has it grant one at every sign-in, not only the first.
     asks: { access_type: "offline", prompt: "consent" },
     token: "https://oauth2.googleapis.com/token",
     scopes: ["openid", "email"],
     // The id token names the account. It comes straight from Google, so there is no signature to check.
-    account: (granted) => (JSON.parse(Buffer.from(granted.id_token?.split(".")[1] ?? "", "base64url").toString() || "{}") as { email?: string }).email,
+    account: (granted) => identity(granted).email,
+  },
+  microsoft: {
+    ...SIGN_IN.microsoft,
+    asks: { prompt: "select_account", response_mode: "query" },
+    token: "https://login.microsoftonline.com/organizations/oauth2/v2.0/token",
+    scopes: ["openid", "profile", "email", "offline_access"],
+    account: (granted) => {
+      const { email, preferred_username } = identity(granted);
+      const account = email?.trim() || preferred_username?.trim();
+      if (!account) throw new Error("Microsoft didn't identify the account. Sign in with a work account.");
+      return account;
+    },
   },
   notion: {
-    name: "Notion",
     ...SIGN_IN.notion,
     asks: {},
     token: "https://mcp.notion.com/token",
@@ -253,6 +267,10 @@ function mailWords(mail: Mail): string {
   const read = (type: string) => parts.filter((part) => part.mimeType === type).map((part) => Buffer.from(part.body!.data!, "base64url").toString().trim()).filter(Boolean).join("\n\n") || undefined;
   const page = read("text/html");
   const words = read("text/plain") ?? (page ? wordsOn(page) : "");
+  return limitedMail(words);
+}
+
+function limitedMail(words: string) {
   return words.length > MAIL_CHARS ? `${words.slice(0, MAIL_CHARS)}\n\nThe mail goes on past here.` : words;
 }
 
@@ -473,7 +491,93 @@ function hasOtherGmailMods(input: { archive?: boolean; mark_read?: boolean; mark
   return Boolean(input.archive || input.mark_read || input.mark_unread || input.star || input.unstar || input.add_labels?.length || input.remove_labels?.length);
 }
 
-type OAuthConnection = "gmail" | "calendar" | "drive" | "notion";
+const OUTLOOK_SETUP = "Set SIDEBOTS_MICROSOFT_CLIENT on the Sidebots server to your Microsoft Entra application ID to connect Outlook.";
+const GRAPH = "https://graph.microsoft.com/v1.0/me";
+type GraphPage<T> = { value: T[]; "@odata.nextLink"?: string };
+type Recipient = { emailAddress?: { name?: string; address?: string } };
+type OutlookMessage = {
+  id: string;
+  subject?: string;
+  from?: Recipient;
+  toRecipients?: Recipient[];
+  ccRecipients?: Recipient[];
+  receivedDateTime?: string;
+  hasAttachments?: boolean;
+  bodyPreview?: string;
+  body?: { contentType?: string; content?: string };
+};
+type OutlookFile = { id: string; name: string; contentType?: string; size: number; "@odata.type"?: string };
+type OutlookEvent = {
+  id: string;
+  subject?: string;
+  start: { dateTime: string };
+  end: { dateTime: string };
+  isAllDay?: boolean;
+  isCancelled?: boolean;
+  showAs?: string;
+  location?: { displayName?: string };
+  organizer?: Recipient;
+};
+const MAIL_FIELDS = "id,subject,from,toRecipients,receivedDateTime,hasAttachments";
+const recipient = ({ emailAddress }: Recipient) => [emailAddress?.name, emailAddress?.address].filter(Boolean).join(" ");
+const outlookHeaders = (mail: OutlookMessage) => [
+  `id ${mail.id}`,
+  `From: ${mail.from ? recipient(mail.from) : "(unknown)"}`,
+  `To: ${mail.toRecipients?.map(recipient).join(", ") ?? ""}`,
+  ...(mail.ccRecipients?.length ? [`Cc: ${mail.ccRecipients.map(recipient).join(", ")}`] : []),
+  `Subject: ${mail.subject || "(No subject)"}`,
+  `Received: ${mail.receivedDateTime ?? "(unknown)"}`,
+];
+function outlookId(id: string) {
+  if (!id || id === "." || id === "..") throw new Told("Use the Outlook id from the previous result.");
+  return encodeURIComponent(id);
+}
+
+const OUTLOOK_WINDOW = {
+  from: z.string().describe("Start as YYYY-MM-DDTHH:MM on this computer or ISO 8601 with an offset."),
+  to: z.string().describe("Exclusive end, written the same way."),
+  ...ACCOUNT,
+};
+function outlookWindow(from: string, to: string) {
+  const startDateTime = instant(from, "from");
+  const endDateTime = instant(to, "to");
+  if (endDateTime <= startDateTime) throw new Told("The end must be after the start.");
+  return { startDateTime, endDateTime };
+}
+
+type Schedule = { scheduleId?: string; availabilityView?: string; error?: unknown };
+async function availability(call: Call, schedules: string[], from: string, to: string) {
+  const { startDateTime, endDateTime } = outlookWindow(from, to);
+  const start = Date.parse(startDateTime);
+  const end = Date.parse(endDateTime);
+  const minutes = 15;
+  const interval = minutes * 60_000;
+  if (end - start > 7 * DAY_MS) throw new Told("Check up to seven days at once.");
+  const addresses = [...new Set(schedules.map((address) => address.trim().toLowerCase()))];
+  if (!addresses.length || addresses.length > 20 || addresses.some((address) => !z.email().safeParse(address).success)) throw new Told("Give 1 to 20 email addresses to check.");
+  const utc = (time: string) => ({ dateTime: time.slice(0, -1), timeZone: "UTC" });
+  const result = await call<GraphPage<Schedule>>(`${GRAPH}/calendar/getSchedule`, {
+    method: "POST",
+    body: { schedules: addresses, startTime: utc(startDateTime), endTime: utc(endDateTime), availabilityViewInterval: minutes },
+  }).catch((error) => {
+    if (error instanceof Told && !error.status) throw error;
+    throw new Told("Outlook couldn't check availability. Everyone's availability is unknown.");
+  });
+  const schedulesFound = Array.isArray(result?.value) ? result.value : [];
+  const lines = addresses.map((address) => {
+    const rows = schedulesFound.filter((row) => typeof row?.scheduleId === "string" && row.scheduleId.toLowerCase() === address);
+    const view = rows[0]?.availabilityView;
+    if (rows.length !== 1 || rows[0].error || typeof view !== "string" || view.length !== Math.ceil((end - start) / interval) || /[^0123]/.test(view)) {
+      return `${address}: unknown (missing or incomplete coverage). Do not assume free.`;
+    }
+    const time = (slot: number) => new Date(Math.min(start + slot * interval, end)).toISOString();
+    const busy = [...view.matchAll(/[123]+/g)].map((match) => `${time(match.index)} to ${time(match.index + match[0].length)}`);
+    return `${address}: ${busy.length ? `busy ${busy.join(", ")}` : "free throughout"}`;
+  });
+  return [`${startDateTime} to ${endDateTime} in ${minutes}-minute slots. Tentative and out of office count as busy. Working elsewhere counts as free.`, ...lines].join("\n");
+}
+
+type OAuthConnection = "gmail" | "calendar" | "drive" | "notion" | "outlook";
 
 const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scopes: string[]; requiredScopes?: string[]; anyScopeOf?: string[]; tools: AppTool[]; server?: string }> = {
   gmail: {
@@ -885,6 +989,92 @@ const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scope
       }),
     ],
   },
+  outlook: {
+    maker: "microsoft",
+    multiAccount: true,
+    scopes: ["Mail.Read", "Calendars.ReadBasic"],
+    tools: [
+      define({
+        name: "outlook_search",
+        description: "Search Microsoft 365 Outlook work mail. Use outlook_read with a message id and the same account for the body and attachment ids.",
+        input: {
+          query: z.string().describe("Outlook search terms such as subject:invoice, from:vendor@example.com or hasAttachments:true. Empty for recent mail."),
+          most: z.number().optional().describe("Up to 25 messages, default 10."),
+          ...ACCOUNT,
+        },
+        run: async ({ query, most = 10 }, call) => {
+          const params = new URLSearchParams({ $select: `${MAIL_FIELDS},bodyPreview`, $top: String(Math.min(25, Math.max(1, Math.trunc(most)))) });
+          if (query.trim()) params.set("$search", JSON.stringify(query.trim()));
+          else params.set("$orderby", "receivedDateTime desc");
+          const page = await call<GraphPage<OutlookMessage>>(`${GRAPH}/messages?${params}`);
+          const lines = page.value.map((mail) => [...outlookHeaders(mail), ...(mail.hasAttachments ? ["Has attachments"] : []), mail.bodyPreview].join("\n"));
+          if (page["@odata.nextLink"]) lines.push("More mail matches. Narrow the search or ask for up to 25 results.");
+          return lines.join("\n\n") || "No mail matches.";
+        },
+      }),
+      define({
+        name: "outlook_read",
+        description: "Read one Microsoft 365 Outlook message and list its file attachments for outlook_attachment.",
+        input: { id: z.string().describe("Message id from outlook_search"), ...ACCOUNT },
+        run: async ({ id }, call) => {
+          const url = `${GRAPH}/messages/${outlookId(id)}`;
+          const mail = await call<OutlookMessage>(`${url}?$select=${MAIL_FIELDS},ccRecipients,body`, { headers: { Prefer: 'outlook.body-content-type="text"' } });
+          const lines = outlookHeaders(mail);
+          if (mail.hasAttachments) {
+            const files = await call<GraphPage<OutlookFile>>(`${url}/attachments?$select=id,name,contentType,size&$top=100`);
+            for (const file of files.value) {
+              const key = file["@odata.type"] === "#microsoft.graph.fileAttachment" ? `attachment_id ${file.id}` : "not a downloadable file";
+              lines.push(`File: ${file.name} (${file.contentType}, ${file.size} bytes, ${key})`);
+            }
+            if (files["@odata.nextLink"]) lines.push("More attachments were omitted.");
+          }
+          const body = mail.body?.content ?? "";
+          return [...lines, "", limitedMail(mail.body?.contentType?.toLowerCase() === "html" ? wordsOn(body) : body)].join("\n");
+        },
+      }),
+      define({
+        name: "outlook_attachment",
+        description: "Download an Outlook file attachment such as an invoice to attachments/ in your folder. Use the same account as outlook_read.",
+        input: { id: z.string().describe("Message id"), attachment_id: z.string().describe("File attachment id from outlook_read"), ...ACCOUNT },
+        run: async ({ id, attachment_id }, call, context) => {
+          const url = `${GRAPH}/messages/${outlookId(id)}/attachments/${outlookId(attachment_id)}`;
+          const file = await call<OutlookFile>(`${url}?$select=id,name,size`);
+          if (file["@odata.type"] !== "#microsoft.graph.fileAttachment") throw new Told("Only Outlook file attachments can be downloaded.");
+          if (file.size > DOWNLOAD_BYTES) throw new Told("That attachment is larger than the 25 MB download limit.");
+          const { bytes, cut } = await call<Binary>(`${url}/$value`, { bytes: true });
+          if (cut) throw new Told("That attachment is larger than the 25 MB download limit.");
+          const saved = saveAttachment(context.agentHome, file.name, bytes);
+          return `Saved attachment to ${saved} (${bytes.byteLength.toLocaleString("en")} bytes).`;
+        },
+      }),
+      define({
+        name: "outlook_events",
+        description: "Read Microsoft 365 Outlook events including recurring occurrences on the signed-in account's default calendar. Use outlook_free_busy for other people's availability.",
+        input: OUTLOOK_WINDOW,
+        run: async ({ from, to }, call) => {
+          const params = new URLSearchParams({
+            ...outlookWindow(from, to),
+            $select: "id,subject,start,end,isAllDay,isCancelled,showAs,location,organizer",
+            $orderby: "start/dateTime",
+            $top: String(EVENTS_MOST),
+          });
+          const page = await call<GraphPage<OutlookEvent>>(`${GRAPH}/calendarView?${params}`, { headers: { Prefer: 'outlook.timezone="UTC"' } });
+          const lines = page.value.map((event) => {
+            const when = [event.start, event.end].map(({ dateTime }) => dateTime.replace(/(\.0+)?Z?$/, "Z")).join(" to ");
+            return [event.subject || "(No title)", when, event.isAllDay && "all day", event.isCancelled ? "cancelled" : event.showAs, event.location?.displayName, event.organizer && recipient(event.organizer), `id ${event.id}`].filter(Boolean).join(" · ");
+          });
+          if (page["@odata.nextLink"]) lines.push("More events were omitted. Check a shorter time range.");
+          return lines.join("\n") || "No events on the default Outlook calendar then.";
+        },
+      }),
+      define({
+        name: "outlook_free_busy",
+        description: "Check shared Exchange free/busy without meeting details, up to seven days. Include each person's email, including your own if needed. Never report a common free time if any schedule is unknown.",
+        input: { schedules: z.array(z.string()).describe("1 to 20 email addresses of people or rooms"), ...OUTLOOK_WINDOW },
+        run: ({ schedules, from, to }, call) => availability(call, schedules, from, to),
+      }),
+    ],
+  },
   notion: { maker: "notion", multiAccount: false, scopes: [], tools: [], server: NOTION },
 };
 
@@ -896,8 +1086,12 @@ const isLocal = (connection: Connection): connection is LocalConnection => CONNE
 
 /** Fresh sign-ins require all requested scopes; existing token renewals accept minimum scopes so prior logins keep working. */
 function allowsAll(connection: OAuthConnection, granted: Granted, strict = false): boolean {
-  const scopes = granted.scope?.split(" ") ?? [];
   const app = APPS[connection];
+  const scopes = granted.scope?.split(" ") ?? [];
+  if (app.maker === "microsoft") {
+    const graph = scopes.map((scope) => scope.toLowerCase().replace(/^https:\/\/graph\.microsoft\.com\//, ""));
+    return app.scopes.every((scope) => graph.includes(scope.toLowerCase()));
+  }
   if (strict) return app.scopes.every((scope) => scopes.includes(scope));
   const required = app.requiredScopes ?? app.scopes;
   if (!required.every((scope) => scopes.includes(scope))) return false;
@@ -979,11 +1173,12 @@ export function createConnections(
     }
     const meta = CONNECTIONS[connection];
     const kept = store.connectionAccounts(personId, connection);
-    const available = meta.kind === "local" ? checkMac() : true;
+    const needsSetup = connection === "outlook" && !clients.microsoft && !kept.length;
+    const available = meta.kind === "local" ? checkMac() : !needsSetup;
     return {
       connection,
       name: meta.name,
-      allows: meta.allows,
+      allows: needsSetup ? OUTLOOK_SETUP : meta.allows,
       logo: meta.logo,
       kind: meta.kind,
       account: kept[0]?.account ?? null,
@@ -1005,6 +1200,7 @@ export function createConnections(
   function resolveAccount(personId: string, connection: SignedIn, requested?: string) {
     const name = nameOfConnection(personId, connection);
     const accounts = store.connectionAccounts(personId, connection);
+    if (connection === "outlook" && !clients.microsoft && !accounts.length) throw new Told(OUTLOOK_SETUP);
     if (accounts.length === 0) throw new Told(`${name} isn't connected. ${howToConnect(connection)}`);
     if (!requested?.trim()) return accounts[0];
     const match = accounts.find((each) => each.account.trim().toLowerCase() === requested.trim().toLowerCase());
@@ -1028,7 +1224,12 @@ export function createConnections(
     const name = nameOfConnection(personId, connection);
     const connect = howToConnect(connection);
     const granter: Granter = isServer(connection) ? { name, ...kept.auth!, ask: reach } : makerOf(APPS[connection].maker);
-    const granted = await grant(granter, { client_id: kept.client ?? (isServer(connection) ? "" : clients[APPS[connection].maker] ?? ""), grant_type: "refresh_token", refresh_token: kept.token });
+    const granted = await grant(granter, {
+      client_id: kept.client ?? (isServer(connection) ? "" : clients[APPS[connection].maker] ?? ""),
+      grant_type: "refresh_token",
+      refresh_token: kept.token,
+      ...(connection === "outlook" && { scope: [...MAKERS.microsoft.scopes, ...APPS.outlook.scopes].join(" ") }),
+    });
     // If the person re-signed this exact account while renewal was in flight, use its replacement token.
     const latest = store.connection(personId, connection, kept.account);
     if (latest && (latest.token !== kept.token || (latest.grant ?? "") !== (kept.grant ?? ""))) return inHand(personId, connection, latest.account) ?? renewed(personId, connection, latest);
@@ -1038,7 +1239,7 @@ export function createConnections(
       return hold(personId, connection, kept.account, granted);
     }
     // What a server the person added says in its own words stays out of the chat, since anyone can run one.
-    if ("error" in granted && granted.error !== "invalid_grant" && !forgetRejectedClient(personId, connection, kept.client, granted.error)) throw new Told(`${granter.name} wouldn't renew the sign-in${isServer(connection) ? "." : ` to ${name}: ${granted.error_description ?? granted.error}`}`);
+    if ("error" in granted && granted.error !== "invalid_grant" && !forgetRejectedClient(personId, connection, kept.client, granted.error)) throw new Told(`${granter.name} wouldn't renew the sign-in${isServer(connection) || connection === "outlook" ? "." : ` to ${name}: ${granted.error_description ?? granted.error}`}`);
     const hadMultiple = store.connectionAccounts(personId, connection).length > 1;
     store.setConnection(personId, connection, null, kept.account);
     tokens.delete(tokenKey(personId, connection, kept.account));
@@ -1072,6 +1273,7 @@ export function createConnections(
       }
       const response = await request(url, {
         method,
+        ...(connection === "outlook" && { redirect: "error" }),
         signal,
         headers: {
           Authorization: `Bearer ${held}`,
@@ -1236,6 +1438,8 @@ export function createConnections(
       return begin(personId, id, device?.id, { ...at, client, redirect: SIGN_IN_REDIRECT, asks: {}, granter: { name: server.name, token: at.token, resource: at.resource, ask: reach } });
     },
 
+    listed,
+
     account(personId: string, connection: ConnectionId): string | null {
       return listed(personId, connection).account;
     },
@@ -1265,6 +1469,7 @@ export function createConnections(
       const { maker, scopes } = APPS[connection];
       const { name, authorize, asks, redirect, scopes: who, issuer } = MAKERS[maker];
       const client = maker === "google" && device?.kind === "desktop" ? clients.googleMac ?? clients.google : clients[maker];
+      if (!client && maker === "microsoft") throw new Error(OUTLOOK_SETUP);
       if (!client) throw new Error(`Sidebots on your computer isn't set up to sign in to ${name}.`);
       return begin(personId, connection, device?.id, { authorize, client, redirect: redirect(client), asks, scopes: [...who, ...scopes], issuer, namesIssuer: false, granter: makerOf(maker) });
     },
@@ -1320,7 +1525,7 @@ export function createConnections(
       if (!multiAccount) {
         for (const old of store.connectionAccounts(personId, connection)) tokens.delete(tokenKey(personId, connection, old.account));
       }
-      store.setConnection(personId, connection, { account, token: granted.refresh_token, grant: randomUUID(), ...(maker === "google" && { client }) }, undefined, !multiAccount);
+      store.setConnection(personId, connection, { account, token: granted.refresh_token, grant: randomUUID(), ...((maker === "google" || maker === "microsoft") && { client }) }, undefined, !multiAccount);
       hold(personId, connection, account, granted);
       return listed(personId, connection);
     },

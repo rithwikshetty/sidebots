@@ -379,7 +379,7 @@ test("HTTP routes and runner enforce per-agent allowed_connections before approv
       return new Response(JSON.stringify({ access_token: "tok", expires_in: 3600, scope: "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly" }), { status: 200 });
     }) as typeof fetch;
 
-    const seen: { blockedCalAsk?: string; blockedMail?: string; allowed?: string; midTurnBlocked?: string; done?: boolean } = {};
+    const seen: { blockedCalAsk?: string; blockedMail?: string; blockedOutlook?: string; allowed?: string; midTurnBlocked?: string; done?: boolean } = {};
     const driver = {
       runTurn: async (turn: Turn) => {
         // Calendar is NOT allowed: askTool must refuse BEFORE touching Google Calendar!
@@ -387,6 +387,7 @@ test("HTTP routes and runner enforce per-agent allowed_connections before approv
         assert.equal(calAns.allowed, false);
         seen.blockedCalAsk = calAns.words;
         seen.blockedMail = await turn.useConnection("gmail_search", { query: "is:unread" });
+        seen.blockedOutlook = await turn.useConnection("outlook_search", { query: "invoice" });
         seen.allowed = await turn.useConnection("reminders_lists", {});
         // Revoke Reminders mid-turn and verify live enforcement!
         store.updateAgent(store.agent(agent.id)!, { allowed_connections: [] });
@@ -444,6 +445,7 @@ test("HTTP routes and runner enforce per-agent allowed_connections before approv
     assert.equal(calendarFetched, false);
     assert.match(seen.blockedCalAsk ?? "", /doesn't have access to Google Calendar/);
     assert.match(seen.blockedMail ?? "", /doesn't have access to Gmail/);
+    assert.match(seen.blockedOutlook ?? "", /doesn't have access to Microsoft 365 Outlook/);
     assert.equal(seen.allowed, "Work (id l1, 1 open)");
     assert.match(seen.midTurnBlocked ?? "", /doesn't have access to Apple Reminders/);
   } finally {
