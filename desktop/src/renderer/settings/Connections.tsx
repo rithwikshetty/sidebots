@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { SERVER_NAME_CHARS, type Connected } from "@server/contract.ts";
 import { ApiError } from "@client/api.ts";
-import { ACCOUNTS_NOTE, MAC_ONLY, SERVERS_NOTE, connectedAs, connectionGroups, takesAccounts } from "@client/connections.ts";
+import { ACCOUNTS_NOTE, MAC_ONLY, SERVERS_NOTE, connectedAs, connectionGroups, connectionProblem, takesAccounts } from "@client/connections.ts";
 import { confirmRemoveConnection, problem } from "../lib/alerts.ts";
 import { useActiveComputer } from "../lib/computers.ts";
 import { cn } from "../lib/cn.ts";
@@ -146,6 +146,7 @@ function AccountsRow({ connected }: { connected: Connected }) {
   const active = useSignIn();
   const waiting = active?.connection === connection ? active : null;
   const start = () => signIn(connected);
+  const issue = connectionProblem(connected);
   return (
     <div className="flex flex-col gap-1 px-0.5 py-3" data-testid={`connection-${connection}`}>
       <div className="flex items-center gap-3">
@@ -155,6 +156,8 @@ function AccountsRow({ connected }: { connected: Connected }) {
               <Spinner size={12} />
               {waiting.status}
             </span>
+          ) : issue ? (
+            <AppNote>{issue}</AppNote>
           ) : accounts.length ? null : (
             <AppNote>{connected.allows}</AppNote>
           )}

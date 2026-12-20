@@ -102,3 +102,16 @@ test("a pairing link accepts a host and port, never credentials, paths or query 
   assert.deepEqual(read("Example.COM:8743"), { host: "example.com:8743", code: "abc" });
   for (const host of ["a@evil.com", "ok.com/other", "ok.com?abc", "ok.com#frag", "ok.com\\other", "host:99999", "https://host"]) assert.equal(read(host), null);
 });
+
+test("the Drive probe and workbook picker can finish after the usual request deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const path of ["drive", "workbook/local"]) {
+    const response = Promise.withResolvers<Response>();
+    const { caller: made, asked } = caller(() => response.promise);
+    const delivery = call(made, `https://computer/connections/${path}`, { method: "PUT" });
+    t.mock.timers.tick(32_000);
+    assert.equal(asked[0].init.signal.aborted, false);
+    response.resolve(answer({ account: "selected" }));
+    await delivery;
+  }
+});

@@ -488,7 +488,10 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
   const said = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 
   /** The apps the person's agents can use as them, each with the account it is connected as. */
-  app.get("/connections", (c) => c.json(connections.list(c.var.person.id)));
+  app.get("/connections", (c) => {
+    void connections.checkDrive(c.var.person.id);
+    return c.json(connections.list(c.var.person.id));
+  });
 
   /** Adds a tool server of the person's own by its address, for their agents to use once they have signed in to it, or at once when it needs no sign-in. */
   app.post("/connections", async (c) => {

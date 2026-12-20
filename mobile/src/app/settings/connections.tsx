@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-nat
 import { Stack, useNavigation, useRouter } from "expo-router";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
 import type { Connected } from "@server/contract";
-import { ACCOUNTS_NOTE, MAC_ONLY, SERVERS_NOTE, connectedAs, connectionGroups, takesAccounts } from "@client/connections";
+import { ACCOUNTS_NOTE, MAC_ONLY, SERVERS_NOTE, connectedAs, connectionGroups, connectionProblem, takesAccounts } from "@client/connections";
 import { BrandLogo } from "@/components/BrandLogo";
 import { FadingText } from "@/components/FadingText";
 import { Rule, Section } from "@/components/Section";
@@ -87,7 +87,7 @@ function AccountsRow({ connected }: { connected: Connected }) {
   const start = () => void connect(connection).catch((reason) => problem("Couldn't connect", reason));
   return (
     <View style={styles.row}>
-      <AppName connected={connected} note={waiting?.status ?? (accounts.length ? undefined : allows)}>
+      <AppName connected={connected} note={waiting?.status ?? (accounts.length ? connectionProblem(connected) : allows)}>
         {waiting ? (
           <Action label="Cancel" spoken={`Cancel signing in to ${name}`} disabled={!waiting.cancel} onPress={() => waiting.cancel?.()} />
         ) : !accounts.length ? (

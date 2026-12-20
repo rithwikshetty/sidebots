@@ -311,6 +311,12 @@ test("multi-account connections, Gmail drafts/triage/attachments, Drive PDF/mult
     await connections.use(person.id, "drive_create", { name: "Notes", content: "# Heading\n**Bold**", kind: "doc" });
     assert.match(seenUploads.at(-1) ?? "", /Content-Type: text\/markdown; charset=UTF-8/);
 
+    const table = { name: "Invoices", content: "Name,Total", kind: "sheet" };
+    assert.match(connections.driveQuestion(person.id, "drive_create", table).question.detail, /Type: Google Sheet/);
+    await connections.use(person.id, "drive_create", table);
+    assert.ok(seenUploads.at(-1)?.includes("application/vnd.google-apps.spreadsheet"));
+    assert.ok(seenUploads.at(-1)?.includes("Content-Type: text/csv"));
+
     // Non-scope 403 does NOT trigger a bogus reconnect hint; real scope 403 DOES include reconnect: true.
     const folderErr = await connections.use(person.id, "drive_create", { name: "Test", content: "hi", folder: "readonly-folder" });
     assert.doesNotMatch(folderErr, /reconnect/);
