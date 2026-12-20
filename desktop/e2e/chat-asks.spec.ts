@@ -18,8 +18,6 @@ const waitingAsk = (server: TestServer, agentId: string) =>
 /** The bubble of the agent's message that holds an ask, by the ask's id. */
 const askRow = (page: Page, ask: Message) => page.locator(`[data-message-id="${ask.id}"]`);
 
-// What each kind of ask keeps behind its button, as the phone words it.
-const DETAIL = { command: "the command", page: "the address", file: "the file", tool: "everything it was given" } as const;
 // What the agent says once it was let do each thing.
 const DONE = { command: "cleared out 14 invoices older than a year", file: "saved the notes to Documents/Taxes", page: "checked the council's page: bins go out on the 27th instead of the 25th", tool: "emailed Hughes & Son about the tap" } as const;
 
@@ -30,15 +28,15 @@ async function chatWith(page: Page, server: TestServer, name = "Echo", provider:
 }
 
 test.describe("asks, one kind at a time", () => {
-  for (const [kind, provider] of [
-    ["command", "claude"],
-    ["command", "codex"],
-    ["file", "claude"],
-    ["file", "codex"],
-    ["page", "claude"],
-    ["tool", "claude"],
+  for (const [kind, provider, label] of [
+    ["command", "claude", /\bcommand\b/i],
+    ["command", "codex", null],
+    ["file", "claude", "View changes"],
+    ["file", "codex", "View changes"],
+    ["page", "claude", /\baddress\b/i],
+    ["tool", "claude", "Details"],
   ] as const) {
-    test(`a ${kind} ask from ${provider === "claude" ? "Claude Code" : "Codex"} shows what it asks, and its detail opens and closes`, async ({ page, server }) => {
+    test(`a ${kind} ask from ${provider === "claude" ? "Claude Code" : "Codex"} ${label ? "opens and closes its extra details" : "shows the full command only once"}`, async ({ page, server }) => {
       const id = await chatWith(page, server, "Echo", provider);
       await sendFromApp(page, `/ask ${kind}`);
       const ask = await waitingAsk(server, id);
@@ -50,18 +48,23 @@ test.describe("asks, one kind at a time", () => {
       const facts = card.locator("p").filter({ has: page.locator("span.text-ink2") });
       await expect(facts).toHaveText(question.facts.map(([label, value]) => `${label}${value}`));
       if (question.why) await expect(card).toContainText(question.why);
+      const answers = askRow(page, ask).getByTestId("ask-answers");
+      await expect(answers.getByRole("button")).toHaveText(["Don't allow", "Allow"]);
       const detail = card.getByTestId("ask-detail");
-      await expect(detail).toHaveText(`Show ${DETAIL[kind]}`);
-      await expect(detail).toHaveAttribute("aria-expanded", "false");
       await expect(card.getByTestId("code-block")).toHaveCount(0);
+      if (!label) {
+        await expect(card.getByText(question.detail, { exact: true })).toHaveCount(1);
+        await expect(detail).toHaveCount(0);
+        return;
+      }
+      await expect(detail).toHaveText(label);
+      await expect(detail).toHaveAttribute("aria-expanded", "false");
       await detail.click();
-      await expect(detail).toHaveText(`Hide ${DETAIL[kind]}`);
       await expect(detail).toHaveAttribute("aria-expanded", "true");
       await expect(card.getByTestId("code-block").locator("pre")).toHaveText(question.detail.replace(/\n$/, ""), { useInnerText: true });
       await detail.click();
+      await expect(detail).toHaveAttribute("aria-expanded", "false");
       await expect(card.getByTestId("code-block")).toHaveCount(0);
-      const answers = askRow(page, ask).getByTestId("ask-answers");
-      await expect(answers.getByRole("button")).toHaveText(["Don't allow", "Allow"]);
     });
   }
 
@@ -277,8 +280,26 @@ test.describe("an ask in an exchange between agents", () => {
   });
 });
 
-test.describe("asks in history", () => {
+test.describe("asks in seeded chats", () => {
   test.use({ world: "seeded" });
+
+  test("a Gmail approval shows the message and recipients before answering and in the reopened receipt", async ({ page, server }) => {
+    const id = await openChat(page, server, "Pip");
+    await sendFromApp(page, "/ask gmail");
+    const card = askRow(page, await waitingAsk(server, id)).getByTestId("ask-card");
+    const body = card.getByTestId("ask-text");
+    const checkMail = async () => {
+      for (const address of ["tester@example.com", "bookings@hughesandson.co.uk", "sam@example.com"]) await expect(card.getByText(address, { exact: true })).toBeVisible();
+      await expect(body).toHaveJSProperty("textContent", "Hi,\n\nCould you come on Thursday morning?");
+      await expect(card.getByTestId("ask-detail")).toHaveCount(0);
+      await expect(card.getByTestId("code-block")).toHaveCount(0);
+    };
+    await checkMail();
+    await card.getByRole("button", { name: "Allow", exact: true }).click();
+    await expect(body).toBeHidden();
+    await card.getByTestId("ask-receipt").click();
+    await checkMail();
+  });
 
   test("asks that ended long ago say how they ended", async ({ page, server }) => {
     const id = await agentId(server, "Atlas");

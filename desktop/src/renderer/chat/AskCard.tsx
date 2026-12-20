@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Cable, Check, ChevronRight, Clock, FilePenLine, Globe, Lightbulb, ListChecks, LockKeyhole, Minus, Plug, Terminal, X } from "lucide-react";
 import { fenced, isSuggestion, type Ask, type AskReply, type Message, type Question } from "@server/contract.ts";
-import { askOutcome } from "@client/messages.ts";
+import { askDetailLabel, askOutcome, askWhy } from "@client/messages.ts";
 import type { Stacked } from "@client/suggestions.ts";
 import { problem } from "../lib/alerts.ts";
 import { cn } from "../lib/cn.ts";
@@ -16,8 +16,6 @@ import { Markdown } from "./Markdown.tsx";
 import { FlowDots } from "./WorkingLine.tsx";
 
 const ICONS = { command: Terminal, page: Globe, file: FilePenLine, tool: Plug, connection: Cable, choice: ListChecks, secret: LockKeyhole, work: Lightbulb };
-// What an ask of each kind keeps behind its button, as the words after "Show" and "Hide". An ask for a connection keeps nothing there.
-const DETAIL = { command: "the command", page: "the address", file: "the file", tool: "everything it was given", connection: "", choice: "details", secret: "details", work: "what it will do" };
 // The two answers under every ask: the one that lets the agent go on is last, in the chat's colour, and the one that doesn't is before it.
 const YES = "min-w-24 bg-chat";
 const NO = "min-w-24 bg-field shadow-none hover:bg-hover active:bg-press";
@@ -25,10 +23,11 @@ const NO = "min-w-24 bg-field shadow-none hover:bg-hover active:bg-press";
 /**
  * What an agent asks to do, and the person's answer to it. While the agent
  * waits, an ask is a raised card framed in the chat's colour: the sort of
- * thing it is, this one in plain words, the facts that matter and the
- * provider's reason for asking, over a row with the thing itself behind a
- * button and the two answers. The agent goes on, or leaves the thing undone,
- * as soon as one is pressed. One that came in while the chat was open, as
+ * thing it is, this one in plain words, the facts that matter, the words of
+ * a message it would send and the provider's reason for asking, over a row
+ * with the two answers and, behind a button, the thing itself when the card
+ * doesn't say it already. The agent goes on, or leaves the thing undone, as
+ * soon as one is pressed. One that came in while the chat was open, as
  * `arriving` says, grows into place under a ring of the chat's colour. Once
  * answered, or left, it is one line that says how it ended and opens to what
  * was asked. A suggestion is a lighter card with a dashed edge, since the
@@ -66,7 +65,8 @@ function Open({ message, question, from, place, arrives }: { message: Message; q
         {place.at} of {place.of}
       </span>
     ) : null;
-  const detail = question.detail ? (
+  const label = askDetailLabel(question, open);
+  const detail = label ? (
     <button
       type="button"
       aria-expanded={open}
@@ -75,13 +75,13 @@ function Open({ message, question, from, place, arrives }: { message: Message; q
       data-testid="ask-detail"
     >
       <ChevronRight aria-hidden className={cn("size-3.5 transition-transform duration-200 ease-out", open && "rotate-90")} strokeWidth={2.25} />
-      {open ? "Hide" : "Show"} {DETAIL[question.kind]}
+      {label}
     </button>
   ) : null;
   const body = (
     <>
       <Facts question={question} />
-      {open ? (
+      {label && open ? (
         <div className="mt-2 animate-fade-in">
           <Markdown text={fenced(question.detail)} />
         </div>
@@ -99,7 +99,7 @@ function Open({ message, question, from, place, arrives }: { message: Message; q
           <span className="mt-0.75 shrink-0 text-chat-ink">{mark}</span>
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline gap-2">
-              <p className="min-w-0 flex-1 text-base font-medium">{question.what}</p>
+              <p className="min-w-0 flex-1 text-base font-medium whitespace-pre-wrap">{question.what}</p>
               {placed}
             </div>
             {body}
@@ -113,7 +113,7 @@ function Open({ message, question, from, place, arrives }: { message: Message; q
     );
   }
   return (
-    <div data-selectable data-testid="ask-card" className={cn("relative w-full max-w-lg rounded-xl border border-chat-line bg-raised px-3.5 pt-3 pb-2.5 shadow-card", arrives && "animate-ask-in")}>
+    <div data-selectable data-testid="ask-card" className={cn("relative w-full max-w-lg rounded-xl border border-chat-line bg-raised px-3.5 pt-3 pb-2.5 wrap-anywhere shadow-card", arrives && "animate-ask-in")}>
       {arrives ? <span aria-hidden className="pointer-events-none absolute -inset-px animate-ask-ring rounded-[inherit] opacity-0" /> : null}
       <div className="flex items-center gap-2">
         <span className={cn("grid size-6 shrink-0 place-items-center rounded-md", logo ? "bg-field" : "bg-chat-wash text-chat-ink")}>{mark}</span>
@@ -128,7 +128,7 @@ function Open({ message, question, from, place, arrives }: { message: Message; q
           {waiting ? <span aria-hidden className="relative mr-0.5 size-1.5 rounded-full bg-chat-ink before:absolute before:inset-0 before:animate-beacon before:rounded-full before:bg-chat-ink" /> : null}
         </span>
       </div>
-      <p className="mt-2 min-w-0 text-message font-semibold">{question.what}</p>
+      <p className="mt-2 min-w-0 text-message font-semibold whitespace-pre-wrap">{question.what}</p>
       {body}
       {waiting ? (
         <div className="-mx-3.5 mt-3 flex flex-wrap items-center gap-2 border-t border-line px-3.5 pt-2.5">
@@ -142,8 +142,9 @@ function Open({ message, question, from, place, arrives }: { message: Message; q
   );
 }
 
-/** The facts of an ask, each label beside its value, and under them the reason for asking. */
+/** The facts of an ask, each label beside its value, under them the words of a message it would send, in a box that scrolls when they are long, and last the reason for asking. */
 function Facts({ question }: { question: Question }) {
+  const why = askWhy(question);
   return (
     <>
       {question.facts.length ? (
@@ -156,7 +157,12 @@ function Facts({ question }: { question: Question }) {
           ))}
         </div>
       ) : null}
-      {question.why ? <p className="mt-1.5 text-sm text-ink2">{question.why}</p> : null}
+      {question.text?.trim() ? (
+        <div className="mt-2 max-h-48 overflow-y-auto rounded-lg border border-line bg-canvas px-3 py-2 text-sm whitespace-pre-wrap" data-testid="ask-text">
+          {question.text}
+        </div>
+      ) : null}
+      {why ? <p className="mt-1.5 text-sm text-ink2">{why}</p> : null}
     </>
   );
 }
@@ -205,7 +211,7 @@ function Receipt({ message, question, ask, from, settling }: { message: Message;
   const written = question.kind === "choice" || question.kind === "secret";
   const Mark = ask === "allowed" ? Check : ask === "refused" ? X : written ? Clock : Minus;
   return (
-    <div data-selectable data-testid="ask-card" data-ask={ask} className={cn("w-full max-w-lg rounded-lg border border-line", settling && "animate-fade-in")}>
+    <div data-selectable data-testid="ask-card" data-ask={ask} className={cn("w-full max-w-lg rounded-lg border border-line wrap-anywhere", settling && "animate-fade-in")}>
       <div className="relative flex min-h-9 items-center gap-2 rounded-[inherit] py-1.5 pr-1.5 pl-2.5 transition-colors hover:bg-hover">
         <span
           aria-hidden
@@ -251,7 +257,7 @@ function Receipt({ message, question, ask, from, settling }: { message: Message;
               </span>
             ) : null}
           </div>
-          <p className="mt-1 text-sm">{question.what}</p>
+          <p className="mt-1 text-sm whitespace-pre-wrap">{question.what}</p>
           <Facts question={question} />
           {answer ? (
             <p className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 text-sm">
@@ -261,7 +267,7 @@ function Receipt({ message, question, ask, from, settling }: { message: Message;
               </span>
             </p>
           ) : null}
-          {question.detail ? (
+          {askDetailLabel(question) ? (
             <div className="mt-2">
               <Markdown text={fenced(question.detail)} />
             </div>

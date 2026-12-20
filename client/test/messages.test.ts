@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { Message } from "../../server/src/contract.ts";
+import type { Message, Question } from "../../server/src/contract.ts";
 import { missingJobId } from "../jobs.ts";
 import { fileKind, fileMeta, soundLength, soundName } from "../files.ts";
-import { askOutcome, continuesRun, foundLine, preview } from "../messages.ts";
+import { askDetailLabel, askOutcome, askWhy, continuesRun, foundLine, preview } from "../messages.ts";
 
 const message = (body: string, attachments: string[] = []): Message => ({
   id: "m-1",
@@ -75,6 +75,36 @@ test("a search preview shows the matching passage for separated words", () => {
   const result = foundLine({ ...message(body), agent: "Ruby" }, "visa melb");
   assert.match(result, /^….*Melbourne rental and visa/);
   assert.ok(result.length < 70);
+});
+
+test("a command shown in full needs no extra button, but a summary keeps the exact command available", () => {
+  const command: Question = { kind: "command", title: "Run a command", what: "npm test", facts: [], detail: "npm test" };
+  assert.equal(askDetailLabel(command), null);
+  assert.equal(askWhy({ ...command, why: "npm test" }), undefined);
+  assert.equal(askWhy({ ...command, why: "Needs network access" }), "Needs network access");
+  for (const detail of ["npm test\nnpm run build", "/bin/zsh -lc 'npm test'", "npm  test"]) {
+    assert.equal(askDetailLabel({ ...command, detail }), "Show the command");
+  }
+});
+
+test("an address or suggestion only opens when there is more to read", () => {
+  const page: Question = { kind: "page", title: "Open a page", what: "example.com", facts: [], detail: "https://example.com/times" };
+  assert.equal(askDetailLabel(page), "Show the address");
+  assert.equal(askDetailLabel({ ...page, what: page.detail }), null);
+  assert.equal(askDetailLabel({ ...page, facts: [["To", page.detail]] }), null);
+  const work: Question = { kind: "work", title: "Suggestion", what: "Check train times", facts: [], detail: "Check train times", why: "Check train times." };
+  assert.equal(askWhy(work), undefined);
+  assert.equal(askDetailLabel(work), null);
+  assert.equal(askDetailLabel({ ...work, detail: "Check train times for Friday" }), "Show what it will do");
+});
+
+test("file reads, edits and tool calls name the extra detail, while an inline email needs no button", () => {
+  const file: Question = { kind: "file", title: "Read a file", what: "plan.md", facts: [], detail: "/tmp/plan.md" };
+  assert.equal(askDetailLabel(file), "Show the file");
+  assert.equal(askDetailLabel({ ...file, detail: "/tmp/plan.md\n\n+Friday" }), "View changes");
+  const mail: Question = { kind: "tool", title: "Gmail", what: "Send “Plans”?", facts: [], detail: "Subject: Plans\n\nSee you" };
+  assert.equal(askDetailLabel(mail), "Details");
+  assert.equal(askDetailLabel({ ...mail, text: "See you" }), null);
 });
 
 test("an ask that handed the browser over says it was handed back or skipped", () => {

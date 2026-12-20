@@ -26,7 +26,7 @@
 //   /slow <seconds>           works that long, with an update halfway, so working and Stop can be seen
 //   /fail [limit|signed-out|key|overloaded]
 //                             the turn fails as the provider would, worded by the provider's own driver
-//   /ask command|file|page|tool
+//   /ask command|file|page|tool|gmail
 //                             asks the person before acting, then says what they chose
 //   /ask twice                two asks in a row
 //   /ask choice               asks a question with two options, which the person can also answer in their own words

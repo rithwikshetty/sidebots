@@ -77,7 +77,7 @@ for (const scheme of ["light", "dark"] as const) {
     await shot("message-markdown-code");
 
     // Asks, in each state.
-    await sendFromApp(page, "/ask command");
+    await sendFromApp(page, "/ask file");
     let ask = await waitingAsk(server, pip);
     await expect(page.locator(`[data-message-id="${ask.id}"]`).getByTestId("ask-answers")).toBeVisible();
     await shot("ask-waiting");

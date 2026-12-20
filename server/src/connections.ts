@@ -1827,10 +1827,8 @@ export function createConnections(
       const kept = resolveAccount(personId, "gmail", requested);
       const showAccount = store.connectionAccounts(personId, "gmail").length > 1 || Boolean(requested);
       if (tool === "gmail_send" || tool === "gmail_draft") {
-        const toList = Array.isArray(input.to) ? input.to.map(String) : [];
-        const ccList = Array.isArray(input.cc) ? input.cc.map(String) : [];
-        const to = toList.join(", ");
-        const cc = ccList.join(", ");
+        const to = Array.isArray(input.to) ? input.to.map(String).join(", ") : "";
+        const cc = Array.isArray(input.cc) ? input.cc.map(String).join(", ") : "";
         let subject = typeof input.subject === "string" ? input.subject : "";
         if (typeof input.answers === "string" && input.answers) {
           const call = await callFor(personId, "gmail", signal, kept.account, checkAllowed);
@@ -1839,20 +1837,12 @@ export function createConnections(
           if (base) subject = base.replace(/^(?!re:)/i, "Re: ");
         }
         const shownSubject = subject || (input.answers ? "Reply" : "(No subject)");
-        const facts: Question["facts"] = [];
-        if (showAccount) facts.push(["From", kept.account]);
-        if (to) facts.push(["To", to.length > 80 ? `${toList.length} recipients · See details` : to]);
-        if (cc) facts.push(["Cc", cc.length > 80 ? `${ccList.length} copied · See details` : cc]);
-        const detail = [
-          `From: ${kept.account}`,
-          `To: ${to || "(none)"}`,
-          ...(cc ? [`Cc: ${cc}`] : []),
-          `Subject: ${shownSubject}`,
-          "",
-          typeof input.body === "string" ? input.body : "",
-        ].join("\n");
+        const text = typeof input.body === "string" ? input.body : "";
+        const facts: Question["facts"] = [["From", kept.account], ["To", to || "(none)"]];
+        if (cc) facts.push(["Cc", cc]);
+        const detail = [...facts.map(([label, value]) => `${label}: ${value}`), `Subject: ${shownSubject}`, "", text].join("\n");
         const verb = tool === "gmail_draft" ? "Save draft" : "Send";
-        return { account: kept.account, question: { kind: "tool", title: CONNECTIONS.gmail.name, what: `${verb} “${shownSubject}”?`, facts, detail } };
+        return { account: kept.account, question: { kind: "tool", title: CONNECTIONS.gmail.name, what: `${verb} “${shownSubject}”?`, facts, detail, text } };
       }
       if (input.trash && hasOtherGmailMods(input as Record<string, never>)) {
         throw new Told("Don't combine trash with other modifications.");
