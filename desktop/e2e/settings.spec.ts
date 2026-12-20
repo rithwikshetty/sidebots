@@ -27,11 +27,11 @@ async function openSettings(page: Page, section?: "usage" | "connections" | "com
   if (section) await expect(page.getByTestId(`settings-body-${section}`)).toBeVisible();
 }
 
-/** Comes back from the sign-in the app opened, as a person who declined it in the browser. */
-async function declineSignIn(app: ElectronApplication): Promise<void> {
+/** Comes back from the sign-in the app opened with an error: `access_denied` when the person declined it on the provider's page. */
+async function refuseSignIn(app: ElectronApplication, error: string): Promise<void> {
   const opened = await app.evaluate(() => (globalThis as { e2e?: { opened: string[] } }).e2e!.opened);
   const signIn = [...opened].reverse().map((url) => new URL(url)).find((url) => url.searchParams.has("redirect_uri"))!;
-  const back = `${signIn.searchParams.get("redirect_uri")}?state=${signIn.searchParams.get("state")}&error=access_denied`;
+  const back = `${signIn.searchParams.get("redirect_uri")}?state=${signIn.searchParams.get("state")}&error=${error}`;
   await app.evaluate(({ app: electronApp }, address) => void electronApp.emit("open-url", { preventDefault: () => undefined }, address), back);
 }
 
@@ -269,12 +269,23 @@ test.describe("Connections", () => {
     await expect(row).toContainText(CONNECTIONS.calendar.allows);
   });
 
+  test("declining on the provider's page goes back to Connect and says nothing went wrong", async ({ page, electronApp, mainCalls }) => {
+    await openSettings(page, "connections");
+    const row = page.getByTestId("connection-calendar");
+    await row.getByRole("button", { name: "Connect Google Calendar" }).click();
+    await expect.poll(async () => (await mainCalls()).opened.length).toBe(1);
+    await refuseSignIn(electronApp, "access_denied");
+    await expect(row.getByRole("button", { name: "Connect Google Calendar" })).toBeEnabled();
+    await expect(row).toContainText(CONNECTIONS.calendar.allows);
+    await expect(page.getByTestId("toast")).toHaveCount(0);
+  });
+
   test("a sign-in that fails says Couldn't connect, with the reason, and the app stays unconnected", async ({ page, server, electronApp, mainCalls }) => {
     await openSettings(page, "connections");
     const row = page.getByTestId("connection-calendar");
     await row.getByRole("button", { name: "Connect Google Calendar" }).click();
     await expect.poll(async () => (await mainCalls()).opened.length).toBe(1);
-    await declineSignIn(electronApp);
+    await refuseSignIn(electronApp, "server_error");
     const toast = page.getByTestId("toast");
     await expect(toast).toContainText("Couldn't connect");
     await expect(toast).toContainText("Google didn't sign you in.");
