@@ -302,7 +302,7 @@ test("a thread is given the tool servers of the person's connections as it start
       "memories.generate_memories": false,
       "features.apps": false,
       "apps.connector_947e0d954944416db111db556030eea6.enabled": false,
-      mcp_servers: { notion: { url: "http://127.0.0.1:1/notion/one", http_headers: { Authorization: "Bearer pass" } } },
+      mcp_servers: { notion: { url: "http://127.0.0.1:1/notion/one", tool_timeout_sec: 1860, http_headers: { Authorization: "Bearer pass" } } },
     });
   }
 });
@@ -444,7 +444,7 @@ test("unmanaged MCP servers from config/read are disabled in a nested mcp_server
     "foo.bar": { enabled: false },
     "@scope/srv": { enabled: false },
     "my server": { enabled: false },
-    sidebots_sidebots_notion: { url: "http://127.0.0.1:1/notion/one", http_headers: { Authorization: "Bearer tok" } },
+    sidebots_sidebots_notion: { url: "http://127.0.0.1:1/notion/one", tool_timeout_sec: 1860, http_headers: { Authorization: "Bearer tok" } },
   });
 
   // Replacing the Notion workspace mid-turn also aborts Codex so the previous workspace token is dropped.
