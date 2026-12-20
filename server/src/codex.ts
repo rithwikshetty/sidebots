@@ -460,7 +460,10 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
         seen([item.clientId]);
       }
       // What the agent says as it works is not its answer.
-      if (item.type === "agentMessage" && item.phase !== "commentary") answer = item.text ?? "";
+      if (item.type === "agentMessage") {
+        if (item.phase === "commentary") turn.sendUpdate?.(item.text ?? "", true);
+        else answer = item.text ?? "";
+      }
       if (item.type === "contextCompaction") compacted();
     });
     onTurn<{ threadId: string; turn: Ended }>("turn/completed", ({ turn: ended }) => {
