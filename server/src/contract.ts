@@ -833,6 +833,36 @@ function monthlyDate(month: Date, on: NonNullable<CustomSchedule["on"]>, weekend
   return date;
 }
 
+const clocks = new Map<string, Intl.DateTimeFormat>();
+
+export function clockInZone(zone: string) {
+  let format = clocks.get(zone);
+  if (!format) {
+    try {
+      format = new Intl.DateTimeFormat("en-US", { timeZone: zone, hour12: false, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" });
+    } catch {
+      return;
+    }
+    clocks.set(zone, format);
+  }
+  const parts = (at: number) => Object.fromEntries(format.formatToParts(at).map(({ type, value }) => [type, Number(value)]));
+  const offset = (at: number) => {
+    const p = parts(at);
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute) - at;
+  };
+  return {
+    parts,
+    instant(wall: number) {
+      const earlier = offset(wall - 86_400_000);
+      const candidate = wall - earlier;
+      const actual = offset(candidate);
+      if (actual === earlier) return candidate;
+      const adjusted = wall - actual;
+      return offset(adjusted) === actual ? adjusted : candidate;
+    },
+  };
+}
+
 export type ScheduleClock = {
   day: (at: number) => Date;
   at: (day: Date, hours: number, minutes: number) => number;

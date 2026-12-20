@@ -12,7 +12,7 @@ import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
 import { calendarQuestion as appleCalendarQuestion, localEventTime, runCalendar as nativeCalendar, type CalendarRunner, type GoogleBusy, type Interval } from "./apple-calendar.ts";
 import { APPLE_TOOLS, appleQuestion as buildAppleQuestion, extractPdfText, isMac, probeLocalAccess, runOsascript, type JxaRunner, type LocalConnection } from "./apple.ts";
-import { CONNECTIONS, SERVER_LOGO, SERVER_NAME_CHARS, SIGN_IN, SIGN_IN_MS, SIGN_IN_REDIRECT, isServer, signInReply, type Connected, type Connection, type ConnectionId, type Question, type ServerId, type SignIn } from "./contract.ts";
+import { CONNECTIONS, SERVER_LOGO, SERVER_NAME_CHARS, SIGN_IN, SIGN_IN_MS, SIGN_IN_REDIRECT, clockInZone, isServer, signInReply, type Connected, type Connection, type ConnectionId, type Question, type ServerId, type SignIn } from "./contract.ts";
 import { createGateway, discover, greet, publicAddress, reachPublic, register, type Reach } from "./mcp.ts";
 import type { Store, ConditionCheck, Device, Kept, McpServer } from "./store.ts";
 
@@ -303,7 +303,7 @@ function scopeHint(connection: "gmail" | "drive", error: unknown): never {
 const CALENDAR = "https://www.googleapis.com/calendar/v3";
 const EVENTS_MOST = 50;
 const NOTES_CHARS = 300;
-type Calendar = { id: string; summary?: string; summaryOverride?: string; primary?: boolean; selected?: boolean; accessRole?: string };
+type Calendar = { id: string; timeZone?: string; summary?: string; summaryOverride?: string; primary?: boolean; selected?: boolean; accessRole?: string };
 const nameOf = (calendar: Calendar) => calendar.summaryOverride ?? calendar.summary ?? "(No name)";
 const readOnly = (calendar: Calendar) => calendar.accessRole === "reader" || calendar.accessRole === "freeBusyReader";
 const OWN: Calendar = { id: "primary", primary: true };
@@ -425,13 +425,20 @@ async function googleBusyTimes(call: Call, calendar: string, range: Interval) {
   const on = (await calendarsOf(call)).find((each) => each.id === calendar);
   if (!on) throw new Error("Missing calendar.");
   const query = new URLSearchParams({
-    timeMin: new Date(range.start).toISOString(), timeMax: new Date(range.end).toISOString(), timeZone: zone(),
-    singleEvents: "true", maxResults: "2500", fields: "nextPageToken,items(start,end,transparency,status,attendees(self,responseStatus))",
+    timeMin: new Date(range.start).toISOString(), timeMax: new Date(range.end).toISOString(),
+    singleEvents: "true", maxResults: "2500", fields: "nextPageToken,timeZone,items(start,end,transparency,status,attendees(self,responseStatus))",
   });
-  const page = await call<{ items?: (Event & { transparency?: string; status?: string })[]; nextPageToken?: string }>(`${eventsOf(on)}?${query}`);
+  const page = await call<{ timeZone?: string; items?: (Event & { transparency?: string; status?: string })[]; nextPageToken?: string }>(`${eventsOf(on)}?${query}`);
   if (page.nextPageToken || !page.items) throw new Error("Incomplete calendar.");
+  const timeZone = on.timeZone ?? page.timeZone;
+  const clock = timeZone && clockInZone(timeZone);
+  const boundary = (moment?: Moment) => {
+    if (moment?.dateTime) return Date.parse(moment.dateTime);
+    if (!moment?.date || !clock) throw new Error("Missing all-day date or calendar time zone.");
+    return clock.instant(Date.parse(moment.date));
+  };
   return page.items.filter((item) => item.transparency !== "transparent" && item.status !== "cancelled" && !declined(item))
-    .map((item) => ({ start: starts(item), end: Date.parse(item.end?.dateTime ?? `${item.end?.date}T00:00`) }));
+    .map((item) => ({ start: boundary(item.start), end: boundary(item.end) }));
 }
 
 const EVENT_PARTS = {
@@ -1617,23 +1624,27 @@ export function createConnections(
           return `${meta.name} isn't turned on yet. The person can turn it on under Settings → Connections.`;
         }
         try {
-          const denied = () => context.checkAllowed?.() || (!store.connection(personId, appleTool.connection) ? "Apple Calendar was turned off." : null);
+          const denied = () => context.checkAllowed?.(appleTool.connection) || (!store.connection(personId, appleTool.connection) ? "Apple Calendar was turned off." : null);
           const calendar: CalendarRunner = async (request, signal) => {
             const reason = denied();
             if (reason) throw new Error(reason);
-            const result = await runCalendar(request, signal);
-            if (denied()) throw new Error("Calendar access changed. Check the result before retrying.");
-            return result;
+            return runCalendar(request, signal);
           };
+          const googleAccounts = new Set<string>();
           const googleBusy: GoogleBusy = async ({ account, calendar }, range) => {
             const refused = () => denied() || context.checkAllowed?.("calendar") || null;
             if (refused()) throw new Error("Calendar access denied.");
             const call = await callFor(personId, "calendar", context.signal, account, refused);
             const times = await googleBusyTimes(call, calendar, range);
-            if (refused()) throw new Error("Calendar access changed.");
+            googleAccounts.add(call.account);
             return times;
           };
-          return await appleTool.run(input as never, { runJxa, runCalendar: calendar, googleBusy }, context.signal);
+          const result = await appleTool.run(input as never, { runJxa, runCalendar: calendar, googleBusy }, context.signal);
+          if (appleTool.connection === "apple_calendar" && denied()) throw new Error("Calendar access changed. Check the result before retrying.");
+          for (const account of googleAccounts) {
+            if (context.checkAllowed?.("calendar") || !store.connection(personId, "calendar", account)) throw new Error("Google Calendar access changed. Discarded availability.");
+          }
+          return result;
         } catch (error) {
           return `${meta.name} failed: ${error instanceof Error ? error.message : String(error)}`;
         }

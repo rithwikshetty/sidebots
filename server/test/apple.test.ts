@@ -886,3 +886,72 @@ test("availability combines only selected calendars, clips and merges busy times
   partial = true;
   assert.deepEqual(JSON.parse(await check([google])).missingSelections, [1]);
 });
+
+test("availability discards earlier busy times when access changes during a later read", async (t) => {
+  const { store, person, cleanup } = makeTempStore();
+  t.after(() => { store.close(); cleanup(); });
+  const apple = { provider: "apple", account: "s1", calendar: "c1" };
+  const google = { provider: "google", account: "work@example.com", calendar: "g1" };
+  const from = "2026-12-02T09:00:00Z";
+  const to = "2026-12-02T18:00:00Z";
+  let reads = 0;
+  let revoke: () => void;
+  let denied = "";
+  const connections = createConnections(store, {}, async (url) => {
+    if (String(url).includes("calendarList")) return Response.json({ items: [{ id: "g1" }] });
+    if (++reads === 2) revoke();
+    return Response.json({ items: [{ start: { dateTime: from }, end: { dateTime: to } }] });
+  }, Date.now, {
+    isMac: () => true,
+    runCalendar: async ({ action }) => {
+      if (action === "probe") return {};
+      if (++reads === 2) revoke();
+      return { busy: [{ start: Date.parse(from), end: Date.parse(to) }] };
+    },
+  });
+  const check = async (calendars: typeof apple[], onSecondRead: () => void) => {
+    denied = "";
+    reads = 0;
+    revoke = onSecondRead;
+    const result = await connections.use(person.id, "apple_calendar_availability", { from, to, calendars }, {
+      checkAllowed: (connection = "apple_calendar") => connection === denied ? "Revoked" : null,
+    });
+    assert.equal(reads, 2);
+    assert.doesNotMatch(result, /09:00|18:00|example.com/);
+    assert.match(result, /access changed/i);
+  };
+  await connections.setLocal(person.id, "apple_calendar", true);
+  store.setConnection(person.id, "calendar", { account: google.account, token: "test", expires: null });
+  store.setConnection(person.id, "calendar", { account: "other@example.com", token: "other", expires: null });
+  const second = { ...apple, calendar: "c2" };
+  await check([google, second], () => { denied = "calendar"; });
+  await check([google, second], () => store.setConnection(person.id, "calendar", null, google.account));
+  await check([apple, { ...google, account: "other@example.com" }], () => { denied = "apple_calendar"; });
+  await check([apple, second], () => store.setConnection(person.id, "apple_calendar", null));
+});
+
+test("Google all-day availability follows the source calendar's midnight and daylight saving boundaries", async (t) => {
+  const { store, person, cleanup } = makeTempStore();
+  t.after(() => { store.close(); cleanup(); });
+  const google = { provider: "google", account: "work@example.com", calendar: "g1" };
+  store.setConnection(person.id, "calendar", { account: google.account, token: "test", expires: null });
+  let timeZone: string | undefined = "America/Los_Angeles";
+  let day = "2026-12-01";
+  let next = "2026-12-02";
+  const connections = createConnections(store, {}, async (url) => {
+    if (String(url).includes("calendarList")) return Response.json({ items: [{ id: "g1", timeZone }] });
+    return Response.json({ items: [{ start: { date: day }, end: { date: next } }] });
+  }, Date.now, { isMac: () => true, runCalendar: async () => ({}) });
+  await connections.setLocal(person.id, "apple_calendar", true);
+  const check = async (from: string, to: string) => JSON.parse(await connections.use(person.id, "apple_calendar_availability", { from, to, calendars: [google] }));
+  const morning = await check("2026-12-02T09:00+05:30", "2026-12-02T15:00+05:30");
+  assert.deepEqual(morning.busy, [{ start: "2026-12-02T03:30:00.000Z", end: "2026-12-02T08:00:00.000Z" }]);
+  day = "2026-03-08";
+  next = "2026-03-09";
+  const spring = await check("2026-03-08T00:00Z", "2026-03-10T00:00Z");
+  assert.deepEqual(spring.busy, [{ start: "2026-03-08T08:00:00.000Z", end: "2026-03-09T07:00:00.000Z" }]);
+  timeZone = undefined;
+  const unknown = await check("2026-03-08T00:00Z", "2026-03-10T00:00Z");
+  assert.deepEqual(unknown.missingSelections, [1]);
+  assert.deepEqual(unknown.busy, []);
+});
