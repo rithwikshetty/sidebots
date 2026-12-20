@@ -157,6 +157,30 @@ private let agents = """
     #expect(!capture.message.fromWhatsApp)
   }
 
+  @Test func keepsWhatsAppArchiveWhenTheServerOnlyAcceptsOrdinaryMessages() async throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try Data("synthetic archive".utf8).write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let client = SidebotsClient(origin: URL(string: "http://127.0.0.1:1")!, key: "k", session: Stub.session)
+    var message = Outgoing()
+    message.files = [SharedFile(url: file, name: "WhatsApp Chat - Sam.ZIP")]
+    nonisolated(unsafe) var paths: [String] = []
+    Stub.answer = { request, _ in
+      let path = request.url!.path
+      paths.append(path)
+      return path == "/agents/a/messages" ? (201, "{}") : (404, "Not found")
+    }
+    let refusal = await #expect(throws: Refused.self) { try await client.send(message, to: "a") }
+    #expect(refusal?.words.contains("Update Sidebots") == true)
+    #expect(paths == ["/agents/a/messages/whatsapp"])
+    Stub.answer = { request, body in
+      #expect(request.url!.path == "/agents/a/messages/whatsapp")
+      #expect(body.contains("synthetic archive"))
+      return (201, "{}")
+    }
+    try await client.send(message, to: "a")
+  }
+
   @Test func leavesAPasswordAndAFolderAlone() throws {
     let capture = capture()
     board.clearContents()

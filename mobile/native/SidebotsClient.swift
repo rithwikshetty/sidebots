@@ -35,11 +35,16 @@ struct SidebotsClient: Sendable {
     let form = FileManager.default.temporaryDirectory.appending(path: boundary)
     defer { try? FileManager.default.removeItem(at: form) }
     try message.write(to: form, boundary: boundary, sendId: message.sendId(to: agentId))
-    var request = request("agents/\(agentId)/messages")
+    let path = "agents/\(agentId)/messages"
+    var request = request(message.hasWhatsAppArchive ? path + "/whatsapp" : path)
     request.httpMethod = "POST"
     request.timeoutInterval = 120
     request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-    _ = try await answer(to: request, uploading: form)
+    do {
+      _ = try await answer(to: request, uploading: form)
+    } catch let error as Refused where message.hasWhatsAppArchive && error.status == 404 {
+      throw Refused(status: 404, words: "Can't import the WhatsApp ZIP. Update Sidebots on your computer or share the chat .txt file.")
+    }
   }
 
   /// Answers one ask of an agent's. The server refuses an ask that no longer waits.
@@ -161,7 +166,7 @@ struct Outgoing: Equatable, Sendable {
     set { whatsAppChoice = newValue }
   }
 
-  var hasWhatsAppArchive: Bool { fromWhatsApp && files.contains { $0.url.pathExtension.lowercased() == "zip" } }
+  var hasWhatsAppArchive: Bool { fromWhatsApp && files.contains { $0.name.lowercased().hasSuffix(".zip") } }
 
   var body: String {
     let note = note.trimmingCharacters(in: .whitespacesAndNewlines)

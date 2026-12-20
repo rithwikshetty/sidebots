@@ -9,7 +9,7 @@ enum SharedItems {
   /// The longest side a photo is sent at, which the extension can convert in the little memory it has.
   private static let longestSide = 4096
 
-  static func read(_ items: [NSExtensionItem], into folder: URL) async -> (clips: [String], files: [SharedFile]) {
+  static func read(_ items: [NSExtensionItem], into folder: URL) async -> (clips: [String], files: [SharedFile])? {
     var clips: [String] = []
     var files: [SharedFile] = []
     for item in items {
@@ -18,7 +18,7 @@ enum SharedItems {
         switch await read(provider, into: folder) {
         case .clip(let text): clips.append(text)
         case .file(let file): files.append(file)
-        case nil: break
+        case nil: return nil
         }
       }
       if let caption = item.attributedContentText?.string, !caption.isEmpty, !clips[start...].contains(caption) {
@@ -32,31 +32,42 @@ enum SharedItems {
     let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
     let suggested = provider.suggestedName
     let document = types.first { $0.conforms(to: .pdf) || $0.conforms(to: .image) || $0.conforms(to: .zip) }
-    let textFile = suggested?.lowercased().hasSuffix(".txt") == true
-    let inline = types.first { $0 == .fileURL } ?? types.first { $0 == .url || (!textFile && $0.conforms(to: .plainText)) }
-    if document == nil, let type = inline {
-      return await withCheckedContinuation { done in
-        provider.loadItem(forTypeIdentifier: type.identifier) { item, _ in
-          let data = item as? Data ?? (item as? String).map { Data($0.utf8) }
-          let linkURL = type.conforms(to: .url) ? data.flatMap { URL(dataRepresentation: $0, relativeTo: nil) } : nil
-          if let url = item as? URL ?? linkURL {
-            if url.isFileURL {
-              done.resume(returning: (try? keep(url, named: suggested, .data, folder)).map(SharedItems.file))
-            } else {
-              done.resume(returning: .clip(url.absoluteString))
-            }
-          } else if let data, type.conforms(to: .plainText) {
-            done.resume(returning: .clip(String(decoding: data, as: UTF8.self)))
-          } else {
-            done.resume(returning: nil)
-          }
-        }
+    let link = types.first { $0 == .fileURL } ?? types.first { $0 == .url }
+    let text = suggested?.lowercased().hasSuffix(".txt") == true ? nil : types.first { $0.conforms(to: .plainText) }
+    if document == nil, let type = link ?? text {
+      let item = await inline(provider, type, folder)
+      if type == .url, let text, case .clip(let value) = item, let url = URL(string: value), url.host == nil, url.path.first?.isWhitespace == true {
+        return await inline(provider, text, folder)
       }
+      return item
     }
     guard let type = document ?? types.first(where: { $0.conforms(to: .data) }) else { return nil }
     return await withCheckedContinuation { done in
-      _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { lent, _ in
+      _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { lent, error in
+        guard error == nil else { return done.resume(returning: nil) }
         done.resume(returning: lent.flatMap { try? keep($0, named: suggested, type, folder) }.map(SharedItems.file))
+      }
+    }
+  }
+
+  private static func inline(_ provider: NSItemProvider, _ type: UTType, _ folder: URL) async -> SharedItems? {
+    let suggested = provider.suggestedName
+    return await withCheckedContinuation { done in
+      provider.loadItem(forTypeIdentifier: type.identifier) { item, error in
+        guard error == nil else { return done.resume(returning: nil) }
+        let data = item as? Data ?? (item as? String).map { Data($0.utf8) }
+        let linkURL = type.conforms(to: .url) ? data.flatMap { URL(dataRepresentation: $0, relativeTo: nil) } : nil
+        if let url = item as? URL ?? linkURL {
+          if url.isFileURL {
+            done.resume(returning: (try? keep(url, named: suggested, .data, folder)).map(SharedItems.file))
+          } else {
+            done.resume(returning: .clip(url.absoluteString))
+          }
+        } else if let data, type.conforms(to: .plainText) {
+          done.resume(returning: .clip(String(decoding: data, as: UTF8.self)))
+        } else {
+          done.resume(returning: nil)
+        }
       }
     }
   }

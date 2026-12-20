@@ -2802,12 +2802,12 @@ test("a WhatsApp share keeps just the transcript and separate files with the cho
   const post = async (archive: File) => {
     const form = new FormData();
     form.append("body", "Shared from WhatsApp\n\n> @Cog see this");
-    form.append("source", "whatsapp");
     form.append("sendId", "capture");
     form.append("files", new File(["image"], "sample.png"));
     form.append("files", archive);
-    return app.request(`/agents/${mochi.id}/messages`, { method: "POST", headers: phoneOf(ME), body: form });
+    return app.request(`/agents/${mochi.id}/messages/whatsapp`, { method: "POST", headers: phoneOf(ME), body: form });
   };
+  assert.equal((await post(new File(["wrong type"], "chat.pdf"))).status, 400);
   assert.equal((await post(new File(["broken"], "chat.zip"))).status, 400);
   assert.deepEqual(await chat(mochi.id), []);
   assert.deepEqual(readdirSync(join(store.agentHome(mochi.id), "attachments")), []);

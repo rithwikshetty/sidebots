@@ -92,6 +92,7 @@ struct ShareView: View {
   private var pose: AvatarPose {
     if share.problem != nil { return .failed }
     switch share.stage {
+    case .unreadable: return .failed
     case .reading, .writing: return .resting
     case .sending: return .working
     case .sent: return .replied
@@ -154,7 +155,7 @@ struct ShareView: View {
   private var label: String {
     let name = share.agent?.name ?? "an agent"
     switch share.stage {
-    case .reading, .writing: return "Send to \(name)"
+    case .reading, .unreadable, .writing: return "Send to \(name)"
     case .sending: return "Sending…"
     case .sent: return "Sent to \(name)"
     }

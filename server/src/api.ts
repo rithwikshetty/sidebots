@@ -392,7 +392,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
    * A browser writes each line break in a form's text as CRLF, and the text
    * is kept with plain newlines whichever app sent it.
    */
-  app.post("/agents/:id/messages", bodyLimit({ maxSize: MESSAGE_BYTES }), async (c) => {
+  app.on("POST", ["/agents/:id/messages", "/agents/:id/messages/whatsapp"], bodyLimit({ maxSize: MESSAGE_BYTES }), async (c) => {
     const agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent) return c.json({ error: "No such agent." }, 404);
     const json = c.req.header("Content-Type")?.startsWith("application/json");
@@ -405,9 +405,10 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     const uploads = await Promise.all(files.map(async (file) => ({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) })));
     const sent = sendId && store.sentMessage(agent.id, sendId);
     if (sent) return c.json(sent);
-    if (form.source === "whatsapp") {
+    const importing = c.req.path.endsWith("/whatsapp");
+    if (importing || form.source === "whatsapp") {
       const archives = uploads.filter(({ name }) => /\.zip$/i.test(name));
-      if (archives.length > 1) return c.json({ error: "Share one WhatsApp export at a time." }, 400);
+      if (archives.length > 1 || (importing && !archives.length)) return c.json({ error: "Share one WhatsApp export at a time." }, 400);
       const archive = archives[0];
       if (archive) {
         const transcript = whatsAppTranscript(archive.bytes);
