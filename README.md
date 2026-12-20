@@ -288,6 +288,8 @@ Enable the Gmail, Google Calendar and Google Drive APIs. Add `gmail.modify`, `gm
 
 In Gmail, agents can search, read, draft replies, archive/label/triage messages, send mail and download attachments to their folder. In Google Drive, agents search your files and shared drives, read Google Docs as Markdown, read any tab of a Google Sheet, read Google Slides, extract text from PDFs on a Mac, download files locally and create Docs, text or CSV files.
 
+Sidebots asks before a connected tool makes a change, including calendar edits through Notion. Known Notion lookups can run in the background. Each tool call on a server you add yourself needs your approval, including reads.
+
 Notion's tools are Notion's own. Notion runs a server that gives them, as [MCP](https://modelcontextprotocol.io), and Sidebots connects Claude Code or Codex to that server under your sign-in, so your agents have whichever tools Notion offers that day. A sign-in to Notion names no client id that Notion handed out. It names the address of a file, [sidebots.app/oauth-client.json](https://sidebots.app/oauth-client.json), which says what Sidebots is and where a sign-in may come back to, and Notion reads the file. Your own build signs in with the same file.
 
 ### Tool servers you add
@@ -322,7 +324,7 @@ A provider is a program that runs agents: Claude Code or Codex. Each agent runs 
 
 - An entry in `PROVIDERS` in `server/src/contract.ts`, with the name the apps show, the logo of whoever makes its models, its models and levels of effort, its models with a fast mode, and the file its agents read their instructions from. Both apps use this list as a fallback when the account has no cached or live catalog.
 - An entry in `PROGRAMS` in `server/src/programs.ts`, with the command a terminal runs it by, the oldest version its driver works with, its maker's installer, its config folder, and its commands to sign in and to say whether it is signed in.
-- A driver, the module that runs a turn on the program: `server/src/claude.ts` is Claude Code's and `server/src/codex.ts` is Codex's. It hands the program the agent's tools from `toolsFor` in `server/src/runner.ts` and the tool servers of the person's connections, has a tool that acts as the person outside the machine judged by the program's safety check or allowed by the person first, says what the session has cost, says where the limits of the person's plan stand as a turn runs and when it is asked, ends a turn the person stops with its session kept, puts the program's failures in words for the person, and removes the program's sessions when an agent is deleted. `server/src/main.ts` passes each driver to the queue.
+- A driver, the module that runs a turn on the program: `server/src/claude.ts` is Claude Code's and `server/src/codex.ts` is Codex's. It hands the program the agent's tools from `toolsFor` in `server/src/runner.ts` and the tool servers of the person's connections, asks the person before a connected tool acts on their behalf, says what the session has cost, says where the limits of the person's plan stand as a turn runs and when it is asked, ends a turn the person stops with its session kept, puts the program's failures in words for the person, and removes the program's sessions when an agent is deleted. `server/src/main.ts` passes each driver to the queue.
 
 The Mac app sets a person up on either, which takes a few lines in `mac/Sources/Provider.swift`: the app's words for the provider, and how its sign-in reads.
 
