@@ -235,7 +235,7 @@ const HELP = `I'm a scripted agent for trying Sidebots. I understand:
 - \`/long\`: a long markdown reply
 - \`/slow <seconds>\`: work that long, with an update halfway
 - \`/fail [limit|signed-out|key|overloaded]\`: fail as the provider would
-- \`/ask command|file|page|tool|twice\`: ask before acting
+- \`/ask command|file|page|tool|gmail|twice\`: ask before acting
 - \`/ask choice\`: ask a question with options
 - \`/connect gmail|calendar|notion\`: ask for a connection
 - \`/suggest\`: offer three pieces of work
@@ -353,6 +353,10 @@ export function createScript(store: Store, { pause, actions, clock }: { pause: (
           await wait(pause() / 2);
           const second = await turn.ask(askFor("tool", agent.provider, turn.cwd), turn.stop.signal);
           return `${afterAsk("command", first)} Then: ${afterAsk("tool", second).replace(/^./, (letter) => letter.toLowerCase())}`;
+        }
+        if (argument === "gmail") {
+          const mail = { to: ["bookings@hughesandson.co.uk"], cc: ["sam@example.com"], subject: "Dripping kitchen tap", body: "Hi,\n\nCould you come on Thursday morning?" };
+          return afterAsk("tool", await turn.askTool("gmail_send", mail, turn.stop.signal));
         }
         if (argument === "choice") {
           await wait(pause());

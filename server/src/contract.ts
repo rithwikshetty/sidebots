@@ -34,7 +34,9 @@ export type AskReply = boolean | { choice: string } | { secret: string };
  * agent's own account of what it does. `facts` are the short details that
  * matter, each a label and its value, as where a file is or who an email
  * goes to. `detail` is the thing itself, such as the command or the change,
- * which Allow lets happen in full. `why` is the provider's reason for not
+ * which Allow lets happen in full. `text` is what a message the ask would
+ * send says, as an email's own words: the card shows it under the facts,
+ * which then say the rest of the detail. `why` is the provider's reason for not
  * deciding this one by itself. An agent that needs one of the person's apps
  * asks for it the same way: the `kind` is `connection`, `connection` is the
  * app, and the person says yes by signing in to it. An agent that offers to
@@ -53,6 +55,7 @@ export type Question = {
   what: string;
   facts: [label: string, value: string][];
   detail: string;
+  text?: string;
   why?: string;
   recovery?: boolean;
   connection?: Connection;

@@ -1,6 +1,6 @@
 import { WORK } from "./suggestions.ts";
 import { sameDay } from "./time.ts";
-import { isSuggestion, oneLine, type Ask, type Found, type Message } from "../server/src/contract.ts";
+import { isSuggestion, oneLine, type Ask, type Found, type Message, type Question } from "../server/src/contract.ts";
 
 // How much of a found message shows before the words that matched.
 const SNIPPET_LEAD = 24;
@@ -39,6 +39,29 @@ export function askOutcome(message: Message, ask: Exclude<Ask, "waiting">): stri
   if (question?.takeover) return { allowed: "Handed back", refused: "Skipped", unanswered: "Not answered" }[ask];
   if (question?.connection) return ask === "allowed" ? "Connected" : "Not connected";
   return { allowed: "Allowed", refused: "Not allowed", unanswered: "Not answered" }[ask];
+}
+
+export function askWhy({ what, why }: Question): string | undefined {
+  const reason = why?.trim();
+  return reason && reason !== what.trim() && reason !== `${what.trim()}.` ? reason : undefined;
+}
+
+export function askDetailLabel({ kind, what, facts, detail, text, why }: Question, open = false): string | null {
+  if (!detail || text !== undefined || detail === what) return null;
+  if (kind === "command") return open ? "Hide the command" : "Show the command";
+  if (kind === "page") {
+    if (facts.some(([, value]) => value === detail)) return null;
+    return open ? "Hide the address" : "Show the address";
+  }
+  if (kind === "work") {
+    if (detail === why) return null;
+    return open ? "Hide what it will do" : "Show what it will do";
+  }
+  if (kind === "file") {
+    if (detail.includes("\n")) return open ? "Hide changes" : "View changes";
+    return open ? "Hide the file" : "Show the file";
+  }
+  return "Details";
 }
 
 /**

@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import Animated, { Easing, ReduceMotion, interpolate, useAnimatedStyle, useSharedValue, withDelay, withRepeat, withTiming } from "react-native-reanimated";
 import { Cable, Check, ChevronRight, Clock, FilePenLine, Globe, Lightbulb, ListChecks, LockKeyhole, Minus, Plug, Terminal, X } from "lucide-react-native";
 import { fenced, isSuggestion, type Ask, type AskReply, type Message, type Question } from "@server/contract";
-import { askOutcome } from "@client/messages";
+import { askDetailLabel, askOutcome, askWhy } from "@client/messages";
 import type { Stacked } from "@client/suggestions";
 import { AvatarView } from "@/components/AvatarView";
 import { BrandLogo } from "@/components/BrandLogo";
@@ -17,8 +17,6 @@ import { answerAsk, connect, useAgent, useConnections } from "@/lib/state";
 import { type Theme, useTheme } from "@/lib/theme";
 
 const ICONS = { command: Terminal, page: Globe, file: FilePenLine, tool: Plug, connection: Cable, choice: ListChecks, secret: LockKeyhole, work: Lightbulb };
-// What an ask of each kind keeps behind its tap, as the words after "Show" and "Hide". An ask for a connection keeps nothing there.
-const DETAIL = { command: "the command", page: "the address", file: "the file", tool: "everything it was given", connection: "", choice: "details", secret: "details", work: "what it will do" };
 // The ring that spreads from an ask as it comes in, and the one the dot on a waiting ask sends out.
 const RING = { duration: 900, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.System } as const;
 const RING_AFTER_MS = 160;
@@ -28,8 +26,9 @@ const DOT = 6;
 /**
  * What an agent asks to do, and the person's answer to it. While the agent
  * waits, an ask is a raised card framed in the chat's colour: the sort of
- * thing it is, this one in plain words, the facts that matter and the
- * provider's reason for asking, over the thing itself behind a tap and the
+ * thing it is, this one in plain words, the facts that matter, the words of
+ * a message it would send and the provider's reason for asking, over the
+ * thing itself behind a tap, when the card doesn't say it already, and the
  * two answers. The agent goes on, or leaves the thing undone, as soon as one
  * is tapped. One that is `arriving` came in while the chat was open, and a
  * ring of the chat's colour spreads from it. Once answered, or left, it is a
@@ -73,21 +72,20 @@ function Open({ message, question, from, place, arrives }: { message: Message; q
         {place.at} of {place.of}
       </Text>
     ) : null;
-  const detail = question.detail ? (
+  const label = askDetailLabel(question, open);
+  const detail = label ? (
     <Pressable onPress={toggle} hitSlop={8} accessibilityRole="button" accessibilityState={{ expanded: open }} style={styles.more}>
       <Animated.View style={turned}>
         <ChevronRight size={14} strokeWidth={2.25} color={theme.chatInk} />
       </Animated.View>
-      <Text style={[styles.small, { color: theme.chatInk }]}>
-        {open ? "Hide" : "Show"} {DETAIL[question.kind]}
-      </Text>
+      <Text style={[styles.small, { color: theme.chatInk }]}>{label}</Text>
     </Pressable>
   ) : null;
   const body = (
     <>
-      <Facts question={question} theme={theme} />
+      <Facts question={question} theme={theme} raised={!suggestion} />
       {detail}
-      {open ? (
+      {label && open ? (
         <Animated.View entering={SHOW} exiting={HIDE}>
           <Markdown text={fenced(question.detail)} on={suggestion || !theme.dark ? "page" : "bubble"} />
         </Animated.View>
@@ -146,8 +144,9 @@ function Open({ message, question, from, place, arrives }: { message: Message; q
   );
 }
 
-/** The facts of an ask, each label before its value, and under them the reason for asking. */
-function Facts({ question, theme }: { question: Question; theme: Theme }) {
+/** The facts of an ask, each label before its value, under them the words of a message it would send, in a box that scrolls when they are long, and last the reason for asking. On a `raised` card the box takes the colour that stands apart from the card's. */
+function Facts({ question, theme, raised = false }: { question: Question; theme: Theme; raised?: boolean }) {
+  const why = askWhy(question);
   return (
     <>
       {question.facts.map(([label, value], index) => (
@@ -156,7 +155,14 @@ function Facts({ question, theme }: { question: Question; theme: Theme }) {
           {value}
         </Text>
       ))}
-      {question.why ? <Text style={[styles.line, styles.why, { color: theme.ink2 }]}>{question.why}</Text> : null}
+      {question.text?.trim() ? (
+        <ScrollView style={[styles.text, { backgroundColor: raised && theme.dark ? theme.bg : theme.field, borderColor: theme.line }]} contentContainerStyle={styles.textRoom}>
+          <Text selectable style={[styles.words, { color: theme.ink }]}>
+            {question.text}
+          </Text>
+        </ScrollView>
+      ) : null}
+      {why ? <Text style={[styles.line, styles.why, { color: theme.ink2 }]}>{why}</Text> : null}
     </>
   );
 }
@@ -279,7 +285,7 @@ function Receipt({ message, question, ask, from, settling }: { message: Message;
               {answer}
             </Text>
           ) : null}
-          {question.detail ? (
+          {askDetailLabel(question) ? (
             <View style={styles.thing}>
               <Markdown text={fenced(question.detail)} on="page" />
             </View>
@@ -412,6 +418,9 @@ const styles = StyleSheet.create({
   what: { fontSize: 17, lineHeight: 22, fontWeight: "600", marginTop: 8 },
   line: { fontSize: 15, lineHeight: 20, marginTop: 4 },
   why: { marginTop: 6 },
+  text: { maxHeight: 220, flexGrow: 0, marginTop: 10, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, borderCurve: "continuous" },
+  textRoom: { paddingHorizontal: 12, paddingVertical: 10 },
+  words: { fontSize: 15, lineHeight: 20 },
   more: { flexDirection: "row", alignItems: "center", gap: 3, alignSelf: "flex-start", marginLeft: -3, marginTop: 10 },
   foot: { marginTop: 12, marginHorizontal: -14, paddingHorizontal: 14, paddingTop: 4, borderTopWidth: StyleSheet.hairlineWidth },
   standing: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 10 },

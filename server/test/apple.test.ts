@@ -268,13 +268,17 @@ test("multi-account connections, Gmail drafts/triage/attachments, Drive PDF/mult
 
     // Readable Gmail send approval keeps all long recipients + sender + resolved reply subject in detail, and pins account.
     const longTo = Array.from({ length: 6 }, (_, i) => `recipient${i}@verylongdomain.example.com`);
-    const { question: sendQ, account: sendAccount } = await connections.gmailQuestion(person.id, "gmail_send", { to: longTo, answers: "m1", body: "Thanks!" }, AbortSignal.timeout(5000));
+    const body = "Thanks!\n\nI'll pay the invoice on Friday.";
+    const { question: sendQ, account: sendAccount } = await connections.gmailQuestion(person.id, "gmail_send", { to: longTo, cc: ["billing@company.com"], answers: "m1", body }, AbortSignal.timeout(5000));
     assert.equal(sendAccount, "personal@example.com");
     assert.equal(sendQ.what, "Send “Re: Invoice #9”?");
-    assert.ok(sendQ.facts.some(([k, v]) => k === "From" && v === "personal@example.com"));
-    assert.ok(sendQ.facts.some(([k, v]) => k === "To" && v.includes("6 recipients")));
+    assert.deepEqual(sendQ.facts, [["From", "personal@example.com"], ["To", longTo.join(", ")], ["Cc", "billing@company.com"]]);
+    assert.equal(sendQ.text, body);
+    assert.ok(sendQ.detail.endsWith(`\n\n${body}`));
     for (const addr of longTo) assert.ok(sendQ.detail.includes(addr));
     assert.ok(sendQ.detail.includes("From: personal@example.com"));
+    assert.ok(sendQ.detail.includes("Cc: billing@company.com"));
+    assert.ok(sendQ.detail.includes("Subject: Re: Invoice #9"));
 
     // Failed reply metadata lookup fails closed instead of falling back to supplied subject or "Reply".
     await assert.rejects(() => connections.gmailQuestion(person.id, "gmail_send", { to: ["a@b.com"], answers: "m-fail", subject: "Fake", body: "Hi" }, AbortSignal.timeout(5000)));
@@ -288,6 +292,8 @@ test("multi-account connections, Gmail drafts/triage/attachments, Drive PDF/mult
     // Readable draft approval card.
     const { question: draftQ } = await connections.gmailQuestion(person.id, "gmail_draft", { to: ["a@b.com"], subject: "Draft test", body: "Hi" }, AbortSignal.timeout(5000));
     assert.equal(draftQ.what, "Save draft “Draft test”?");
+    assert.ok(draftQ.detail.includes("To: a@b.com"));
+    assert.equal(draftQ.text, "Hi");
 
     const attReply = await connections.use(person.id, "gmail_attachment", { id: "m1", attachment_id: "att1", filename: "october.csv" }, { agentHome });
     assert.match(attReply, /attachments\/october\.csv/);
