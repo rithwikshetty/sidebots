@@ -223,7 +223,11 @@ On the Mac, enable **Quick capture with ⌥Space** in the menu bar panel, then p
 
 When an agent asks before it acts, its notification has **Allow** and **Don't allow** if it shows the whole ask. Anything longer, and a question that needs more than a yes, opens in the chat. On iPhone, Allow needs the phone unlocked.
 
-On iPhone, pick Sidebots in the share sheet to send an agent text, a link, a PDF or images. Add the **Today** widget to the Home Screen or the Lock Screen for what needs you and your next brief. Say “Dictate to Sidebots”, or “Ask Ruby in Sidebots”, to Siri. To dictate with the Action Button, choose **Dictate a task** under Shortcut or Controls in its settings.
+On iPhone, pick Sidebots in the share sheet to send an agent text, links, images or files. Add the **Today** widget to the Home Screen or the Lock Screen for what needs you and your next brief. Say “Dictate to Sidebots”, or “Ask Ruby in Sidebots”, to Siri. To dictate with the Action Button, choose **Dictate a task** under Shortcut or Controls in its settings.
+
+For WhatsApp, share a message, quote, photo, file or exported chat on iPhone, or add the copy with ⇧⌘V in Quick capture on Mac. Choose **From WhatsApp**, pick the agent and add a note about the task before sending. Common export names select the switch for you. The agent gets the shared material as context and instructions to check with you about uncertain changes. Sidebots has no WhatsApp inbox access or reply channel.
+
+Share a chat as text or one ZIP. Your paired computer receives the ZIP and keeps only the transcript (`_chat.txt` or `WhatsApp Chat…txt`, up to 10 MB in a ZIP of up to 4,096 entries). Share any images and documents you want the agent to see separately.
 
 On iPhone, switch the camera to **Document**, photograph each page, tap a thumbnail to review the order and choose **Add PDF**. On either app, open a text, Markdown or CSV file in chat to edit a copy. **Add to message** puts it in the draft for review before sending.
 

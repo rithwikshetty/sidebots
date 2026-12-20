@@ -87,6 +87,15 @@ struct CaptureView: View {
         }
       }
       if !capture.message.clips.isEmpty || !capture.message.files.isEmpty { carried }
+      if capture.stage != .sent && !capture.message.isEmpty {
+        HStack {
+          Toggle("From WhatsApp", isOn: $capture.message.fromWhatsApp)
+            .disabled(capture.stage != .writing)
+          if capture.message.hasWhatsAppArchive {
+            Text("Only the chat text is kept. Add photos and files separately.").font(.caption).foregroundStyle(.secondary)
+          }
+        }
+      }
       if let problem = capture.problem {
         Label(problem, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
       }

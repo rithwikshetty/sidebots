@@ -9,10 +9,10 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, extname, join, relative } from "node:path";
-import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
 import { APPLE_TOOLS, appleQuestion as buildAppleQuestion, extractPdfText, isMac, probeLocalAccess, runOsascript, type JxaRunner, type LocalConnection } from "./apple.ts";
 import { CONNECTIONS, SERVER_LOGO, SERVER_NAME_CHARS, SIGN_IN, SIGN_IN_MS, SIGN_IN_REDIRECT, isServer, signInReply, type Connected, type Connection, type ConnectionId, type Question, type ServerId, type SignIn } from "./contract.ts";
+import { extractZipEntry, listZipEntries } from "./zip.ts";
 import { createGateway, discover, greet, publicAddress, reachPublic, register, type Reach } from "./mcp.ts";
 import type { Store, ConditionCheck, Device, Kept, McpServer } from "./store.ts";
 
@@ -141,62 +141,6 @@ function saveAttachment(agentHome: string | undefined, rawName: string, data: Ui
     }
   }
   throw new Told("Couldn't find a free filename in attachments/.");
-}
-
-export type ZipEntry = { name: string; method: number; compressedSize: number; uncompressedSize: number; localHeaderOffset: number };
-
-/** Lists entries from a ZIP central directory without decompressing any payload. */
-export function listZipEntries(zip: Uint8Array): ZipEntry[] {
-  const buf = Buffer.from(zip);
-  let eocd = -1;
-  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
-    if (buf.readUInt32LE(i) === 0x06054b50) {
-      eocd = i;
-      break;
-    }
-  }
-  if (eocd < 0) return [];
-  const totalEntries = buf.readUInt16LE(eocd + 10);
-  let offset = buf.readUInt32LE(eocd + 16);
-  const entries: ZipEntry[] = [];
-  for (let i = 0; i < totalEntries && offset + 46 <= buf.length; i++) {
-    if (buf.readUInt32LE(offset) !== 0x02014b50) break;
-    const method = buf.readUInt16LE(offset + 10);
-    const compressedSize = buf.readUInt32LE(offset + 20);
-    const uncompressedSize = buf.readUInt32LE(offset + 24);
-    const nameLen = buf.readUInt16LE(offset + 28);
-    const extraLen = buf.readUInt16LE(offset + 30);
-    const commentLen = buf.readUInt16LE(offset + 32);
-    const localHeaderOffset = buf.readUInt32LE(offset + 42);
-    const name = buf.subarray(offset + 46, offset + 46 + nameLen).toString("utf8");
-    offset += 46 + nameLen + extraLen + commentLen;
-    if (!name.endsWith("/")) entries.push({ name, method, compressedSize, uncompressedSize, localHeaderOffset });
-  }
-  return entries;
-}
-
-/** Decompresses a single ZIP entry with a strict maximum expanded-size budget. */
-export function extractZipEntry(zip: Uint8Array, entry: ZipEntry, maxBytes = READ_BYTES): string | null {
-  const buf = Buffer.from(zip);
-  if (entry.localHeaderOffset + 30 > buf.length || buf.readUInt32LE(entry.localHeaderOffset) !== 0x04034b50) return null;
-  const localNameLen = buf.readUInt16LE(entry.localHeaderOffset + 26);
-  const localExtraLen = buf.readUInt16LE(entry.localHeaderOffset + 28);
-  const dataStart = entry.localHeaderOffset + 30 + localNameLen + localExtraLen;
-  if (dataStart + entry.compressedSize > buf.length) return null;
-  const slice = buf.subarray(dataStart, dataStart + entry.compressedSize);
-  try {
-    if (entry.method === 0) {
-      if (slice.length > maxBytes) return null;
-      return slice.toString("utf8");
-    }
-    if (entry.method === 8) {
-      const inflated = inflateRawSync(slice, { maxOutputLength: maxBytes });
-      return inflated.toString("utf8");
-    }
-    return null;
-  } catch {
-    return null;
-  }
 }
 
 type AppTool<Input extends z.ZodRawShape = z.ZodRawShape> = {

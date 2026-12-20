@@ -104,7 +104,16 @@ struct ShareView: View {
         .font(.title3)
         .lineLimit(2...8)
         .disabled(!writing)
-      if share.stage == .reading { ProgressView() }
+      if share.stage == .reading {
+        ProgressView()
+      } else {
+        Toggle("From WhatsApp", isOn: $share.message.fromWhatsApp)
+          .font(.subheadline)
+          .disabled(!writing)
+        if share.message.hasWhatsAppArchive {
+          Text("Your computer receives the ZIP and keeps only the chat text. Share photos and files separately.").font(.caption).foregroundStyle(.secondary)
+        }
+      }
       ForEach(Array(share.message.clips.enumerated()), id: \.offset) { _, clip in
         HStack(alignment: .top, spacing: 10) {
           Image(systemName: URL(string: clip)?.scheme?.hasPrefix("http") == true ? "link" : "text.quote").foregroundStyle(.secondary)

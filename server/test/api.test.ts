@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StatementSync } from "node:sqlite";
 import { z } from "zod";
+import { makeZip } from "./zip.ts";
 import { openStore } from "../src/store.ts";
 import { keepMacAwake } from "../src/awake.ts";
 import { createConnections } from "../src/connections.ts";
@@ -2788,6 +2789,43 @@ test("an agent asks another, which answers in a turn of its own, and the first t
   assert.deepEqual([done.Cog.working, done.Cog.unread, done.Cog.latest], [false, 0, null]);
   await pushed();
   assert.deepEqual(sent.map((notice) => [notice.title, notice.body]), [["Mochi", "It's sorted: £85."]]);
+});
+
+test("a WhatsApp share keeps just the transcript and separate files with the chosen agent, including on retry", async () => {
+  const prompts: string[] = [];
+  const { queue, app, phoneOf, store, mochi, cog, chat, say } = await twoAgents(async (turn) => {
+    prompts.push(turn.prompt.text);
+    return reply("ok");
+  });
+  const content = "[12/3/26, 09:15] Lee: Order 23\n> Blue, please";
+  const zip = new File([makeZip([{ name: "Family/_chat.txt", content }, { name: "Family/photo.jpg", content: "private" }])], "WhatsApp Chat - Family.zip");
+  const post = async (archive: File) => {
+    const form = new FormData();
+    form.append("body", "Shared from WhatsApp\n\n> @Cog see this");
+    form.append("source", "whatsapp");
+    form.append("sendId", "capture");
+    form.append("files", new File(["image"], "sample.png"));
+    form.append("files", archive);
+    return app.request(`/agents/${mochi.id}/messages`, { method: "POST", headers: phoneOf(ME), body: form });
+  };
+  assert.equal((await post(new File(["broken"], "chat.zip"))).status, 400);
+  assert.deepEqual(await chat(mochi.id), []);
+  assert.deepEqual(readdirSync(join(store.agentHome(mochi.id), "attachments")), []);
+  const sent = await post(zip);
+  assert.equal(sent.status, 201);
+  const message = (await sent.json()) as Message;
+  assert.equal((await post(zip)).status, 200);
+  await queue.kick(mochi.id);
+  assert.deepEqual(await chat(cog.id), []);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /> @Cog see this/);
+  assert.doesNotMatch(prompts[0], /Named with @|ask_agent/);
+  assert.match(message.attachments[1], /-WhatsApp-Chat-+Family\.txt$/);
+  const read = (path: string) => readFileSync(join(store.agentHome(mochi.id), path));
+  assert.deepEqual(message.attachments.map((path) => read(path).toString()), ["image", content]);
+  const ordinary = await say(ME, mochi.id, "As a ZIP", [zip]);
+  assert.deepEqual(read(ordinary.json.attachments[0]), Buffer.from(await zip.arrayBuffer()));
+  await queue.kick(mochi.id);
 });
 
 test("a message that starts with another agent's name goes straight to it with its files, and the answer comes back to the chat", async () => {

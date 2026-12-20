@@ -12,6 +12,7 @@ import type { BrowserResult, ConnectionId, Effort, FactCategory, JobFields, Pair
 import type { Connections } from "./connections.ts";
 import type { AgentChanges, Device, Person, Store } from "./store.ts";
 import { relatedWords } from "./apple.ts";
+import { whatsAppTranscript } from "./zip.ts";
 import { checkUpdate } from "./programs.ts";
 import { createVoice } from "./voice.ts";
 import type { Queue } from "./runner.ts";
@@ -386,7 +387,8 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
 
   /**
    * A message arrives as a form, with `body` for the text, `files` for anything
-   * sent with it, `replyTo` for the message it answers and `sendId` for retries. Text alone can come as JSON.
+   * sent with it, `replyTo` for the message it answers and `sendId` for retries.
+   * A WhatsApp share marks `source` as `whatsapp`. Text alone can come as JSON.
    * A browser writes each line break in a form's text as CRLF, and the text
    * is kept with plain newlines whichever app sent it.
    */
@@ -403,6 +405,17 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     const uploads = await Promise.all(files.map(async (file) => ({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) })));
     const sent = sendId && store.sentMessage(agent.id, sendId);
     if (sent) return c.json(sent);
+    if (form.source === "whatsapp") {
+      const archives = uploads.filter(({ name }) => /\.zip$/i.test(name));
+      if (archives.length > 1) return c.json({ error: "Share one WhatsApp export at a time." }, 400);
+      const archive = archives[0];
+      if (archive) {
+        const transcript = whatsAppTranscript(archive.bytes);
+        if (!transcript) return c.json({ error: "Can't read a single WhatsApp chat from this ZIP. Share the chat .txt file or export without media. ZIPs can contain up to 4,096 entries and 10 MB of chat text." }, 400);
+        archive.name = archive.name.slice(0, -4) + ".txt";
+        archive.bytes = new TextEncoder().encode(transcript);
+      }
+    }
     const replyTo = typeof form.replyTo === "string" ? store.message(agent.id, form.replyTo)?.id : undefined;
     const message = store.addMessage(agent.id, "person", body, "queued", { sendId, files: uploads, replyTo });
     void queue.kick(agent.id);

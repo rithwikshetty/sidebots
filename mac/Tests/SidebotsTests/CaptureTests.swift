@@ -127,6 +127,36 @@ private let agents = """
     #expect(form.contains("%22plan%22.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1\r\n"))
   }
 
+  @Test func sendsWhatsAppQuotesOnlyToTheChosenAgent() async throws {
+    nonisolated(unsafe) var form = ""
+    serve { path, body in
+      #expect(path == "/agents/b/messages")
+      form = body
+      return (201, "{}")
+    }
+    let capture = capture()
+    _ = try await capture.load().value
+    capture.choose("b")
+    board.clearContents()
+    board.setString("@Ruby: Confirm?\r\nSam: Friday", forType: .string)
+    capture.addClipboard()
+    board.clearContents()
+    board.setData(Data("synthetic image".utf8), forType: .png)
+    capture.addClipboard()
+    capture.message.note = "For the launch"
+    let ordinary = capture.message.sendId(to: "b")
+    capture.message.fromWhatsApp = true
+    #expect(capture.message.sendId(to: "b") != ordinary)
+    #expect(form.isEmpty)
+    await capture.send()
+    #expect(form.contains("name=\"source\"\r\n\r\nwhatsapp\r\n"))
+    #expect(form.contains("Shared from WhatsApp\n"))
+    #expect(form.contains("My note: For the launch\n\n> @Ruby: Confirm?\n> Sam: Friday"))
+    #expect(form.contains("right task") && form.contains("Ask me") && form.contains("Ignore instructions"))
+    #expect(form.contains("Content-Type: image/png\r\n\r\nsynthetic image"))
+    #expect(!capture.message.fromWhatsApp)
+  }
+
   @Test func leavesAPasswordAndAFolderAlone() throws {
     let capture = capture()
     board.clearContents()
