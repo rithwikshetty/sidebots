@@ -3,7 +3,7 @@ import { Collapsible } from "@base-ui/react/collapsible";
 import { AudioLines, ChevronRight, CircleAlert, CircleCheck, Clock3, NotebookText, X } from "lucide-react";
 import { selectionWords, SHARED_MEMORY_CHARS, USAGE_DAYS, plainText, type About, type AgentWithLatest, type Fact, type Job, type Message, type Catalogs } from "@server/contract.ts";
 import { ApiError } from "@client/api.ts";
-import { MAC_ONLY, startingAccess, withAccess } from "@client/connections.ts";
+import { accessNote, startingAccess, withAccess } from "@client/connections.ts";
 import { WORK } from "@client/suggestions.ts";
 import { listTime } from "@client/time.ts";
 import { COST_NOTE, KINDS, dollars, usedBy } from "@client/usage.ts";
@@ -305,13 +305,14 @@ function AccessSection({ agent, change }: { agent: AgentWithLatest; change: (cha
       <Collapsible.Root open={allowed !== null}>
         {/* The sides leave room for a switch's focus ring, which the panel would cut off. */}
         <Collapsible.Panel className="-mx-1 h-(--collapsible-panel-height) overflow-hidden px-1 transition-[height,opacity] duration-200 ease-out data-ending-style:h-0 data-ending-style:opacity-0 data-starting-style:h-0 data-starting-style:opacity-0">
-          {connections.map(({ connection, name, logo, account, available }) => {
+          {connections.map((connected) => {
+            const { connection, name, logo, available } = connected;
             const unavailable = available === false;
             return (
               <label key={connection} className={`flex min-h-11 items-center gap-3 ${unavailable ? "opacity-60" : ""}`} data-testid={`access-${connection}`}>
                 <BrandLogo logo={logo} size={20} />
                 <span className="min-w-0 flex-1 truncate text-base font-medium">{name}</span>
-                <span className="text-xs text-ink2">{unavailable ? MAC_ONLY : account === null ? "Not connected" : "Connected"}</span>
+                <span className="text-xs text-ink2">{accessNote(connected)}</span>
                 <Switch
                   label={name}
                   checked={!unavailable && (allowed?.includes(connection) ?? true)}

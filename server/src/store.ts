@@ -24,9 +24,11 @@ export type PushTarget = PushToken & { notificationKey: string };
 /** What Sidebots keeps of a connection a person made: the account they signed in to the app with, and the token the app gave for acting as them from then on. */
 export type Kept = {
   account: string;
+  identity?: string;
   token: string;
   client?: string;
   grant?: string;
+  problem?: string;
   /** Where the token is renewed and what it is for, for a server the person added. */
   auth?: { token: string; resource: string };
   /** There when the app gave no token that outlasts the one it is asked with: `token` is that one, good until this time, or until the app refuses it when null. */
@@ -37,7 +39,7 @@ export type McpServer = { id: ServerId; name: string; url: string; open: boolean
 /** A file as it arrives with a message. */
 export type Upload = { name: string; bytes: Uint8Array };
 /** What a message can carry besides its text: files, the message it answers, the job that sent it, when it is an ask, where the ask stands and what it asks, the other agent when it is between two, and the change it tells of when it is a notice of one. */
-export type Extras = { google?: ReadonlySet<string>; sendId?: string; requestId?: string; files?: Upload[]; replyTo?: string; jobId?: string; interim?: boolean; ask?: Ask; question?: Question; peerId?: string; switched?: Switched };
+export type Extras = { id?: string; google?: ReadonlySet<string>; sendId?: string; requestId?: string; files?: Upload[]; replyTo?: string; jobId?: string; interim?: boolean; ask?: Ask; question?: Question; peerId?: string; switched?: Switched };
 /** What the person can change about an agent. */
 export type AgentChanges = Partial<Pick<Agent, "name" | "avatar_id" | "provider" | "model" | "effort" | "fast" | "muted" | "hidden" | "color" | "allowed_connections">>;
 /**
@@ -165,6 +167,7 @@ alter table jobs rename column gmail_error to check_error;`,
   REFRESH_CODEX_TOOLS,
   REFRESH_CODEX_TOOLS,
   { table: "messages", column: "google_sources", change: "alter table messages add column google_sources text" },
+  REFRESH_CODEX_TOOLS,
 ];
 
 const SCHEMA = `
@@ -878,19 +881,21 @@ export function openStore(home: string, key?: Key) {
       }
     },
 
-    /** Keeps a connection account the person made (upserting by account, or replacing all when `replace` is true), or forgets one account or all of them. */
+    /** Keeps a connection account the person made (upserting by identity or account, or replacing all when `replace` is true), or forgets one account or all of them. */
     setConnection(personId: string, connection: ConnectionId, kept: Kept | null, account?: string, replace = false): void {
       const all = connectionsFile.read();
       const theirs = { ...all[personId] };
       const existing = listKept(theirs[connection]);
-      const before = existing.map((each) => `${each.account}\0${each.grant ?? ""}`).join("\n");
+      const before = existing.map((each) => `${each.account}\0${each.grant ?? ""}\0${each.problem ?? ""}`).join("\n");
       let next: Kept[];
       if (kept === null) {
         next = account ? existing.filter((each) => each.account.toLowerCase() !== account.toLowerCase()) : [];
       } else if (replace) {
         next = [kept];
       } else {
-        const idx = existing.findIndex((each) => each.account.toLowerCase() === kept.account.toLowerCase());
+        const named = existing.findIndex((each) => each.account.toLowerCase() === kept.account.toLowerCase());
+        if (named >= 0 && existing[named].identity !== kept.identity) throw new Error(`${kept.account} is already connected to a different account. Choose another address.`);
+        const idx = kept.identity ? existing.findIndex((each) => each.identity === kept.identity) : named;
         next = idx >= 0 ? existing.map((each, i) => (i === idx ? kept : each)) : [...existing, kept];
       }
       if (next.length === 0) delete theirs[connection];
@@ -908,7 +913,7 @@ export function openStore(home: string, key?: Key) {
         }
       }
       connectionsFile.write(all);
-      const after = next.map((each) => `${each.account}\0${each.grant ?? ""}`).join("\n");
+      const after = next.map((each) => `${each.account}\0${each.grant ?? ""}\0${each.problem ?? ""}`).join("\n");
       if (after !== before) changed({ person_id: personId, connections: true, ...(removedSources.length && { removedSources }) });
     },
 
@@ -1472,7 +1477,7 @@ export function openStore(home: string, key?: Key) {
      * muted. An update while the agent works doesn't, and neither does what it
      * says to another agent.
      */
-    addMessage(agentId: string, sender: Sender, body: string, status: Status, { google, sendId, requestId, files = [], replyTo, jobId, interim = false, ask, question, peerId, switched }: Extras = {}, batch?: { attachments: string[]; messages: Message[] }): Message {
+    addMessage(agentId: string, sender: Sender, body: string, status: Status, { id = randomUUID(), google, sendId, requestId, files = [], replyTo, jobId, interim = false, ask, question, peerId, switched }: Extras = {}, batch?: { attachments: string[]; messages: Message[] }): Message {
       const attachments = batch?.attachments ?? keepFiles(peerId ? [agentId, peerId] : [agentId], files);
       if (google?.size) {
         for (const path of attachments) {
@@ -1482,7 +1487,7 @@ export function openStore(home: string, key?: Key) {
       }
       const said: Omit<Message, "order"> = {
         ...(google?.size && { google: true as const }),
-        id: randomUUID(),
+        id,
         agent_id: agentId,
         sender,
         body,
@@ -1579,6 +1584,14 @@ export function openStore(home: string, key?: Key) {
     /** The suggestions an agent has waiting for the person's answer, oldest first. */
     waitingSuggestions(agentId: string): Message[] {
       return many(`select ${MESSAGE} from messages where agent_id = ? and ${SUGGESTION} and ask = 'waiting' order by rowid`, agentId);
+    },
+
+    recentOffers(agentId: string, jobId: string): Message[] {
+      return many(`select ${MESSAGE} from messages where agent_id = ? and job_id = ? and ${SUGGESTION} and question is not null order by rowid desc limit 10`, agentId, jobId);
+    },
+
+    correctionsSince(offer: Message): Message[] {
+      return many(`select ${MESSAGE} from messages where agent_id = ? and sender = 'person' and rowid > ? order by rowid desc limit 10`, offer.agent_id, offer.order).reverse();
     },
 
     /** New suggestions replace unanswered offers except interrupted work. */

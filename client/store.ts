@@ -3,10 +3,10 @@
 // instantly and can be read offline. Each app makes one store, and gives it
 // the few things a phone and a desktop do differently.
 
-import { KEEPALIVE_MS, PAGE, WORK_LISTED, SIGN_IN_MS, isServer, signInState, signInReply, isSuggestion } from "../server/src/contract.ts";
+import { KEEPALIVE_MS, PAGE, WORK_LISTED, SIGN_IN_MS, isServer, signInProvider, signInState, signInReply, isSuggestion } from "../server/src/contract.ts";
 import type { About, Agent, AgentWithLatest, AskReply, Avatar, Catalogs, Commitment, CommitmentInput, CommitmentPatch, Connected, ConnectionId, Effort, Fact, FactCategory, Job, JobFields, Message, Model, Plan, Provider, SearchAll, SignIn, Skill, StreamEvent, Usage, WebhookKey } from "../server/src/contract.ts";
 import { ApiError, behind, type Behind } from "./api.ts";
-import { takesAccounts } from "./connections.ts";
+import { isGoogle } from "./connections.ts";
 import { preview } from "./messages.ts";
 
 type SavedDraft = { text: string; replyTo: Message | null; sendId?: string };
@@ -161,7 +161,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
 
   const copy = { ...EMPTY, ...saved<State>(CACHE_KEY) };
   let state: State = { ...copy, messages: newestOf(copy.messages, () => false), online: true, behind: null };
-  if (copy.connections?.some((app) => takesAccounts(app) && app.account)) state.caughtUp = {};
+  if (copy.connections?.some((app) => isGoogle(app) && app.account)) state.caughtUp = {};
   function saveCache() {
     const cache = JSON.stringify(offlineCopy(state));
     try {
@@ -1028,7 +1028,8 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   /**
    * Connects one of the person's apps for all their agents. The app's own
    * sign-in opens, and the computer makes the connection from the address the
-   * sign-in ends on. A person who closes the sign-in has connected nothing.
+   * sign-in ends on. A person who closes the sign-in, or declines it on
+   * its page, has connected nothing.
    */
   async function connect(connection: ConnectionId): Promise<void> {
     if (signingIn) throw new Error("Finish the open sign-in before starting another.");
@@ -1048,7 +1049,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
           resolve(null);
           platform.cancelSignIn();
         };
-        signing({ connection, status: `Finish signing in to ${isServer(connection) ? (state.connections?.find((each) => each.connection === connection)?.name ?? "the server") : connection === "notion" ? "Notion" : "Google"}…`, cancel });
+        signing({ connection, status: `Finish signing in to ${isServer(connection) ? (state.connections?.find((each) => each.connection === connection)?.name ?? "the server") : signInProvider(connection).name}…`, cancel });
         timer = setTimeout(() => {
           reject(new Error("Sign-in timed out. Try again."));
           platform.cancelSignIn();
@@ -1057,7 +1058,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
       const ended = await Promise.race([platform.signIn(page.url, page.redirect), returned]);
       clearTimeout(timer);
       if (cancelled || ended === null) return;
-      signInReply(ended, page.redirect, pending);
+      if (signInReply(ended, page.redirect, pending).get("error") === "access_denied") return;
       signing({ connection, status: "Finishing sign-in…" });
       pending = undefined;
       keepConnection(await request<Connected>(path, { method: "PUT", body: { url: ended } }));
@@ -1082,7 +1083,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     keepConnection(await request<Connected>(`/connections/${connected.connection}${query}`, { method: "DELETE" }));
   }
 
-  /** Enables or disables a local macOS connection (Apple Reminders, Notes or Contacts). */
+  /** Enables or disables a local macOS connection. */
   async function setLocalConnection(connection: ConnectionId, enabled: boolean): Promise<void> {
     keepConnection(await request<Connected>(`/connections/${connection}/local`, { method: "PUT", body: { enabled } }));
   }

@@ -4,6 +4,7 @@ import { ArrowDown } from "lucide-react";
 import { asksPerson, betweenAgents, exchanges, type AgentWithLatest, type Message } from "@server/contract.ts";
 import { standingOf, type Standing } from "@client/exchanges.ts";
 import { missingJobId } from "@client/jobs.ts";
+import { continuesRun } from "@client/messages.ts";
 import { stacksIn, type Stacked } from "@client/suggestions.ts";
 import { dayLabel, sameDay } from "@client/time.ts";
 import { cn } from "../lib/cn.ts";
@@ -54,6 +55,8 @@ type Around = {
   tops: Map<string, Stacked>;
   /** The suggestions that came up from under another while the chat was open. */
   surfaced: Set<string>;
+  /** The agent's messages that carry on from its message drawn before them, and so go without its name again. */
+  continued: Set<string>;
   byId: Map<string, Message>;
   /** The person's newest message, which carries the chat's receipt. */
   newestMine: string | undefined;
@@ -83,7 +86,7 @@ function rowKind(row: Row): string {
 
 /** A row as it is drawn: a day, a message, the exchange a message was last asked in, the person's message on its way, or the hole after a stretch from further back. */
 function drawRow({ item: row, extraData }: LegendListRenderItemProps<Row>) {
-  const { agentId, standings, tops, surfaced, byId, newestMine, flashing, today, openedAt, onReply, onPageShown, fills } = extraData as Around;
+  const { agentId, standings, tops, surfaced, continued, byId, newestMine, flashing, today, openedAt, onReply, onPageShown, fills } = extraData as Around;
   if (isHole(row)) return <HoleRow agentId={agentId} after={row.after} fills={fills} />;
   if (isDay(row)) {
     return (
@@ -115,6 +118,7 @@ function drawRow({ item: row, extraData }: LegendListRenderItemProps<Row>) {
           // An ask another agent raised while working for this one says whose it is.
           from={message.agent_id === agentId ? undefined : message.agent_id}
           place={tops.get(message.id)}
+          continued={continued.has(message.id)}
           receipt={message.id === newestMine}
           arrival={arrival}
           flashing={flashing === message.id}
@@ -172,7 +176,8 @@ const COLUMN = { display: "flex", flexDirection: "column" } as const;
  * top, with the day between days, what it and another agent said to each
  * other as one line for each exchange, the suggestions it offered together as
  * a stack, the person's message on its way, and
- * the working line while the agent works. It draws the rows near the screen,
+ * the working line while the agent works. Messages the agent sent one after
+ * another, minutes apart, sit close together under its name once. It draws the rows near the screen,
  * however many messages it holds, and keeps a row drawn once a page in it has
  * shown, so the page stays as the person left it. It opens at the newest
  * message and stays there as messages come and pictures and pages load, while
@@ -238,6 +243,16 @@ export const Timeline = memo(function Timeline({
   useEffect(() => {
     under.current = stacks.hidden;
   }, [stacks]);
+  const continued = useMemo(() => {
+    const ids = new Set<string>();
+    let before: Message | undefined;
+    for (const message of shown) {
+      if (drawnAs(message) === "nothing") continue;
+      if (continuesRun(before, message, agent.id)) ids.add(message.id);
+      before = message;
+    }
+    return ids;
+  }, [shown, agent.id]);
   // The person's newest message, which carries the chat's receipt.
   const newestMine = chat.findLast((message) => message.sender === "person")?.id;
   // The faded copy goes once the server's copy is in the chat, which may come over the event stream first.
@@ -272,8 +287,8 @@ export const Timeline = memo(function Timeline({
   // While the agent waits on the person's answer to an ask of its own, the ask is the last thing in the chat.
   const working = agent.working && online && !asksPerson(agent.id, chat) && hole === undefined;
   const around = useMemo<Around>(
-    () => ({ agentId: agent.id, standings, tops: stacks.top, surfaced, byId, newestMine, flashing, today, openedAt, onReply, onPageShown: keep, fills: !landing }),
-    [agent.id, standings, stacks, surfaced, byId, newestMine, flashing, today, openedAt, onReply, keep, landing],
+    () => ({ agentId: agent.id, standings, tops: stacks.top, surfaced, continued, byId, newestMine, flashing, today, openedAt, onReply, onPageShown: keep, fills: !landing }),
+    [agent.id, standings, stacks, surfaced, continued, byId, newestMine, flashing, today, openedAt, onReply, keep, landing],
   );
 
   // Counts the chat's own scrolls and the person's, so a glide to the end that the person takes over, or that a later scroll follows, is left where it is.
@@ -438,7 +453,7 @@ export const Timeline = memo(function Timeline({
                 {agent.name} is new. Tell it what it's for.
               </p>
             ) : null}
-            {working ? <WorkingLine /> : null}
+            {working ? <WorkingLine avatarId={agent.avatar_id} /> : null}
           </div>
         }
       />

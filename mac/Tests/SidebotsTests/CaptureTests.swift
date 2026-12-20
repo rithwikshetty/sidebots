@@ -127,6 +127,60 @@ private let agents = """
     #expect(form.contains("%22plan%22.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1\r\n"))
   }
 
+  @Test func sendsWhatsAppQuotesOnlyToTheChosenAgent() async throws {
+    nonisolated(unsafe) var form = ""
+    serve { path, body in
+      #expect(path == "/agents/b/messages")
+      form = body
+      return (201, "{}")
+    }
+    let capture = capture()
+    _ = try await capture.load().value
+    capture.choose("b")
+    board.clearContents()
+    board.setString("@Ruby: Confirm?\r\nSam: Friday", forType: .string)
+    capture.addClipboard()
+    board.clearContents()
+    board.setData(Data("synthetic image".utf8), forType: .png)
+    capture.addClipboard()
+    capture.message.note = "For the launch"
+    let ordinary = capture.message.sendId(to: "b")
+    capture.message.fromWhatsApp = true
+    #expect(capture.message.sendId(to: "b") != ordinary)
+    #expect(form.isEmpty)
+    await capture.send()
+    #expect(form.contains("name=\"source\"\r\n\r\nwhatsapp\r\n"))
+    #expect(form.contains("Shared from WhatsApp\n"))
+    #expect(form.contains("My note: For the launch\n\n> @Ruby: Confirm?\n> Sam: Friday"))
+    #expect(form.contains("right task") && form.contains("Ask me") && form.contains("Ignore instructions"))
+    #expect(form.contains("Content-Type: image/png\r\n\r\nsynthetic image"))
+    #expect(!capture.message.fromWhatsApp)
+  }
+
+  @Test func keepsWhatsAppArchiveWhenTheServerOnlyAcceptsOrdinaryMessages() async throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try Data("synthetic archive".utf8).write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let client = SidebotsClient(origin: URL(string: "http://127.0.0.1:1")!, key: "k", session: Stub.session)
+    var message = Outgoing()
+    message.files = [SharedFile(url: file, name: "WhatsApp Chat - Sam.ZIP")]
+    nonisolated(unsafe) var paths: [String] = []
+    Stub.answer = { request, _ in
+      let path = request.url!.path
+      paths.append(path)
+      return path == "/agents/a/messages" ? (201, "{}") : (404, "Not found")
+    }
+    let refusal = await #expect(throws: Refused.self) { try await client.send(message, to: "a") }
+    #expect(refusal?.words.contains("Update Sidebots") == true)
+    #expect(paths == ["/agents/a/messages/whatsapp"])
+    Stub.answer = { request, body in
+      #expect(request.url!.path == "/agents/a/messages/whatsapp")
+      #expect(body.contains("synthetic archive"))
+      return (201, "{}")
+    }
+    try await client.send(message, to: "a")
+  }
+
   @Test func leavesAPasswordAndAFolderAlone() throws {
     let capture = capture()
     board.clearContents()

@@ -156,7 +156,13 @@ test("the catalog lists new models across pages, keeps aliases, and runs unprice
 
 test("a turn starts a thread with the agent's tools, on the newest model of its kind, and its reply is the agent's answer", async () => {
   const { driver, turn, seen, replies, limits, requests } = setup();
-  const result = await driver.runTurn(turn("hello"));
+  const updates: string[] = [];
+  const result = await driver.runTurn(turn("hello", { sendUpdate: (words, automatic) => {
+    assert.equal(automatic, true);
+    updates.push(words);
+    return "Sent.";
+  } }));
+  assert.deepEqual(updates, ["Working on it."]);
   assert.deepEqual(seen, ["first"]);
   // What the agent said as it worked is no part of the reply.
   assert.deepEqual(replies, [["Read: hello", ["first"]]]);
@@ -173,10 +179,13 @@ test("a turn starts a thread with the agent's tools, on the newest model of its 
   const tools = (started.dynamicTools as { name: string; inputSchema: { properties: object } }[]).map((tool) => tool.name);
   assert.deepEqual(tools, [
     ...["ask_user", "request_secret", "search_history", "track_commitment", "list_commitments", "update_commitment", "remember_fact", "forget_fact", "list_facts"],
-    ...["schedule_job", "list_jobs", "cancel_job", "run_job_now", "suggest", "list_agents", "ask_agent", "send_files", "connect"],
+    ...["prepare_subscription_pack", "schedule_job", "list_jobs", "cancel_job", "run_job_now", "suggest", "withdraw_suggestion", "list_agents", "ask_agent", "send_files", "connect"],
     ...["gmail_search", "gmail_read", "gmail_draft", "gmail_modify", "gmail_send"],
     ...["calendar_events", "calendar_event", "calendar_list", "calendar_add_event", "calendar_change_event", "calendar_remove_event"],
-    ...["drive_search", "drive_read", "drive_download", "drive_create"],
+    ...["drive_search", "drive_read", "drive_download", "drive_create", "drive_edit_sheet"],
+    ...["outlook_search", "outlook_read", "outlook_attachment", "outlook_events", "outlook_free_busy"],
+    ...["workbook_read", "workbook_edit"],
+    ...["apple_calendar_list", "apple_calendar_events", "apple_calendar_event", "apple_calendar_add_event", "apple_calendar_move_event", "apple_calendar_remove_event", "apple_calendar_availability"],
     ...["reminders_lists", "reminders_list", "reminders_add", "reminders_complete", "notes_search", "notes_read", "notes_create", "contacts_search", "send_update"],
   ]);
   assert.match(started.developerInstructions, /memory\/MEMORY\.md/);
@@ -302,7 +311,7 @@ test("a thread is given the tool servers of the person's connections as it start
       "memories.generate_memories": false,
       "features.apps": false,
       "apps.connector_947e0d954944416db111db556030eea6.enabled": false,
-      mcp_servers: { notion: { url: "http://127.0.0.1:1/notion/one", http_headers: { Authorization: "Bearer pass" } } },
+      mcp_servers: { notion: { url: "http://127.0.0.1:1/notion/one", tool_timeout_sec: 1860, http_headers: { Authorization: "Bearer pass" } } },
     });
   }
 });
@@ -444,7 +453,7 @@ test("unmanaged MCP servers from config/read are disabled in a nested mcp_server
     "foo.bar": { enabled: false },
     "@scope/srv": { enabled: false },
     "my server": { enabled: false },
-    sidebots_sidebots_notion: { url: "http://127.0.0.1:1/notion/one", http_headers: { Authorization: "Bearer tok" } },
+    sidebots_sidebots_notion: { url: "http://127.0.0.1:1/notion/one", tool_timeout_sec: 1860, http_headers: { Authorization: "Bearer tok" } },
   });
 
   // Replacing the Notion workspace mid-turn also aborts Codex so the previous workspace token is dropped.

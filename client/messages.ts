@@ -1,8 +1,11 @@
 import { WORK } from "./suggestions.ts";
+import { sameDay } from "./time.ts";
 import { isSuggestion, oneLine, type Ask, type Found, type Message } from "../server/src/contract.ts";
 
 // How much of a found message shows before the words that matched.
 const SNIPPET_LEAD = 24;
+// How long after an agent's message its next one still reads as said in one go.
+const RUN_GAP_MS = 5 * 60_000;
 
 /** A message as one line, in the chat list or quoted by a reply: an ask's plain words, its text without markdown's marks, what was sent when it has none, or "Done" for a reply with neither, as when an agent finishes without a word. */
 export function preview(message: Message): string {
@@ -36,4 +39,16 @@ export function askOutcome(message: Message, ask: Exclude<Ask, "waiting">): stri
   if (question?.takeover) return { allowed: "Handed back", refused: "Skipped", unanswered: "Not answered" }[ask];
   if (question?.connection) return ask === "allowed" ? "Connected" : "Not connected";
   return { allowed: "Allowed", refused: "Not allowed", unanswered: "Not answered" }[ask];
+}
+
+/**
+ * Whether an agent's message carries on from the one drawn before it in the
+ * chat of `chatId`, so it goes without the agent's name again: both are that
+ * agent's own words or asks to the person, on one day and minutes apart. What
+ * a job or started work sent, a suggestion, and anything between two agents
+ * each start anew.
+ */
+export function continuesRun(before: Message | undefined, message: Message, chatId: string): boolean {
+  const plain = (each: Message) => each.sender === "agent" && each.agent_id === chatId && each.job_id === null && each.peer_id === null && !each.switched && !isSuggestion(each);
+  return before !== undefined && plain(before) && plain(message) && sameDay(before.created_at, message.created_at) && message.created_at - before.created_at <= RUN_GAP_MS;
 }

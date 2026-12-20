@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-nat
 import { Stack, useNavigation, useRouter } from "expo-router";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
 import type { Connected } from "@server/contract";
-import { ACCOUNTS_NOTE, MAC_ONLY, SERVERS_NOTE, connectedAs, connectionGroups, takesAccounts } from "@client/connections";
+import { ACCOUNTS_NOTE, MAC_ONLY, SERVERS_NOTE, connectedAs, connectionGroups, connectionProblem, takesAccounts } from "@client/connections";
 import { BrandLogo } from "@/components/BrandLogo";
 import { FadingText } from "@/components/FadingText";
 import { Rule, Section } from "@/components/Section";
@@ -87,13 +87,13 @@ function AccountsRow({ connected }: { connected: Connected }) {
   const start = () => void connect(connection).catch((reason) => problem("Couldn't connect", reason));
   return (
     <View style={styles.row}>
-      <AppName connected={connected} note={waiting?.status ?? (accounts.length ? undefined : allows)}>
+      <AppName connected={connected} note={waiting?.status ?? (accounts.length ? connectionProblem(connected) : allows)}>
         {waiting ? (
           <Action label="Cancel" spoken={`Cancel signing in to ${name}`} disabled={!waiting.cancel} onPress={() => waiting.cancel?.()} />
         ) : !accounts.length ? (
-          <Action label={kind === "server" ? "Sign in" : "Connect"} spoken={kind === "server" ? `Sign in to ${name}` : `Connect ${name}`} disabled={!!active} onPress={start} />
+          <Action label={kind === "server" ? "Sign in" : "Connect"} spoken={kind === "server" ? `Sign in to ${name}` : `Connect ${name}`} disabled={!!active || connected.available === false} onPress={start} />
         ) : takesAccounts(connected) ? (
-          <Action label="Add account" spoken={`Add account to ${name}`} disabled={!!active} onPress={start} />
+          <Action label="Add account" spoken={`Add account to ${name}`} disabled={!!active || connected.available === false} onPress={start} />
         ) : null}
       </AppName>
       {connectedAs(connected).map(({ account, words, remove }) => (

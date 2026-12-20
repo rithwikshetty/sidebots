@@ -6,7 +6,7 @@
 import type { Page } from "@playwright/test";
 import type { Message } from "../../server/src/contract.ts";
 import { expect, test, type TestServer } from "./fixtures.ts";
-import { addAgent, agentId, field, idle, json, messagesOf, notices, openChat, said, scrollChatTo, sendFromApp, theirs, toast, until, wholeChat } from "./chat-helpers.ts";
+import { addAgent, agentId, agentOf, field, idle, json, messagesOf, notices, openChat, said, scrollChatTo, sendFromApp, theirs, toast, until, wholeChat } from "./chat-helpers.ts";
 
 /** Waits for the agent's ask to wait for the person, and resolves to it as the server has it. */
 const waitingAsk = (server: TestServer, agentId: string) =>
@@ -90,6 +90,56 @@ test.describe("asks, one kind at a time", () => {
 });
 
 test.describe("asks as they happen", () => {
+  test("an answered ask folds into a receipt that opens and closes with its facts and detail", async ({ page, server }) => {
+    const id = await chatWith(page, server);
+    await sendFromApp(page, "/ask tool");
+    const ask = await waitingAsk(server, id);
+    const question = ask.question!;
+    const card = askRow(page, ask).getByTestId("ask-card");
+    const fact = card.getByText(question.facts[0][1], { exact: true });
+    const detail = card.getByTestId("code-block").locator("pre");
+    await expect(fact).toBeVisible();
+    await card.getByTestId("ask-detail").click();
+    await expect(detail).toBeVisible();
+    await card.getByRole("button", { name: "Allow", exact: true }).click();
+    const receipt = card.getByTestId("ask-receipt");
+    await expect(receipt).toHaveAttribute("aria-expanded", "false");
+    await expect(card).toContainText(question.what);
+    await expect(card.getByTestId("ask-outcome")).toHaveText("Allowed");
+    await expect(fact).toBeHidden();
+    await expect(detail).toBeHidden();
+    await receipt.click();
+    await expect(receipt).toHaveAttribute("aria-expanded", "true");
+    await expect(fact).toBeVisible();
+    await expect(detail).toHaveText(question.detail, { useInnerText: true });
+    await expect(card.getByTestId("ask-answers")).toHaveCount(0);
+    await receipt.click();
+    await expect(receipt).toHaveAttribute("aria-expanded", "false");
+    await expect(fact).toBeHidden();
+    await expect(detail).toBeHidden();
+  });
+
+  test("a long answer typed to a choice reads whole once its receipt is opened", async ({ page, server }) => {
+    const id = await chatWith(page, server);
+    await sendFromApp(page, "/ask choice");
+    const ask = await waitingAsk(server, id);
+    const card = askRow(page, ask).getByTestId("ask-card");
+    const answer = `Neither morning works. ${"Come the week after, on any day but Wednesday, and ring at the side door. ".repeat(20)}`.trim();
+    await card.getByRole("textbox", { name: "Type another answer" }).fill(answer);
+    await card.getByRole("button", { name: "Send", exact: true }).click();
+    const receipt = card.getByTestId("ask-receipt");
+    await expect(receipt).toHaveAccessibleName(`${answer}. ${ask.question!.what}`);
+    await expect(card.getByTestId("ask-outcome")).toHaveText(answer);
+    await expect(card.getByTestId("ask-answer")).toHaveCount(0);
+    await receipt.click();
+    const whole = card.getByTestId("ask-answer");
+    await expect(whole).toHaveText(answer);
+    // The answer wraps over many lines inside the card, where the outcome beside the question is cut to one.
+    const [line, wrapped] = await Promise.all([card.getByTestId("ask-outcome").boundingBox(), whole.boundingBox()]);
+    expect(wrapped!.height).toBeGreaterThan(line!.height * 5);
+    expect((await messagesOf(server, id)).find((message) => message.id === ask.id)!.question!.selected).toBe(answer);
+  });
+
   test("/ask twice: the second ask comes once the first is answered", async ({ page, server }) => {
     const id = await chatWith(page, server);
     await sendFromApp(page, "/ask twice");
@@ -115,12 +165,20 @@ test.describe("asks as they happen", () => {
     await expect(said(page, "You said yes, so I emailed Hughes & Son about the tap.")).toBeVisible();
   });
 
-  test("while an ask waits, the working line steps aside and the send button is Stop", async ({ page, server }) => {
+  test("the working line shows the agent, dots and text until the ask takes its place", async ({ page, server }) => {
     const id = await chatWith(page, server);
+    const agent = await agentOf(server, id);
+    await server.control("pause", { ms: 2_500 });
     await sendFromApp(page, "/ask command");
+    const working = page.getByTestId("working-line");
+    await expect(working).toBeInViewport({ ratio: 1 });
+    await expect(working).toHaveRole("status");
+    await expect(working).toHaveText(/\S/);
+    await expect(working.locator(`[style*="/avatars/${agent.avatar_id}/spritesheet"]`)).toBeVisible();
+    await expect(working.locator(".animate-flow:visible")).toHaveCount(3);
     const ask = await waitingAsk(server, id);
     await expect(askRow(page, ask).getByTestId("ask-answers")).toBeVisible();
-    await expect(page.getByTestId("working-line")).toHaveCount(0);
+    await expect(working).toHaveCount(0);
     await expect(page.getByTestId("stop")).toHaveAccessibleName("Stop");
     await expect(field(page)).toBeEnabled();
   });

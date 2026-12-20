@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StatementSync } from "node:sqlite";
 import { z } from "zod";
+import { makeZip } from "./zip.ts";
 import { openStore } from "../src/store.ts";
 import { keepMacAwake } from "../src/awake.ts";
 import { createConnections } from "../src/connections.ts";
@@ -1728,6 +1729,86 @@ test("the person makes, changes, pauses and runs a job from the app, and the age
   assert.deepEqual((await call(ME, "PATCH", `${jobs}/${once.id}`, { enabled: true })).json, { error: "That time has passed. Pick a time still to come." });
 });
 
+test("a monthly subscription job keeps its schedule when receipts move and returns a review pack with gaps", async () => {
+  let time = new Date(2027, 0, 1).getTime();
+  const custom = { unit: "month", interval: 1, start: "2027-02-01", time: "09:00", on: { day: 1 } };
+  const what = "Reconcile the previous calendar month. Exclude personal plans.";
+  const { store, queue, say, home, web } = setup(async (turn) => {
+    const tools = Object.fromEntries(toolsFor(turn).map((tool) => [tool.name, tool]));
+    const use = (name: string, args: object) => tools[name].run(z.object(tools[name].input).parse(args));
+    if (turn.followUps) {
+      const [saved] = store.jobs(agent.id);
+      const sources = saved ? "~/Downloads, Drive, Gmail and work mail" : "Drive and Gmail";
+      if (saved) assert.ok((await use("list_jobs", {})).includes(saved.what));
+      await use("remember_fact", { category: "routine", key: "Subscription receipts", value: sources });
+      return reply(await use("schedule_job", { ...(saved ? { id: saved.id } : { title: "Monthly subscriptions", custom }), what: saved?.what ?? what, subscription_sources: sources }));
+    }
+    assert.match(turn.prompt.text, /Approved sources: ~\/Downloads, Drive, Gmail and work mail/);
+    assert.doesNotMatch(turn.prompt.text, /Drive and Gmail/);
+    assert.equal(turn.prompt.text.match(/Approved sources:/g)?.length, 1);
+    assert.ok(turn.prompt.text.includes(what));
+    assert.match(turn.prompt.text, /continue with the rest/);
+    assert.match(turn.instructions, /Subscription receipts: ~\/Downloads/);
+    assert.match(turn.instructions, /latest directions/);
+    assert.match(turn.instructions, /Never email or submit/);
+    assert.equal(tools.prepare_subscription_pack.checked, "reads");
+    assert.match(await use("prepare_subscription_pack", { month: "2027-01", entries: [], gaps: ["private-test-key"] }), /Keep private values out/);
+    const file = store.keepFile(agent.id, { name: "receipt.pdf", bytes: Buffer.from("original") });
+    await use("track_commitment", { title: "Find missing Studio receipts for January" });
+    const saved = await use("drive_download", { id: "credit", filename: "credit.pdf" });
+    assert.match(saved, /Downloaded "credit.pdf" to attachments\/credit\.pdf/);
+    const paid = { vendor: "Studio", currency: "USD", date: "2027-01-04", kind: "payment", amount: "10.10", source: "Downloads", evidence: "original" };
+    const review = await use("prepare_subscription_pack", {
+      month: "2027-01",
+      entries: [
+        { ...paid, reference: "one", file },
+        { ...paid, reference: "two", source: "Gmail", evidence: "bank_alert" },
+        { ...paid, reference: "three", file: join(home, "outside.pdf") },
+        { ...paid, reference: "four", source: "Drive credit", file: "attachments/credit.pdf", kind: "refund", amount: "1.25" },
+      ],
+      gaps: ["Work mail unavailable"],
+    });
+    assert.match(review, /Follow up/);
+    assert.match(await use("track_commitment", { title: "Save the Drive refund" }), /Keep Google results out of saved commitments/);
+    return reply(review);
+  }, () => time);
+  const person = store.personByName(ME)!;
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  store.setApiKey(person.id, "claude", "private-test-key");
+  store.setConnection(person.id, "drive", { account: "billing@example.com", token: "test", expires: null });
+  writeFileSync(join(home, "outside.pdf"), "private");
+  await say(ME, agent.id, "Prepare a monthly subscription review.");
+  await queue.kick(agent.id);
+  const [job] = store.jobs(agent.id);
+  assert.match(job.what, /Drive and Gmail/);
+  await say(ME, agent.id, "Check Downloads and work mail too.");
+  await queue.kick(agent.id);
+  assert.deepEqual(store.jobs(agent.id).map((j) => [j.id, j.next_at]), [[job.id, job.next_at]]);
+  time = job.next_at!;
+  web.request = async (url, init) => {
+    assert.equal(url, "https://drivemcp.googleapis.com/mcp/v1");
+    const { id, params } = mcpCall(init);
+    assert.equal(params.arguments.fileId, "credit");
+    if (params.name === "get_file_metadata") return mcpReply(id, { id: "credit", title: "credit.pdf", mimeType: "application/pdf" });
+    assert.equal(params.name, "download_file_content");
+    return mcpReply(id, { content: Buffer.from("credit note").toString("base64") });
+  };
+  await queue.kick(agent.id);
+  const message = store.messages(agent.id).at(-1)!;
+  assert.equal(message.job_id, job.id, message.body);
+  assert.equal(message.attachments.length, 3, message.body);
+  const [summary, original, credit] = message.attachments.map((path) => readFileSync(join(store.agentHome(agent.id), path), "utf8"));
+  assert.equal(original, "original");
+  assert.equal(credit, "credit note");
+  assert.match(summary, /2027-01-payment-1.pdf/);
+  assert.match(summary, /bank alert only/);
+  assert.match(summary, /original missing or unreadable/);
+  assert.match(summary, /Work mail unavailable/);
+  assert.match(summary, /awaiting receipts 20.20\nBalance for review USD 8.85/);
+  assert.equal(store.commitments(person.id)[0].title, "Find missing Studio receipts for January");
+  assert.equal(store.job(agent.id, job.id)?.next_at, new Date(2027, 2, 1, 9).getTime());
+});
+
 test("the agent schedules and edits monthly invoices and each run gets its date and month-specific instructions", async () => {
   let time = new Date(2027, 0, 1).getTime();
   const custom = { unit: "month", interval: 1, start: "2027-01-01", time: "09:00", on: { day: 24 }, weekend: "nearest", until: "2027-04-30" };
@@ -2813,6 +2894,43 @@ test("an agent asks another, which answers in a turn of its own, and the first t
   assert.deepEqual(sent.map((notice) => [notice.title, notice.body]), [["Mochi", "It's sorted: £85."]]);
 });
 
+test("a WhatsApp share keeps just the transcript and separate files with the chosen agent, including on retry", async () => {
+  const prompts: string[] = [];
+  const { queue, app, phoneOf, store, mochi, cog, chat, say } = await twoAgents(async (turn) => {
+    prompts.push(turn.prompt.text);
+    return reply("ok");
+  });
+  const content = "[12/3/26, 09:15] Lee: Order 23\n> Blue, please";
+  const zip = new File([makeZip([{ name: "Family/_chat.txt", content }, { name: "Family/photo.jpg", content: "private" }])], "WhatsApp Chat - Family.zip");
+  const post = async (archive: File) => {
+    const form = new FormData();
+    form.append("body", "Shared from WhatsApp\n\n> @Cog see this");
+    form.append("sendId", "capture");
+    form.append("files", new File(["image"], "sample.png"));
+    form.append("files", archive);
+    return app.request(`/agents/${mochi.id}/messages/whatsapp`, { method: "POST", headers: phoneOf(ME), body: form });
+  };
+  assert.equal((await post(new File(["wrong type"], "chat.pdf"))).status, 400);
+  assert.equal((await post(new File(["broken"], "chat.zip"))).status, 400);
+  assert.deepEqual(await chat(mochi.id), []);
+  assert.deepEqual(readdirSync(join(store.agentHome(mochi.id), "attachments")), []);
+  const sent = await post(zip);
+  assert.equal(sent.status, 201);
+  const message = (await sent.json()) as Message;
+  assert.equal((await post(zip)).status, 200);
+  await queue.kick(mochi.id);
+  assert.deepEqual(await chat(cog.id), []);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /> @Cog see this/);
+  assert.doesNotMatch(prompts[0], /Named with @|ask_agent/);
+  assert.match(message.attachments[1], /-WhatsApp-Chat-+Family\.txt$/);
+  const read = (path: string) => readFileSync(join(store.agentHome(mochi.id), path));
+  assert.deepEqual(message.attachments.map((path) => read(path).toString()), ["image", content]);
+  const ordinary = await say(ME, mochi.id, "As a ZIP", [zip]);
+  assert.deepEqual(read(ordinary.json.attachments[0]), Buffer.from(await zip.arrayBuffer()));
+  await queue.kick(mochi.id);
+});
+
 test("a message that starts with another agent's name goes straight to it with its files, and the answer comes back to the chat", async () => {
   const prompts: string[] = [];
   const { queue, say, mochi, cog, chat } = await twoAgents(async (turn, cogs) => {
@@ -3458,7 +3576,10 @@ test("an agent asks for a connection, the person makes it by signing in on their
       [{ connection: "notion", name: "Notion", allows: CONNECTIONS.notion.allows, kind: "oauth", account: null, accounts: [] }, null, true],
     ],
   );
-  assert.deepEqual(listed.slice(4).map((c) => [c.connection, c.kind]), [["reminders", "local"], ["notes", "local"], ["contacts", "local"]]);
+  assert.equal(listed[4].connection, "outlook");
+  assert.equal(listed[4].available, false);
+  assert.match(listed[4].allows, /SIDEBOTS_MICROSOFT_CLIENT/);
+  assert.deepEqual(listed.slice(5).map((c) => [c.connection, c.kind]), [["apple_calendar", "local"], ["reminders", "local"], ["notes", "local"], ["contacts", "local"], ["workbook", "local"]]);
 
   // The phone opens Google's page, which is asked for what Gmail needs and comes back to the app.
   const signIn = (await call(ME, "POST", "/connections/gmail/sign-in")).json as { url: string; redirect: string };
@@ -3472,7 +3593,8 @@ test("an agent asks for a connection, the person makes it by signing in on their
   const back = `${signIn.redirect}?state=${page.searchParams.get("state")}&code=one-time`;
   // A sign-in is its own person's to finish, and Sidebots has no connection by another name.
   assert.equal((await call(HER, "PUT", "/connections/gmail", { url: `${signIn.redirect}?state=made-up&code=one-time` })).status, 400);
-  assert.equal((await call(ME, "POST", "/connections/outlook/sign-in")).status, 404);
+  assert.equal((await call(ME, "POST", "/connections/outlook/sign-in")).status, 501);
+  assert.equal((await call(ME, "POST", "/connections/unknown/sign-in")).status, 404);
 
   // The code is swapped for Google's tokens with the secret whose hash the page was given, and the agent goes on.
   const connected = await call(ME, "PUT", "/connections/gmail", { url: back });
@@ -4458,4 +4580,121 @@ test("Drive disconnect removes tracked downloads and message copies after a rest
   } finally {
     reopened.close();
   }
+});
+
+test("repeated failed Drive searches surface once in chat even if the agent moves on", async () => {
+  const { store, queue, web, call, say } = setup(async (turn) => {
+    for (let attempt = 0; attempt < 2; attempt++) await turn.useConnection("drive_search", {});
+    return reply("I checked somewhere else.");
+  });
+  const searches: string[] = [];
+  web.request = async (url, init) => {
+    if (url.endsWith("/token")) return Response.json({ access_token: "test", scope: "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file" });
+    searches.push(mcpCall(init).params.name);
+    return Response.json({ error: { details: [{ reason: "SERVICE_DISABLED" }] } }, { status: 403 });
+  };
+  store.setConnection(store.personByName(ME)!.id, "drive", { account: "me", token: "test" });
+  const agent = (await call(ME, "POST", "/agents", { name: "Theo", avatarId: "mochi" })).json;
+  await say(ME, agent.id, "find my workbook");
+  await queue.kick(agent.id);
+  assert.deepEqual(searches, ["search_files", "search_files"]);
+  const messages = (await call(ME, "GET", `/agents/${agent.id}/messages`)).json as Message[];
+  assert.equal(messages.filter((m) => m.body.includes("enable drive.googleapis.com")).length, 1);
+  assert.equal(messages.at(-1)?.body, "I checked somewhere else.");
+});
+
+test("quiet provider progress leaves pending files on the final reply and corrections retire old work", async () => {
+  let time = Date.now();
+  const { app, phoneOf, queue, store, call, say } = setup(async (turn) => {
+    if (turn.prompt.text === "find receipts") {
+      writeFileSync(join(turn.cwd, "pack.csv"), "amount");
+      turn.scheduleJob({ title: "Prepare the monthly claim", what: "Check receipts.", daily_at: "09:00" });
+      turn.sendFiles(["pack.csv"]);
+      time += 61_000;
+      turn.sendUpdate!("Checking refunds.", true);
+      const staged = turn.suggest({ title: "Old offer", why: "", what: "Old." });
+      turn.suggest({ title: "Find originals", why: "", what: "Look in the browser." });
+      turn.suggest({ title: "Compare plans", why: "", what: "Compare prices." });
+      await say(ME, agent.id, "also give a headline");
+      const [extra] = turn.followUps!.take();
+      turn.seen([extra.id]);
+      assert.equal(turn.withdrawSuggestion!(staged.match(/with id (\S+)/)![1]), "Withdrawn.");
+      turn.replied("Two receipts missing.", [turn.prompt.id, extra.id]);
+      return { sessionId: "session-1", contextTokens: 0, cost: 0, tokens: 0 };
+    }
+    if (turn.prompt.text.includes("started a piece of work you suggested")) {
+      assert.match(turn.prompt.text, /Later messages from Alex[\s\S]*Replying to your message: "Find originals"[\s\S]*I'll find them myself[\s\S]*proof.pdf/);
+      return reply("Compared.");
+    }
+    const [card] = store.waitingSuggestions(agent.id);
+    assert.ok(turn.instructions.includes(card.id));
+    assert.match(turn.instructions, /Prepare the monthly claim/);
+    const withdraw = toolsFor(turn).find((each) => each.name === "withdraw_suggestion")!;
+    assert.equal(await withdraw.run({ id: card.id }), "Withdrawn.");
+    turn.suggest({ title: "Review copies", why: "", what: "Review uploaded copies." });
+    return reply("Okay.");
+  }, () => time);
+  const agent = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json;
+  await say(ME, agent.id, "find receipts");
+  await queue.kick(agent.id);
+  const [, progress, , final, card] = store.messages(agent.id);
+  assert.deepEqual([progress.interim, progress.attachments, final.attachments.length], [true, [], 1]);
+  assert.equal(card.ask, "waiting");
+  const form = new FormData();
+  form.append("body", "I'll find them myself.");
+  form.append("replyTo", card.id);
+  form.append("files", new File(["copy"], "proof.pdf"));
+  await app.request(`/agents/${agent.id}/messages`, { method: "POST", headers: phoneOf(ME), body: form });
+  await queue.kick(agent.id);
+  assert.deepEqual(store.waitingSuggestions(agent.id).map((m) => m.question?.what), ["Compare plans", "Review copies"]);
+  assert.equal(store.message(agent.id, card.id)?.ask, "unanswered");
+  assert.equal((await call(ME, "POST", `/agents/${agent.id}/asks/${card.id}`, { allow: true })).status, 409);
+  const [other] = store.waitingSuggestions(agent.id);
+  assert.ok(queue.answer(agent.id, other.id, true));
+  await queue.kick(agent.id);
+  assert.equal(store.messages(agent.id).at(-1)?.body, "Compared.");
+});
+
+test("a scheduled brief sees the person's earlier decisions without rerunning a suggestion", async () => {
+  let time = Date.now();
+  const prompts: string[] = [];
+  const { store, queue, call, say } = setup(async (turn) => {
+    if (turn.prompt.text === "brief") {
+      turn.scheduleJob({ title: "Brief", what: "Find open work.", every_minutes: 5 });
+      return reply("Scheduled.");
+    }
+    prompts.push(turn.prompt.text);
+    if (prompts.length === 1) turn.suggest({ title: "Draft the programme", why: "", what: "Draft it." });
+    return reply("Morning.");
+  }, () => time);
+  const agent = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json;
+  await say(ME, agent.id, "brief");
+  await queue.kick(agent.id);
+  time += 5 * 60_000;
+  await queue.kick(agent.id);
+  const [card] = store.waitingSuggestions(agent.id);
+  await call(ME, "POST", `/agents/${agent.id}/asks/${card.id}`, { allow: false });
+  time += 5 * 60_000;
+  await queue.kick(agent.id);
+  assert.match(prompts[1], /\(not now\) Draft the programme/);
+  assert.doesNotMatch(prompts[1], /Draft it\./);
+});
+
+test("a correction just after publishing can replace one card by its original id", async () => {
+  const { queue, store, call, say } = setup(async (turn) => {
+    const first = turn.suggest({ title: "Find originals", why: "", what: "Look in Drive." });
+    turn.suggest({ title: "Compare plans", why: "", what: "Compare prices." });
+    turn.replied("Two options.", [turn.prompt.id]);
+    await say(ME, agent.id, "Use Downloads instead.");
+    const [later] = turn.followUps!.take();
+    turn.seen([later.id]);
+    assert.equal(turn.withdrawSuggestion!(first.match(/with id (\S+)/)![1]), "Withdrawn.");
+    turn.suggest({ title: "Check Downloads", why: "", what: "Look in Downloads." });
+    turn.replied("Updated.", [later.id]);
+    return { sessionId: "session-1", contextTokens: 0, cost: 0, tokens: 0 };
+  });
+  const agent = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json;
+  await say(ME, agent.id, "find receipts");
+  await queue.kick(agent.id);
+  assert.deepEqual(store.waitingSuggestions(agent.id).map((m) => m.question?.what), ["Compare plans", "Check Downloads"]);
 });

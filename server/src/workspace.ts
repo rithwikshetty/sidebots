@@ -11,7 +11,9 @@ export class Told extends Error {
   }
 }
 
-export type Call = <Said>(name: string, args?: Record<string, unknown>) => Promise<Said>;
+export class DriveProblem extends Told {}
+
+export type Call = <Said>(name: string, args?: Record<string, unknown>, beforeResume?: () => Promise<void>) => Promise<Said>;
 export type Choose = (question: Question) => Promise<string | undefined>;
 
 const VERSION = "2026-07-28";
@@ -37,7 +39,7 @@ const approval = z.object({
   }),
 });
 
-type Failure = { code?: number; message?: string; status?: string; errors?: { reason?: string }[]; details?: { reason?: string }[] };
+type Failure = { code?: number; message?: string; status?: string; errors?: { reason?: string }[]; details?: { reason?: string; metadata?: { consumer?: string } }[] };
 type Result = {
   resultType?: string;
   isError?: boolean;
@@ -77,16 +79,36 @@ async function responseOf(response: Response, id: string, limit: number): Promis
   return {};
 }
 
+type Service = "gmail" | "calendar" | "drive" | "sheets";
+const appName = (service: Service) => service === "sheets" ? "Google Sheets" : CONNECTIONS[service].name;
+
+export function refusal(service: Service, response: Response, error?: Failure, text?: string) {
+  const app = appName(service);
+  const reasons = [...(error?.errors ?? []), ...(error?.details ?? [])].flatMap((item) => item.reason ? [item.reason] : []);
+  const message = error?.message ?? text ?? response.statusText;
+  const status = !response.ok ? response.status : error?.code ?? (/NOT_FOUND/.test(message) ? 404 : /INVALID_ARGUMENT/.test(message) ? 400 : undefined);
+  if ((service === "drive" || service === "sheets") && status === 401) {
+    return new DriveProblem("Google Drive rejected the sign-in. Retry or reconnect this account in Settings → Connections.", 401);
+  }
+  if (status === 403 && (reasons.some((r) => r === "accessNotConfigured" || r === "SERVICE_DISABLED") || /API.*(?:has not been used|disabled)/i.test(message))) {
+    const project = error?.details?.find((d) => d.metadata?.consumer)?.metadata?.consumer?.match(/^projects\/(\d+)$/)?.[1] ?? message.match(/project (\d+)/i)?.[1];
+    const owner = `Ask the owner of the Sidebots Google Cloud project${project ? ` ${project}` : ""}`;
+    if (service === "drive") return new DriveProblem(`Google Drive is disabled. ${owner} to enable drive.googleapis.com and drivemcp.googleapis.com, then retry.`, 403, reasons);
+    return new Told(`${app} is disabled in the Google Cloud project. The project owner needs to enable the ${app} API and its MCP API. Signing in again won't help.`, 403, reasons);
+  }
+  return new Told(`${app} refused that: ${message}`, status, reasons);
+}
+
 export function workspace(
-  service: "gmail" | "calendar" | "drive",
+  service: Service,
   account: string,
   send: (url: string, headers: Record<string, string>, body: string) => Promise<Response>,
   choose?: Choose,
   unattended = false,
 ): Call {
-  const app = CONNECTIONS[service].name;
+  const app = appName(service);
   const url = `https://${service}mcp.googleapis.com/mcp/v1${unattended ? "self" : ""}`;
-  return async <Said>(name: string, args: Record<string, unknown> = {}) => {
+  return async <Said>(name: string, args: Record<string, unknown> = {}, beforeResume?: () => Promise<void>) => {
     const params = {
       name,
       arguments: args,
@@ -106,19 +128,15 @@ export function workspace(
         "Mcp-Name": name,
         "Accept-Language": Intl.DateTimeFormat().resolvedOptions().locale,
       }, JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { ...params, ...answer } }));
+      if (response.status === 401 && (service === "drive" || service === "sheets")) {
+        await response.body?.cancel().catch(() => undefined);
+        throw refusal(service, response);
+      }
       const reply = await responseOf(response, id, (name === "download_file_content" ? 70 : 10) * 1024 * 1024);
       const result = reply.result;
       const error = reply.error ?? result?._meta?.["google.com/error"];
       const text = result?.content?.find((part) => part.type === "text")?.text;
-      if (!response.ok || error || result?.isError) {
-        const reasons = [...(error?.errors ?? []), ...(error?.details ?? [])].flatMap((item) => item.reason ? [item.reason] : []);
-        const message = error?.message ?? text ?? response.statusText;
-        if (response.status === 403 && /API has not been used in project .* or it is disabled/.test(message)) {
-          throw new Told(`${app} is disabled in the Google Cloud project. The project owner needs to enable the ${app} API and its MCP API. Signing in again won't help.`, 403);
-        }
-        const status = !response.ok ? response.status : error?.code ?? (/NOT_FOUND/.test(message) ? 404 : /INVALID_ARGUMENT/.test(message) ? 400 : undefined);
-        throw new Told(`${app} refused that: ${message}`, status, reasons);
-      }
+      if (!response.ok || error || result?.isError) throw refusal(service, response, error, text);
       if (reply.jsonrpc !== "2.0" || reply.id !== id || !result) throw new Told(`${app} returned an unexpected response.`);
       return { result, text };
     };
@@ -135,6 +153,7 @@ export function workspace(
       const label = await choose({ kind: "choice", fixedOptions: true, title: app, what: title, facts: [["Account", account], ["Tool", name]], why: message, detail: "", options });
       if (!label || !options.includes(label)) throw new Told("The request was cancelled. Do not repeat it.");
       const choice = values[options.indexOf(label)];
+      if (choice !== "DENY_ONCE") await beforeResume?.();
       ({ result, text } = await post({ requestState, inputResponses: { approval_choice: { action: "accept", content: { approval_choice: choice } } } }));
       if (choice === "DENY_ONCE") throw new Told("The person declined. Do not repeat this action.");
     }

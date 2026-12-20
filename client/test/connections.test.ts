@@ -1,14 +1,25 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Connected, Connection } from "../../server/src/contract.ts";
+import { CONNECTIONS, type Connected, type Connection } from "../../server/src/contract.ts";
 import { removeConnectionConfirmation } from "../confirmations.ts";
-import { connectedAs, connectionGroups, startingAccess, takesAccounts, withAccess } from "../connections.ts";
+import { accessNote, connectedAs, connectionGroups, connectionProblem, startingAccess, takesAccounts, withAccess } from "../connections.ts";
 
 const connected = (connection: Connection, account: string | null): Connected => ({ connection, name: connection, allows: "", logo: { path: "", color: null }, kind: "oauth", account, accounts: account ? [{ account }] : [] });
 
 test("choosing an agent's apps starts from those connected, or from every one while none is", () => {
   assert.deepEqual(startingAccess([connected("gmail", "me@example.com"), connected("notion", null)]), ["gmail"]);
   assert.deepEqual(startingAccess([connected("gmail", null), connected("notion", null)]), ["gmail", "notion"]);
+});
+
+test("Outlook supports multiple accounts and stays out of agent access until configured", () => {
+  const outlook = connected("outlook", null);
+  const unavailable = { ...outlook, available: false };
+  assert.equal(accessNote(unavailable), "Setup required");
+  assert.deepEqual(startingAccess([unavailable]), []);
+  assert.equal(accessNote(outlook), "Not connected");
+  assert.equal(takesAccounts(outlook), true);
+  assert.deepEqual(startingAccess([outlook]), ["outlook"]);
+  assert.equal(accessNote(connected("outlook", "work@example.com")), "Connected");
 });
 
 test("turning an app on or off for an agent changes only that app", () => {
@@ -44,5 +55,23 @@ test("removing a Google app or one account warns about related replies and manag
     assert.equal(multiple.title, "Remove work@example.com?");
     for (const prompt of [single, multiple]) assert.match(prompt.message, /Sidebots will clear related replies and downloads it manages/);
   }
+  assert.doesNotMatch(removeConnectionConfirmation(connected("outlook", "office@example.com")).message, /replies|downloads/);
   assert.doesNotMatch(removeConnectionConfirmation(connected("notion", "workspace")).message, /replies|downloads/);
+});
+
+test("a failed Drive account shows how to fix access in both clients", () => {
+  const drive = connected("drive", "me@example.com");
+  drive.accounts[0].problem = "Enable drive.googleapis.com";
+  assert.equal(connectionProblem(drive), "me@example.com · Enable drive.googleapis.com");
+  assert.doesNotMatch(connectedAs(drive)[0].words, /Connected as/);
+});
+
+test("Apple Calendar is a Mac switch with its own agent access, separate from Google Calendar", () => {
+  const apple: Connected = { ...connected("apple_calendar", "On this Mac"), ...CONNECTIONS.apple_calendar };
+  const google = connected("calendar", "me@example.com");
+  const groups = connectionGroups([google, apple]);
+  assert.deepEqual(groups.local, [apple]);
+  assert.deepEqual(groups.cloud, [google]);
+  assert.deepEqual(withAccess(startingAccess([google, apple]), "calendar", false), ["apple_calendar"]);
+  assert.deepEqual(startingAccess([google, { ...apple, available: false }]), ["calendar"]);
 });

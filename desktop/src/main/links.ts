@@ -1,6 +1,5 @@
-// Which addresses the app hands to the system browser, and which files go to
-// the system's own apps. The window's page uses this too, so nothing here may
-// need Node.
+// Which addresses the app hands to the system browser and which files
+// go to the system's own apps.
 
 /** Whether an address is a web page's: `http` or `https`, and nothing a browser would run or open as a file. */
 export function isWeb(address: string): boolean {

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { exchanges, type AgentWithLatest, type Message } from "@server/contract.ts";
 import { standingOf, type Standing } from "@client/exchanges.ts";
 import { isImage, isPage } from "@client/files.ts";
-import { AskAnswer, AskCard } from "../chat/AskCard.tsx";
+import { AskCard } from "../chat/AskCard.tsx";
 import { FileCard, PageCard, Photos } from "../chat/Attachments.tsx";
 import { Bubble } from "../chat/Bubble.tsx";
 import { Markdown } from "../chat/Markdown.tsx";
@@ -112,9 +112,8 @@ export function ExchangeView({ view }: { view: ExchangeView }) {
 /**
  * One message of the exchange beside the avatar of the agent that said it:
  * its pictures, pages and files above its bubble, and its words in the
- * bubble. An ask for the person's OK is on the neutral bubble at the start,
- * whichever agent raised it, with its card in place of the words and Allow
- * and Don't allow while it waits.
+ * bubble. An ask for the person's OK is its card at the start, whichever
+ * agent raised it, in place of a bubble.
  */
 function Said({ message, by, mine, color }: { message: Message; by: AgentWithLatest; mine: boolean; color: string | null }) {
   const end = mine && !message.question;
@@ -133,10 +132,7 @@ function Said({ message, by, mine, color }: { message: Message; by: AgentWithLat
           <FileCard key={path} agentId={message.agent_id} path={path} />
         ))}
         {message.question ? (
-          <Bubble side="start" className="max-w-full">
-            <AskCard question={message.question} from={message.agent_id} />
-            {message.ask ? <AskAnswer message={message} ask={message.ask} /> : null}
-          </Bubble>
+          <AskCard message={message} from={message.agent_id} />
         ) : message.body ? (
           <Bubble side={end ? "end" : "start"} color={end && color ? color : undefined} className="max-w-[85%]">
             <Markdown text={message.body} onColor={end} />

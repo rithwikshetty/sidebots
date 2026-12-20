@@ -1,5 +1,5 @@
 import type { Agent, Connected, Job } from "../server/src/contract.ts";
-import { takesAccounts } from "./connections.ts";
+import { isGoogle } from "./connections.ts";
 
 /** What an app asks before it does something that can't be undone: the question, what is lost, the word on the button that goes ahead, and what to say when going ahead fails. */
 export type Confirmation = { title: string; message: string; action: string; failed: string };
@@ -24,6 +24,6 @@ export function removeConnectionConfirmation(connected: Connected, account?: str
   }
   const one = account && connected.accounts.length > 1;
   const access = one ? `Your agents will no longer use ${account} in ${connected.name}.` : "None of your agents can use it until you connect it again.";
-  const message = takesAccounts(connected) ? `${access} Sidebots will clear related replies and downloads it manages.` : access;
+  const message = isGoogle(connected) ? `${access} Sidebots will clear related replies and downloads it manages.` : access;
   return { title: `Remove ${one ? account : connected.name}?`, message, action: "Remove", failed: "Couldn't remove it" };
 }

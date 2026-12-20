@@ -1,5 +1,3 @@
-// Which hosts the browser the agents share may reach.
-
 import { BlockList, isIP } from "node:net";
 
 // The addresses of this computer, its networks and no one in particular.

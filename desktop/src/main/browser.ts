@@ -13,8 +13,8 @@ import type { BrowserMove, BrowserState, Place } from "../bridge.ts";
 import { MAX_BYTES } from "../../../client/files.ts";
 import { CONTRACT_HEADER, CONTRACT_VERSION, siteOf, type BrowserAction, type BrowserCommand, type BrowserResult } from "../../../server/src/contract.ts";
 import { type Did, type Doing, hands } from "./hands.ts";
-import { isPublicHost } from "./hosts.ts";
 import { isWeb } from "./links.ts";
+import { isPublicHost } from "./publicHost.ts";
 
 const PARTITION = "persist:sidebots-browser";
 // The world the app's own script runs in, apart from the page's.

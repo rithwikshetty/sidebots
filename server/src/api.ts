@@ -12,6 +12,7 @@ import type { BrowserResult, ConnectionId, Effort, FactCategory, JobFields, Pair
 import type { Connections } from "./connections.ts";
 import type { AgentChanges, Device, Person, Store } from "./store.ts";
 import { relatedWords } from "./apple.ts";
+import { whatsAppTranscript } from "./zip.ts";
 import { checkUpdate } from "./programs.ts";
 import { createVoice } from "./voice.ts";
 import type { Queue } from "./runner.ts";
@@ -386,11 +387,12 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
 
   /**
    * A message arrives as a form, with `body` for the text, `files` for anything
-   * sent with it, `replyTo` for the message it answers and `sendId` for retries. Text alone can come as JSON.
+   * sent with it, `replyTo` for the message it answers and `sendId` for retries.
+   * A WhatsApp share marks `source` as `whatsapp`. Text alone can come as JSON.
    * A browser writes each line break in a form's text as CRLF, and the text
    * is kept with plain newlines whichever app sent it.
    */
-  app.post("/agents/:id/messages", bodyLimit({ maxSize: MESSAGE_BYTES }), async (c) => {
+  app.on("POST", ["/agents/:id/messages", "/agents/:id/messages/whatsapp"], bodyLimit({ maxSize: MESSAGE_BYTES }), async (c) => {
     const agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent) return c.json({ error: "No such agent." }, 404);
     const json = c.req.header("Content-Type")?.startsWith("application/json");
@@ -403,6 +405,18 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     const uploads = await Promise.all(files.map(async (file) => ({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) })));
     const sent = sendId && store.sentMessage(agent.id, sendId);
     if (sent) return c.json(sent);
+    const importing = c.req.path.endsWith("/whatsapp");
+    if (importing || form.source === "whatsapp") {
+      const archives = uploads.filter(({ name }) => /\.zip$/i.test(name));
+      if (archives.length > 1 || (importing && !archives.length)) return c.json({ error: "Share one WhatsApp export at a time." }, 400);
+      const archive = archives[0];
+      if (archive) {
+        const transcript = whatsAppTranscript(archive.bytes);
+        if (!transcript) return c.json({ error: "Can't read a single WhatsApp chat from this ZIP. Share the chat .txt file or export without media. ZIPs can contain up to 4,096 entries and 10 MB of chat text." }, 400);
+        archive.name = archive.name.slice(0, -4) + ".txt";
+        archive.bytes = new TextEncoder().encode(transcript);
+      }
+    }
     const replyTo = typeof form.replyTo === "string" ? store.message(agent.id, form.replyTo)?.id : undefined;
     const message = store.addMessage(agent.id, "person", body, "queued", { sendId, files: uploads, replyTo });
     void queue.kick(agent.id);
@@ -474,7 +488,10 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
   const said = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 
   /** The apps the person's agents can use as them, each with the account it is connected as. */
-  app.get("/connections", (c) => c.json(connections.list(c.var.person.id)));
+  app.get("/connections", (c) => {
+    void connections.checkDrive(c.var.person.id);
+    return c.json(connections.list(c.var.person.id));
+  });
 
   /** Adds a tool server of the person's own by its address, for their agents to use once they have signed in to it, or at once when it needs no sign-in. */
   app.post("/connections", async (c) => {
@@ -525,7 +542,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     }
   });
 
-  /** Enables or disables a local macOS connection (Apple Reminders, Notes or Contacts). */
+  /** Enables or disables a local macOS connection. */
   app.put("/connections/:id/local", async (c) => {
     const connection = connectionNamed(c.var.person, c.req.param("id"));
     if (!connection || isServer(connection)) return c.json({ error: "No such connection." }, 404);

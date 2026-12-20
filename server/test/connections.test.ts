@@ -149,7 +149,7 @@ test("Gmail search reads a day by this machine's clock and reports more matches 
   assert.deepEqual(sent.slice(1), [["search_threads", args], ["search_threads", { ...args, pageToken: "next" }]]);
 });
 
-test("calendar searches default to the primary calendar and read a named calendar with local times, notes and meeting links", async () => {
+test("calendar searches read the primary or a named calendar with local times, notes and meeting links", async () => {
   const work = "work@import.calendar.google.com";
   const notes = `Agenda: the week ahead. ${"_".repeat(300)} Join the call: https://calls.example/standup`;
   const event = {
@@ -190,15 +190,16 @@ test("calendar searches default to the primary calendar and read a named calenda
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const range = { startTime: "2026-11-19T00:00:00", endTime: "2026-11-21T00:00:00", timeZone, orderBy: "startTime", pageSize: 50, eventType: ["DEFAULT", "OUT_OF_OFFICE", "FOCUS_TIME", "WORKING_LOCATION", "BIRTHDAY", "FROM_GMAIL"] };
   assert.equal(
-    await use("calendar_events", { from, to, text: "bike" }),
+    await use("calendar_events", { from, to, text: "bike", calendar: "primary" }),
     "id e1\nBike repair\n2026-11-20T15:00:00 to 2026-11-20T16:00:00\nAt The shop\nJoin at https://meet.example/bike\nWith anna@example.com (accepted), alex@example.com (the person, tentative)",
   );
   assert.deepEqual(sent, [["list_events", { ...range, fullText: "bike" }]]);
-  assert.match(await use("calendar_events", { from, to, text: "busy" }), /The calendar has more then than this\. Look in a shorter time for the rest\.$/);
+  assert.match(await use("calendar_events", { from, to, text: "busy" }), /The calendars have more then than this\. Look in a shorter time for the rest\.$/);
+  assert.deepEqual(sent.slice(-2).map(([, args]) => args.calendarId), ["alex@example.com", work]);
   assert.equal(await use("calendar_events", { from: "next Friday", to }), "from must be a time such as 2026-11-16T17:00.");
 
   sent.length = 0;
-  assert.equal(await use("calendar_list", {}), `Alex, id alex@example.com\nWork, id ${work}`);
+  assert.equal(await use("calendar_list", {}), `Provider google, account alex@example.com\nAlex, id alex@example.com, the person's own, selection unknown\nWork, id ${work}, selection unknown`);
   assert.deepEqual(sent, [["list_calendars", { pageSize: 250 }], ["list_calendars", { pageSize: 250, pageToken: "next" }]]);
   const label = `Calendar: Work, id ${work}`;
   const lines = "Standup\n2026-11-20T09:30:00 to 2026-11-20T10:00:00\nOne time of an event that repeats. Changing or removing it leaves the other times as they are.\nJoin at https://calls.example/abc\nWith sam@work.example (declined)";
@@ -209,6 +210,45 @@ test("calendar searches default to the primary calendar and read a named calenda
   assert.deepEqual(sent.at(-1), ["list_events", { ...range, calendarId: work }]);
   assert.equal(await use("calendar_event", { id: "w2", calendar: work }), `id w2\n${label}\n${lines}\n${notes}`);
   assert.deepEqual(sent.at(-1), ["get_event", { eventId: "w2", calendarId: work }]);
+});
+
+test("Google Calendar merges selected calendars, prefers the primary copy and identifies skipped or unavailable calendars", async () => {
+  const work = "work@import.calendar.google.com";
+  const calendars = [
+    { id: work, summary: "Calendar", summaryOverride: "Work", selected: true, accessRole: "reader" },
+    { id: "alex@example.com", summary: "Alex", selected: true },
+    { id: "races", summary: "Races", selected: false },
+    { id: "gone", summary: "Club", selected: true },
+  ];
+  const bike = { id: "e1", iCalUID: "bike", summary: "Bike repair", start: { date: "2026-11-20" }, end: { date: "2026-11-21" } };
+  const standup = { id: "w1", iCalUID: "standup", summary: "Standup", start: { date: "2026-11-19" }, end: { date: "2026-11-20" } };
+  const { sent, use } = setup((name, args) => {
+    if (name === "list_calendars") return { calendars };
+    if (args.calendarId === "gone") return Response.json({ error: { message: "Not Found" } }, { status: 404 });
+    if (args.calendarId === work) return { events: [standup, { ...bike, id: "w2" }, { ...standup, id: "w3", start: { date: "2026-11-21" }, end: { date: "2026-11-22" } }] };
+    return { events: [bike] };
+  });
+  const range = { from: "2026-11-19", to: "2026-11-22" };
+  const label = `Calendar: Work, id ${work}, read only`;
+  assert.equal(await use("calendar_events", { ...range, text: "bike" }), [
+    "Not looked at, since the person has them unticked: Races.",
+    `id w1\n${label}\nStandup\n2026-11-19 to 2026-11-20`,
+    "id e1\nBike repair\n2026-11-20 to 2026-11-21",
+    `id w3\n${label}\nStandup\n2026-11-21 to 2026-11-22`,
+    "The calendar Club is left out. Google Calendar refused that: Not Found",
+  ].join("\n\n"));
+  assert.deepEqual(sent.slice(1).map(([name, args]) => [name, args.calendarId, args.fullText]), [work, "alex@example.com", "gone"].map((id) => ["list_events", id, "bike"]));
+  assert.equal(await use("calendar_list", {}), [
+    "Provider google, account alex@example.com",
+    `Work, id ${work}, ticked, read only`,
+    "Alex, id alex@example.com, the person's own, ticked",
+    "Races, id races, unticked",
+    "Club, id gone, ticked",
+  ].join("\n"));
+  sent.length = 0;
+  assert.match(await use("calendar_events", { ...range, calendar: "Races" }), /^id e1\nCalendar: Races, id races\nBike repair\n/);
+  assert.deepEqual(sent.map(([name, args]) => [name, args.calendarId]), [["list_calendars", undefined], ["list_events", "races"]]);
+  assert.equal(await use("calendar_events", { ...range, calendar: "Club" }), "Google Calendar refused that: Not Found");
 });
 
 test("calendar writes target only the requested calendar and fields, notify guests and keep the end shown for a start-only change", async () => {
@@ -256,6 +296,21 @@ test("calendar writes target only the requested calendar and fields, notify gues
   assert.deepEqual(sent.at(-1), ["delete_event", { eventId: "e1", notificationLevel: "ALL" }]);
 });
 
+test("Google Calendar checks all pages for duplicate names and reports skipped names alongside events", async () => {
+  const { use, sent } = setup((name, args) => {
+    if (name === "list_calendars") return args.pageToken === "second"
+      ? { calendars: [{ id: "other", summary: "Home", selected: false }] }
+      : { calendars: [{ id: "one", summary: "Home", selected: true }], nextPageToken: "second" };
+    return { events: [{ id: "e1", summary: "Practice", start: { date: "2026-12-01" }, end: { date: "2026-12-02" } }] };
+  });
+  assert.match(await use("calendar_remove_event", { calendar: "Home", id: "e1" }), /no one calendar called Home/);
+  assert.deepEqual(sent.map(([name]) => name), ["list_calendars", "list_calendars"]);
+  const result = await use("calendar_events", { from: "2026-12-01", to: "2026-12-02" });
+  assert.match(result, /unticked: Home \(id other\)/);
+  assert.match(result, /Practice/);
+  assert.deepEqual(sent.filter(([name]) => name === "list_events").map(([, args]) => args.calendarId), ["one"]);
+});
+
 test("calendar approvals show the actual days off and name the event being changed or removed", async () => {
   const { calendarQuestion } = setup(() => ({ id: "e1", summary: "Day off", start: { date: "2026-12-15" }, end: { date: "2026-12-16" } }));
   const add = await calendarQuestion("calendar_add_event", { title: "Day off", start: "2026-12-15", end: "2026-12-16" });
@@ -286,7 +341,7 @@ test("a calendar search distinguishes no matches from an unreadable calendar", a
     return args.calendarId ? Response.json({ error: { message: "Not Found" } }, { status: 404 }) : {};
   });
   const range = { from: "2026-11-20", to: "2026-11-21" };
-  assert.equal(await use("calendar_events", range), "The calendar has nothing then.");
+  assert.equal(await use("calendar_events", { ...range, calendar: "primary" }), "The calendars have nothing then.");
   assert.match(await use("calendar_events", { ...range, calendar: "Club" }), /Not Found|404/);
 });
 
@@ -355,6 +410,18 @@ test("a turn reaches Notion's own server through the gateway and never holds its
   assert.match(given.url, /^http:\/\/127\.0\.0\.1:\d+\/notion\/[0-9a-f]{16}$/);
   assert.ok(!JSON.stringify(given).includes("access-1"));
   assert.deepEqual(await use(), ["https://mcp.notion.com/mcp", "Bearer access-1"]);
+
+  const call = (name: string) => fetch(given.url, {
+    method: "POST", headers: { Authorization: `Bearer ${given.token}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name } }),
+  });
+  const before = askedAs.length;
+  const reads = ["notion-calendar-list-events", "notion_calendar_list_coworkers_events", "notion-calendar-list-contacts", "notion-calendar-list-calendar-resources"];
+  for (const name of reads) assert.equal((await call(name)).status, 200);
+  for (const name of ["notion-calendar-create-events", "notion_calendar_update_events", "notion-update-page"]) {
+    assert.equal((await (await call(name)).json()).result.isError, true);
+  }
+  assert.equal(askedAs.length, before + reads.length);
 
   // A token about to run out is replaced first. Requests at once ask for one new token between them, and the new token that lasts is kept.
   time = 3_500_000;
@@ -662,7 +729,7 @@ test("declining a Gmail preview stops the bulk action before another message or 
 
 test("a disabled Drive service directs the owner to the Cloud project instead of another sign-in", async () => {
   const { use } = setup(() => Response.json({ error: { message: "Drive MCP API has not been used in project 123 before or it is disabled." } }, { status: 403 }));
-  assert.match(await use("drive_search", { text: "Garden" }), /enable the Google Drive API and its MCP API/);
+  assert.match(await use("drive_search", { text: "Garden" }), /project 123 to enable drive\.googleapis\.com and drivemcp\.googleapis\.com/);
 });
 
 test("a scheduled check uses Google's unattended tools and fails closed on an approval request or a policy block", async () => {
@@ -693,4 +760,201 @@ test("the agent can find the earlier matching message when Gmail returns a later
   const read = await use("gmail_read", { id: "last", conversation: true });
   assert.match(read, /Paid\.[\s\S]*id invoice\nFrom: anna@example.com\nSubject: Invoice/);
   assert.deepEqual(sent.at(-1), ["get_thread", { threadId: "conversation", messageFormat: "MINIMAL" }]);
+});
+
+test("Drive probes a live files list before saving a grant, rejects disabled APIs and respects cancellation during the probe", async () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-drive-")));
+  const { id } = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
+  const account = "alex@example.com";
+  let status = "disabled";
+  const connections = createConnections(store, { google: "test.apps.googleusercontent.com" }, async (url, init) => {
+    if (String(url).endsWith("/token")) return Response.json({
+      access_token: "new", refresh_token: "new-lasting", scope: EVERYTHING,
+      id_token: `x.${Buffer.from(JSON.stringify({ email: account })).toString("base64url")}.x`,
+    });
+    assert.equal(url, "https://drivemcp.googleapis.com/mcp/v1self");
+    const { id: requestId, params } = mcpCall(init);
+    assert.equal(params.name, "search_files");
+    assert.equal(params.arguments.pageSize, 1);
+    assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer new");
+    if (status === "disabled") return Response.json({ error: { details: [{ reason: "SERVICE_DISABLED", metadata: { consumer: "projects/12345" } }] } }, { status: 403 });
+    if (status === "cancel") connections.remove(id, "drive");
+    return mcpReply(requestId, { files: [] });
+  });
+  const signIn = () => {
+    const { url, redirect } = connections.signIn(id, "drive");
+    const page = new URL(url);
+    assert.equal(page.searchParams.get("scope"), "openid email https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file");
+    return connections.finish(id, "drive", `${redirect}?code=test&state=${page.searchParams.get("state")}`);
+  };
+  await assert.rejects(signIn(), /project 12345 to enable drive.googleapis.com/);
+  assert.equal(connections.account(id, "drive"), null);
+  store.setConnection(id, "drive", { account, token: "old" });
+  await assert.rejects(signIn(), /disabled/);
+  assert.equal(store.connection(id, "drive")?.token, "old");
+  status = "cancel";
+  await assert.rejects(signIn(), /run out/);
+  assert.equal(connections.account(id, "drive"), null);
+  status = "ready";
+  assert.equal((await signIn()).account, account);
+  assert.equal(store.connection(id, "drive")?.token, "new-lasting");
+});
+
+test("an existing disabled Drive grant is flagged per account, recovers on success and stays connected for file-specific errors", async () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-drive-")));
+  const { id } = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
+  for (const token of ["one", "two"]) store.setConnection(id, "drive", { account: token, token });
+  let reason = "accessNotConfigured";
+  const connections = createConnections(store, {}, async (url, init) => {
+    if (String(url).endsWith("/token")) return Response.json({ access_token: new URLSearchParams(String(init?.body)).get("refresh_token"), scope: EVERYTHING });
+    const { id, params } = mcpCall(init);
+    assert.equal(params.name, reason === "insufficientFilePermissions" ? "get_file_metadata" : "search_files");
+    if (reason && new Headers(init?.headers).get("Authorization") === "Bearer one") return Response.json({ error: { errors: [{ reason }] } }, { status: 403 });
+    return mcpReply(id, { files: [] });
+  });
+  const accounts = () => connections.list(id).find((c) => c.connection === "drive")!.accounts;
+  await connections.checkDrive(id);
+  assert.match(accounts()[0].problem!, /enable drive.googleapis.com/);
+  assert.equal(accounts()[1].problem, undefined);
+  reason = "";
+  assert.equal(await connections.use(id, "drive_search", {}), "No files match.");
+  assert.equal(accounts()[0].problem, undefined);
+  reason = "insufficientFilePermissions";
+  await connections.use(id, "drive_read", { id: "a" });
+  assert.equal(accounts()[0].problem, undefined);
+  assert.equal(accounts().length, 2);
+});
+
+test("native Sheets edits require app authorization, unchanged version and explicit approval, write only userEnteredValue and verify it", async () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-drive-")));
+  const { id } = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
+  store.setConnection(id, "drive", { account: "me", token: "lasting" });
+  const file = { id: "d1", name: "Budget", mimeType: "application/vnd.google-apps.spreadsheet", isAppAuthorized: false, capabilities: { canEdit: true }, version: "1" };
+  const input = { id: file.id, sheet: "Jan's", changes: [{ cell: "B3", expected: 12, value: "=literal" }] };
+  const writes: unknown[] = [];
+  let saved = false;
+  let confirm = false;
+  const connections = createConnections(store, {}, async (url, init) => {
+    if (String(url).endsWith("/token")) return Response.json({ access_token: "one", scope: EVERYTHING });
+    if (new URL(String(url)).pathname === "/drive/v3/files/d1") return Response.json(file);
+    assert.equal(url, "https://sheetsmcp.googleapis.com/mcp/v1");
+    const { id, params } = mcpCall(init);
+    assert.equal(params.arguments.spreadsheetId, file.id);
+    if (params.name === "update_spreadsheet") {
+      if (confirm && !("requestState" in params)) {
+        const field = { title: "Update this sheet?", enum: ["ALLOW_ONCE", "DENY_ONCE"], enumNames: ["Allow", "Deny"] };
+        const form = { method: "elicitation/create", params: { mode: "form", message: "Budget", requestedSchema: { properties: { approval_choice: field } } } };
+        return Response.json({ jsonrpc: "2.0", id, result: { resultType: "input_required", requestState: "private", inputRequests: { approval_choice: form } } });
+      }
+      writes.push(params.arguments);
+      return mcpReply(id, {});
+    }
+    assert.equal(params.name, "get_spreadsheet");
+    assert.equal(params.arguments.includeGridData, true);
+    assert.deepEqual(params.arguments.ranges, ["'Jan''s'!B3"]);
+    const userEnteredValue = saved && writes.length > 1 ? { stringValue: "=literal" } : { numberValue: 12 };
+    return mcpReply(id, { content: { sheets: [{ properties: { title: input.sheet, sheetId: 0 }, data: [{ startRow: 2, startColumn: 1, rowData: [{ values: [{ userEnteredValue }] }] }] }] } });
+  });
+  const yes = async () => ({ allowed: true } as const);
+  const edit = () => connections.use(id, "drive_edit_sheet", input, { ask: yes });
+  assert.match(await edit(), /already authorized/);
+  file.isAppAuthorized = true;
+  assert.match(await connections.use(id, "drive_edit_sheet", input), /Approval/);
+  assert.match(await connections.use(id, "drive_edit_sheet", input, { ask: async (question) => {
+    assert.deepEqual(question.facts.slice(0, 2), [["Account", "me"], ["File ID", "d1"]]);
+    file.version = "2";
+    return yes();
+  } }), /sheet changed/);
+  confirm = true;
+  assert.match(await connections.use(id, "drive_edit_sheet", input, { ask: yes, choose: async (question) => {
+    assert.equal(question.title, "Google Sheets");
+    file.version = "3";
+    return "Allow";
+  } }), /sheet changed/);
+  confirm = false;
+  assert.equal(writes.length, 0);
+  assert.match(await edit(), /Could not confirm/);
+  saved = true;
+  assert.match(await edit(), /Saved and verified/);
+  assert.deepEqual(writes[1], { spreadsheetId: file.id, requests: [{ updateCells: { start: { sheetId: 0, rowIndex: 2, columnIndex: 1 }, rows: [{ values: [{ userEnteredValue: { stringValue: "=literal" } }] }], fields: "userEnteredValue" } }] });
+  const legacy = setup(undefined, EVERYTHING.replace(" https://www.googleapis.com/auth/drive.file", ""));
+  assert.match(await legacy.use("drive_edit_sheet", input), /needs updated permissions.*reconnect: true/);
+  assert.equal(legacy.sent.length, 0);
+});
+
+test("a Drive probe flags a rejected token, renews on retry and ignores a late 401 for an older token", async () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-drive-")));
+  const { id } = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
+  store.setConnection(id, "drive", { account: "me", token: "refresh" });
+  const pending = Promise.withResolvers<Response>();
+  const probing = Promise.withResolvers<void>();
+  let now = 0;
+  let renewals = 0;
+  const connections = createConnections(store, {}, async (url, init) => {
+    if (String(url).endsWith("/token")) return Response.json({ access_token: String(++renewals), scope: EVERYTHING, expires_in: 3600 });
+    const auth = new Headers(init?.headers).get("Authorization");
+    const { id, params } = mcpCall(init);
+    assert.equal(params.name, "search_files");
+    if (auth === "Bearer 1") return new Response(null, { status: 401 });
+    if (auth === "Bearer 2" && params.arguments.pageSize === 1) {
+      probing.resolve();
+      return pending.promise;
+    }
+    return mcpReply(id, { files: [] });
+  }, () => now);
+  const issue = () => connections.list(id).find((c) => c.connection === "drive")!.accounts[0].problem;
+  await connections.checkDrive(id);
+  assert.match(issue()!, /reconnect this account/);
+  assert.equal(await connections.use(id, "drive_search", {}), "No files match.");
+  assert.equal(issue(), undefined);
+  now += 180_000;
+  const check = connections.checkDrive(id);
+  await probing.promise;
+  now += 3_600_000;
+  assert.equal(await connections.use(id, "drive_search", {}), "No files match.");
+  pending.resolve(new Response(null, { status: 401 }));
+  await check;
+  assert.equal(issue(), undefined);
+  assert.equal(await connections.use(id, "drive_search", {}), "No files match.");
+  assert.equal(renewals, 3);
+});
+
+test("Sheets refuses generated cells before approval and on recheck, and returns typed literals on a mismatch", async () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-drive-")));
+  const { id } = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
+  store.setConnection(id, "drive", { account: "me", token: "lasting" });
+  let cell: object = {};
+  let writes = 0;
+  let asks = 0;
+  const connections = createConnections(store, {}, async (url, init) => {
+    if (String(url).endsWith("/token")) return Response.json({ access_token: "one", scope: EVERYTHING });
+    if (new URL(String(url)).pathname === "/drive/v3/files/test") return Response.json({ id: "test", mimeType: "application/vnd.google-apps.spreadsheet", isAppAuthorized: true, capabilities: { canEdit: true }, version: "1" });
+    assert.equal(url, "https://sheetsmcp.googleapis.com/mcp/v1");
+    const { id, params } = mcpCall(init);
+    if (params.name === "update_spreadsheet") writes++;
+    assert.equal(params.name, "get_spreadsheet");
+    const fields = params.arguments.fields;
+    for (const field of ["effectiveValue", "pivotTable", "dataSourceTable", "dataSourceFormula"]) assert.ok(fields.includes(`sheets.data.rowData.values.${field}`));
+    return mcpReply(id, { content: { sheets: [{ properties: { sheetId: 0, title: "Tab" }, data: [{ rowData: [{ values: [cell] }] }] }] } });
+  });
+  const edit = (duringApproval?: object) => connections.use(id, "drive_edit_sheet", {
+    id: "test", sheet: "Tab", changes: [{ cell: "A1", expected: null, value: 1 }],
+  }, { ask: async () => {
+    asks++;
+    if (duringApproval) cell = duringApproval;
+    return { allowed: true };
+  } });
+  const unsupported = [{ effectiveValue: { numberValue: 0 } }, { pivotTable: {} }, { dataSourceTable: {} }, { dataSourceFormula: {} }, { userEnteredValue: { formulaValue: "=1" } }];
+  for (cell of unsupported) assert.match(await edit(), /Couldn't verify A1/);
+  for (const [key, raw] of [["numberValue", 12.345], ["stringValue", "12.345"], ["boolValue", false]] as const) {
+    cell = { userEnteredValue: { [key]: raw }, effectiveValue: { [key]: raw } };
+    assert.ok((await edit()).includes(`Current raw value: ${JSON.stringify(raw)}.`));
+  }
+  assert.equal(asks, 0);
+  for (const generated of unsupported) {
+    cell = {};
+    assert.match(await edit(generated), /Couldn't verify A1/);
+  }
+  assert.equal(asks, unsupported.length);
+  assert.equal(writes, 0);
 });

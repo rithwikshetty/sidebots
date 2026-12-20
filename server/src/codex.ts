@@ -11,7 +11,7 @@ import { createInterface } from "node:readline";
 import { z } from "zod";
 import { PROVIDERS, type Limit, type Question } from "./contract.ts";
 import { environment, inFolder, later, program } from "./programs.ts";
-import { short, toolsFor, type Driver, type Prompt, type RunTurn } from "./runner.ts";
+import { REMOTE_TOOL_MS, runTool, short, toolsFor, type Driver, type Prompt, type RunTurn } from "./runner.ts";
 
 // Added to Codex's own prompt. Codex keeps what it remembers in its config folder, for everything that runs there, so an agent keeps its own in its folder, in the files its page in the app shows.
 const MEMORY = `You have a memory that outlives every session: the folder \`memory/\` in your home folder. Each memory is a file of its own there, named for what it is about and ending in \`.md\`. It starts with a name and a one-line description between \`---\` lines, then the memory itself:
@@ -367,7 +367,7 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
     for (const [name, { url, token }] of Object.entries(initialServers)) {
       let key = name;
       while (key in mcpServers) key = `sidebots_${key}`;
-      mcpServers[key] = { url, http_headers: { Authorization: `Bearer ${token}` } };
+      mcpServers[key] = { url, tool_timeout_sec: REMOTE_TOOL_MS / 1000, http_headers: { Authorization: `Bearer ${token}` } };
     }
     const checkRevokedServers = () => {
       if (!Object.keys(initialServers).length || stop.signal.aborted) return;
@@ -428,15 +428,8 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
       const given = called && z.object(called.input).safeParse(input);
       if (!given) return said(`You have no tool called ${tool}.`, false);
       if (!given.success) return said(z.prettifyError(given.error), false);
-      let toolInput = given.data;
-      if (called.checked === "acts") {
-        const answer = await turn.askTool(called.name, given.data, withdrawn);
-        if (!answer.allowed) return said(answer.words, false);
-        // A yes that comes once the person has stopped the turn is too late.
-        if (stop.signal.aborted || withdrawn.aborted) return said("The turn was stopped.", false);
-        if (answer.updatedInput) toolInput = answer.updatedInput;
-      }
-      return said(await called.run(toolInput, withdrawn));
+      const result = await runTool(turn, called, given.data, withdrawn);
+      return said(result.text, result.ok);
     });
 
     // The files Codex is about to change, by the step that changes them, which its ask names.
@@ -467,7 +460,10 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
         seen([item.clientId]);
       }
       // What the agent says as it works is not its answer.
-      if (item.type === "agentMessage" && item.phase !== "commentary") answer = item.text ?? "";
+      if (item.type === "agentMessage") {
+        if (item.phase === "commentary") turn.sendUpdate?.(item.text ?? "", true);
+        else answer = item.text ?? "";
+      }
       if (item.type === "contextCompaction") compacted();
     });
     onTurn<{ threadId: string; turn: Ended }>("turn/completed", ({ turn: ended }) => {
