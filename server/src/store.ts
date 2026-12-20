@@ -1512,6 +1512,14 @@ export function openStore(home: string, key?: Key) {
       return many(`select ${MESSAGE} from messages where agent_id = ? and ${SUGGESTION} and ask = 'waiting' order by rowid`, agentId);
     },
 
+    recentOffers(agentId: string, jobId: string): Message[] {
+      return many(`select ${MESSAGE} from messages where agent_id = ? and job_id = ? and ${SUGGESTION} and question is not null order by rowid desc limit 10`, agentId, jobId);
+    },
+
+    correctionsSince(offer: Message): Message[] {
+      return many(`select ${MESSAGE} from messages where agent_id = ? and sender = 'person' and rowid > ? order by rowid desc limit 10`, offer.agent_id, offer.order).reverse();
+    },
+
     /** New suggestions replace unanswered offers except interrupted work. */
     closeSuggestions(agentId: string): void {
       for (const waiting of this.waitingSuggestions(agentId)) if (!waiting.question?.recovery) this.answerAsk(waiting.id, "unanswered");

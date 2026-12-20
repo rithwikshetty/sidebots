@@ -215,6 +215,8 @@ It doesn't open addresses on your own computer or network, gives no site your ca
 
 Open **Settings → Diagnostics** to refresh the list of running tasks, stop a run, inspect recent failures or check disk space. On an idle single-person server with enough free space, Compact reclaims unused database pages and keeps your chats.
 
+Long tasks can send quiet progress messages. Agents can withdraw individual suggestions when you correct them. Starting a suggestion includes up to ten later messages from you so the agent can check for changes. Each scheduled job can see its ten most recent offers and how you responded.
+
 Open **Today** from the agent list or press ⌘T on the Mac. Select a decision to open the message that needs your answer. Select an upcoming job to change it. If Sidebots stops while working on a suggestion you accepted, the chat offers to continue from the last progress update. Check what finished before accepting.
 
 Open an agent’s **Memory → Shared memory** to write facts that all your agents should use. Each agent also has its own instructions and notes. To hand work between agents, try “Ask Cog to total these receipts and send back a CSV.” Only the agents in the exchange get copies of the attached files.
