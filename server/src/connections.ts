@@ -836,19 +836,19 @@ const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scope
       }),
       define({
         name: "drive_create",
-        description: "Create a new file in the person's Google Drive: a Google Doc (`doc`), plain text/Markdown (`text`), or CSV (`csv`).",
+        description: "Create a new file in the person's Google Drive: a Google Doc (`doc`), Google Sheet from CSV (`sheet`), plain text/Markdown (`text`), or CSV (`csv`).",
         checked: "acts",
         input: {
           name: z.string().trim().min(1).describe("Name of the new file"),
           content: z.string().describe("Text, Markdown or CSV content of the file"),
-          kind: z.enum(["doc", "text", "csv"]).optional().describe("File type: `doc` (Google Doc, default), `text` (plain text/Markdown), or `csv`"),
+          kind: z.enum(["doc", "text", "csv", "sheet"]).optional().describe("File type: `doc` (Google Doc, default), `text` (plain text/Markdown), `csv`, or `sheet` (CSV converted to Google Sheets)"),
           folder: z.string().optional().describe("Optional parent folder id in Google Drive"),
           ...ACCOUNT,
         },
         run: async ({ name, content, kind = "doc", folder }, call) => {
           const boundary = `sidebots_${randomBytes(12).toString("hex")}`;
-          const targetMime = kind === "doc" ? KINDS.doc[1] : kind === "csv" ? "text/csv" : "text/plain";
-          const uploadMime = kind === "doc" ? "text/markdown" : kind === "csv" ? "text/csv" : "text/plain";
+          const targetMime = kind === "sheet" ? KINDS.sheet[1] : kind === "doc" ? KINDS.doc[1] : kind === "csv" ? "text/csv" : "text/plain";
+          const uploadMime = kind === "doc" ? "text/markdown" : kind === "csv" || kind === "sheet" ? "text/csv" : "text/plain";
           const metadata = { name, mimeType: targetMime, ...(folder?.trim() ? { parents: [folder.trim()] } : {}) };
           const body =
             `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
@@ -1656,7 +1656,7 @@ export function createConnections(
       const requested = typeof input.account === "string" ? input.account : undefined;
       const kept = resolveAccount(personId, "drive", requested);
       const name = typeof input.name === "string" ? input.name : "Untitled";
-      const kind = input.kind === "csv" ? "CSV" : input.kind === "text" ? "Text file" : "Google Doc";
+      const kind = input.kind === "sheet" ? "Google Sheet" : input.kind === "csv" ? "CSV" : input.kind === "text" ? "Text file" : "Google Doc";
       const facts: Question["facts"] = [["Type", kind]];
       if (store.connectionAccounts(personId, "drive").length > 1 || requested) facts.push(["Account", kept.account]);
       if (typeof input.folder === "string" && input.folder) facts.push(["Folder ID", input.folder]);
