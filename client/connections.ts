@@ -32,6 +32,11 @@ export function takesAccounts({ kind, connection }: Connected): boolean {
   return kind === "oauth" && connection !== "notion";
 }
 
+export function accessNote({ available, kind, account }: Connected): string {
+  if (available === false) return kind === "local" ? MAC_ONLY : "Setup required";
+  return account === null ? "Not connected" : "Connected";
+}
+
 /** The apps an agent keeps as the person starts to choose them: those connected now, or every available one while none is. */
 export function startingAccess(connections: Connected[]): ConnectionId[] {
   const usable = connections.filter((each) => each.available !== false);

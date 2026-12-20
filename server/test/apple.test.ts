@@ -3,10 +3,11 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { deflateRawSync } from "node:zlib";
 import { createApi } from "../src/api.ts";
 import { appleQuestion, extractPdfText } from "../src/apple.ts";
-import { CONNECTION_TOOLS, createConnections, extractZipEntry, listZipEntries } from "../src/connections.ts";
+import { CONNECTION_TOOLS, createConnections } from "../src/connections.ts";
+import { extractZipEntry, listZipEntries, whatsAppTranscript } from "../src/zip.ts";
+import { makeZip } from "./zip.ts";
 import { CONTRACT_HEADER, CONTRACT_VERSION } from "../src/contract.ts";
 import { createQueue, runtimeInstructions, type Drivers, type Turn } from "../src/runner.ts";
 import { openStore } from "../src/store.ts";
@@ -16,49 +17,6 @@ function makeTempStore() {
   const store = openStore(dir);
   const person = store.addPerson({ name: "Alex", provider: "claude", configDir: join(dir, ".claude") });
   return { dir, store, person, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
-}
-
-/** Builds a minimal valid ZIP buffer with deflate-compressed entries for testing multi-tab Sheet exports. */
-function makeZip(files: { name: string; content: string }[]): Uint8Array {
-  const localParts: Buffer[] = [];
-  const centralParts: Buffer[] = [];
-  let offset = 0;
-  for (const { name, content } of files) {
-    const nameBuf = Buffer.from(name, "utf8");
-    const raw = Buffer.from(content, "utf8");
-    const compressed = deflateRawSync(raw);
-    const local = Buffer.alloc(30 + nameBuf.length + compressed.length);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(8, 8);
-    local.writeUInt32LE(compressed.length, 18);
-    local.writeUInt32LE(raw.length, 22);
-    local.writeUInt16LE(nameBuf.length, 26);
-    nameBuf.copy(local, 30);
-    compressed.copy(local, 30 + nameBuf.length);
-    localParts.push(local);
-
-    const central = Buffer.alloc(46 + nameBuf.length);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
-    central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(8, 10);
-    central.writeUInt32LE(compressed.length, 20);
-    central.writeUInt32LE(raw.length, 24);
-    central.writeUInt16LE(nameBuf.length, 28);
-    central.writeUInt32LE(offset, 42);
-    nameBuf.copy(central, 46);
-    centralParts.push(central);
-    offset += local.length;
-  }
-  const centralBuf = Buffer.concat(centralParts);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(files.length, 8);
-  eocd.writeUInt16LE(files.length, 10);
-  eocd.writeUInt32LE(centralBuf.length, 12);
-  eocd.writeUInt32LE(offset, 16);
-  return new Uint8Array(Buffer.concat([...localParts, centralBuf, eocd]));
 }
 
 test("local macOS connections toggle on/off, run Apple Reminders, Notes and Contacts safely, resolve reminder approval titles, and refuse on non-Mac", async () => {
@@ -184,6 +142,25 @@ test("listZipEntries and extractZipEntry lazily extract only the requested tab a
   assert.match(extractZipEntry(zip, entries[0], 10_000) ?? "", /Total/);
   // Enforces expanded-size budget against ZIP bombs.
   assert.equal(extractZipEntry(zip, entries[1], 1024), null);
+});
+
+test("WhatsApp ZIPs accept one stored or deflated transcript and refuse unsafe, ambiguous or corrupt exports", () => {
+  const chat = { name: "_chat.txt", content: "[20/12/26, 11:11] Sam: café ☕" };
+  const android = { name: "WhatsApp Chat with Lee.txt", content: "20/12/26, 11:11 - Lee: Yes", stored: true };
+  assert.equal(whatsAppTranscript(makeZip([android])), android.content);
+  assert.equal(whatsAppTranscript(makeZip([chat, { ...chat, name: "__MACOSX/_chat.txt" }])), chat.content);
+  assert.equal(whatsAppTranscript(makeZip([chat, android])), null);
+  for (const name of ["../_chat.txt", "/_chat.txt", "x\\_chat.txt", "other.txt"]) {
+    assert.equal(whatsAppTranscript(makeZip([{ ...chat, name }])), null);
+  }
+  const damaged = makeZip([android]);
+  damaged[30 + android.name.length] ^= 1;
+  assert.equal(whatsAppTranscript(damaged), null);
+  const encrypted = makeZip([chat]);
+  encrypted[6] = 1;
+  assert.equal(whatsAppTranscript(encrypted), null);
+  assert.equal(whatsAppTranscript(makeZip([{ ...chat, content: "x".repeat(10 * 1024 * 1024 + 1) }])), null);
+  assert.equal(whatsAppTranscript(makeZip([chat, ...Array(4096).fill({ name: "a", content: "", stored: true })])), null);
 });
 
 test("multi-account connections, Gmail drafts/triage/attachments, Drive PDF/multi-tab/download/create, scope hints, and symlink guards work end-to-end", async () => {
@@ -379,7 +356,7 @@ test("HTTP routes and runner enforce per-agent allowed_connections before approv
       return new Response(JSON.stringify({ access_token: "tok", expires_in: 3600, scope: "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly" }), { status: 200 });
     }) as typeof fetch;
 
-    const seen: { blockedCalAsk?: string; blockedMail?: string; allowed?: string; midTurnBlocked?: string; done?: boolean } = {};
+    const seen: { blockedCalAsk?: string; blockedMail?: string; blockedOutlook?: string; allowed?: string; midTurnBlocked?: string; done?: boolean } = {};
     const driver = {
       runTurn: async (turn: Turn) => {
         // Calendar is NOT allowed: askTool must refuse BEFORE touching Google Calendar!
@@ -387,6 +364,7 @@ test("HTTP routes and runner enforce per-agent allowed_connections before approv
         assert.equal(calAns.allowed, false);
         seen.blockedCalAsk = calAns.words;
         seen.blockedMail = await turn.useConnection("gmail_search", { query: "is:unread" });
+        seen.blockedOutlook = await turn.useConnection("outlook_search", { query: "invoice" });
         seen.allowed = await turn.useConnection("reminders_lists", {});
         const denied = await turn.askTool("apple_calendar_remove_event", {}, turn.stop.signal);
         assert.equal(denied.allowed, false);
@@ -461,6 +439,7 @@ test("HTTP routes and runner enforce per-agent allowed_connections before approv
     assert.equal(calendarFetched, false);
     assert.match(seen.blockedCalAsk ?? "", /doesn't have access to Google Calendar/);
     assert.match(seen.blockedMail ?? "", /doesn't have access to Gmail/);
+    assert.match(seen.blockedOutlook ?? "", /doesn't have access to Microsoft 365 Outlook/);
     assert.equal(seen.allowed, "Work (id l1, 1 open)");
     assert.match(seen.midTurnBlocked ?? "", /doesn't have access to Apple Reminders/);
   } finally {

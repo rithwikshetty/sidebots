@@ -24,6 +24,7 @@ export type PushTarget = PushToken & { notificationKey: string };
 /** What Sidebots keeps of a connection a person made: the account they signed in to the app with, and the token the app gave for acting as them from then on. */
 export type Kept = {
   account: string;
+  identity?: string;
   token: string;
   client?: string;
   grant?: string;
@@ -829,7 +830,7 @@ export function openStore(home: string, key?: Key) {
       }
     },
 
-    /** Keeps a connection account the person made (upserting by account, or replacing all when `replace` is true), or forgets one account or all of them. */
+    /** Keeps a connection account the person made (upserting by identity or account, or replacing all when `replace` is true), or forgets one account or all of them. */
     setConnection(personId: string, connection: ConnectionId, kept: Kept | null, account?: string, replace = false): void {
       const all = connectionsFile.read();
       const theirs = { ...all[personId] };
@@ -841,7 +842,9 @@ export function openStore(home: string, key?: Key) {
       } else if (replace) {
         next = [kept];
       } else {
-        const idx = existing.findIndex((each) => each.account.toLowerCase() === kept.account.toLowerCase());
+        const named = existing.findIndex((each) => each.account.toLowerCase() === kept.account.toLowerCase());
+        if (named >= 0 && existing[named].identity !== kept.identity) throw new Error(`${kept.account} is already connected to a different account. Choose another address.`);
+        const idx = kept.identity ? existing.findIndex((each) => each.identity === kept.identity) : named;
         next = idx >= 0 ? existing.map((each, i) => (i === idx ? kept : each)) : [...existing, kept];
       }
       if (next.length === 0) delete theirs[connection];
