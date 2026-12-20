@@ -181,6 +181,7 @@ test("the events of every calendar the person has ticked are looked at as one, a
   assert.equal(
     await use("calendar_events", { from, to, text: "bike" }),
     [
+      "Not looked at, since the person has them unticked: Races.",
       `id w1\n${work}\nOffsite\n2026-11-19 to 2026-11-20`,
       `${standupLines}\n${notes.slice(0, 299)}…`,
       "id e1\nBike repair\n2026-11-20T15:00:00+11:00 to 2026-11-20T16:00:00+11:00\nAt The shop\nJoin at https://meet.example/bike\nWith anna@example.com (accepted), alex@example.com (the person, tentative)",
@@ -210,7 +211,7 @@ test("the events of every calendar the person has ticked are looked at as one, a
   // The calendars are listed, and an event is added to the one named. A name no one calendar has is answered with those there are.
   assert.equal(
     await use("calendar_list", {}),
-    [`Work, id ${WORK}, ticked, read only`, "alex@example.com, id alex@example.com, the person's own, ticked", "Races, id races@import.calendar.google.com, unticked", "Club, id gone@group.calendar.google.com, ticked"].join("\n"),
+    ["Provider google, account alex@example.com", `Work, id ${WORK}, ticked, read only`, "alex@example.com, id alex@example.com, the person's own, ticked", "Races, id races@import.calendar.google.com, unticked", "Club, id gone@group.calendar.google.com, ticked"].join("\n"),
   );
   assert.equal(await use("calendar_add_event", { title: "Dinner", start: "2026-11-20T19:00", end: "2026-11-20T21:00", calendar: "Races" }), "Added, as event e1: https://calendar.example/e1");
   assert.equal(sent.at(-1)![0], "POST https://www.googleapis.com/calendar/v3/calendars/races%40import.calendar.google.com/events?sendUpdates=all");
@@ -240,6 +241,20 @@ test("the events of every calendar the person has ticked are looked at as one, a
   sent.length = 0;
   assert.equal(await use("calendar_remove_event", { id: "e1", calendar: "primary" }), "Removed.");
   assert.deepEqual(sent.map(([request]) => request), ["DELETE https://www.googleapis.com/calendar/v3/calendars/primary/events/e1?sendUpdates=all"]);
+});
+
+test("Google Calendar checks all pages for duplicate names and reports skipped names alongside events", async () => {
+  const { use, sent } = setup((request) => {
+    if (request.includes("pageToken=second")) return { items: [{ id: "other", summary: "Home", selected: false }] };
+    if (request.includes("/calendarList")) return { items: [{ id: "one", summary: "Home", selected: true }], nextPageToken: "second" };
+    return { items: [{ id: "e1", summary: "Practice", start: { date: "2026-12-01" }, end: { date: "2026-12-02" } }] };
+  });
+  assert.match(await use("calendar_remove_event", { calendar: "Home", id: "e1" }), /no one calendar called Home/);
+  assert.ok(sent.every(([request]) => request.includes("calendarList")));
+  const result = await use("calendar_events", { from: "2026-12-01", to: "2026-12-02" });
+  assert.match(result, /unticked: Home \(id other\)/);
+  assert.match(result, /Practice/);
+  assert.equal(sent.some(([request]) => request.includes("/other/events")), false);
 });
 
 test("calendar approvals show the actual days off and name the event being changed or removed", async () => {

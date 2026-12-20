@@ -1014,7 +1014,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
     keepConnection(await request<Connected>(`/connections/${connected.connection}${query}`, { method: "DELETE" }));
   }
 
-  /** Enables or disables a local macOS connection (Apple Reminders, Notes or Contacts). */
+  /** Enables or disables a local macOS connection. */
   async function setLocalConnection(connection: ConnectionId, enabled: boolean): Promise<void> {
     keepConnection(await request<Connected>(`/connections/${connection}/local`, { method: "PUT", body: { enabled } }));
   }

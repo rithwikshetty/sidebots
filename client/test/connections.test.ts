@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Connected, Connection } from "../../server/src/contract.ts";
+import { CONNECTIONS, type Connected, type Connection } from "../../server/src/contract.ts";
 import { removeConnectionConfirmation } from "../confirmations.ts";
 import { accessNote, connectedAs, connectionGroups, startingAccess, takesAccounts, withAccess } from "../connections.ts";
 
@@ -44,4 +44,14 @@ test("each account of an app is named, with the first as the default when there 
   assert.deepEqual(connectedAs(connected("gmail", null)), []);
   assert.deepEqual(connectedAs(connected("gmail", "me@example.com")), [{ account: "me@example.com", words: "Connected as me@example.com", remove: "Remove gmail" }]);
   assert.deepEqual(connectedAs({ ...connected("gmail", "a@example.com"), accounts: [{ account: "a@example.com" }, { account: "b@example.com" }] }).map((each) => [each.words, each.remove]), [["a@example.com · Default", "Remove a@example.com from gmail"], ["b@example.com", "Remove b@example.com from gmail"]]);
+});
+
+test("Apple Calendar is a Mac switch with its own agent access, separate from Google Calendar", () => {
+  const apple: Connected = { ...connected("apple_calendar", "On this Mac"), ...CONNECTIONS.apple_calendar };
+  const google = connected("calendar", "me@example.com");
+  const groups = connectionGroups([google, apple]);
+  assert.deepEqual(groups.local, [apple]);
+  assert.deepEqual(groups.cloud, [google]);
+  assert.deepEqual(withAccess(startingAccess([google, apple]), "calendar", false), ["apple_calendar"]);
+  assert.deepEqual(startingAccess([google, { ...apple, available: false }]), ["calendar"]);
 });

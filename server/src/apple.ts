@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { CALENDAR_TOOLS, type CalendarRunner, type GoogleBusy } from "./apple-calendar.ts";
 import { CONNECTIONS, type Question } from "./contract.ts";
 
 const execFileAsync = promisify(execFile);
@@ -11,7 +12,8 @@ const JXA_TIMEOUT_MS = 30_000;
 const JXA_MAX_BUFFER = 8 * 1024 * 1024;
 const TEXT_LIMIT = 40_000;
 
-export type LocalConnection = "reminders" | "notes" | "contacts";
+type AutomationConnection = "reminders" | "notes" | "contacts";
+export type LocalConnection = AutomationConnection | "apple_calendar";
 export type JxaRunner = (script: string, args: string[], signal?: AbortSignal) => Promise<string>;
 
 export type AppleTool<Input extends z.ZodRawShape = z.ZodRawShape> = {
@@ -20,7 +22,7 @@ export type AppleTool<Input extends z.ZodRawShape = z.ZodRawShape> = {
   description: string;
   checked?: "acts";
   input: Input;
-  run(input: z.infer<z.ZodObject<Input>>, runJxa: JxaRunner, signal?: AbortSignal): Promise<string>;
+  run(input: z.infer<z.ZodObject<Input>>, local: { runJxa: JxaRunner; runCalendar: CalendarRunner; googleBusy: GoogleBusy }, signal?: AbortSignal): Promise<string>;
 };
 
 const define = <Input extends z.ZodRawShape>(tool: AppleTool<Input>): AppleTool => tool as AppleTool;
@@ -137,14 +139,14 @@ export async function extractPdfText(
   }
 }
 
-const PROBE_SCRIPTS: Record<LocalConnection, string> = {
+const PROBE_SCRIPTS: Record<AutomationConnection, string> = {
   reminders: 'function run() { return String(Application("Reminders").lists.length); }',
   notes: 'function run() { return String(Application("Notes").folders.length); }',
   contacts: 'function run() { return String(Application("Contacts").people.length); }',
 };
 
 /** Lightweight read-only probe triggered when enabling a local Mac app so macOS prompts for Automation permission right away and surfaces denial before saving. */
-export async function probeLocalAccess(connection: LocalConnection, runner: JxaRunner = runOsascript, onMac: () => boolean = isMac): Promise<void> {
+export async function probeLocalAccess(connection: AutomationConnection, runner: JxaRunner = runOsascript, onMac: () => boolean = isMac): Promise<void> {
   if (!onMac()) throw new Error(`${CONNECTIONS[connection].name} is only available on a Mac.`);
   await runner(PROBE_SCRIPTS[connection], []);
 }
@@ -585,12 +587,13 @@ function parseJson<T>(raw: string): T {
 const PRIORITY_WORDS: Record<number, string> = { 1: "high", 5: "medium", 9: "low" };
 
 export const APPLE_TOOLS: AppleTool[] = [
+  ...CALENDAR_TOOLS,
   define({
     connection: "reminders",
     name: "reminders_lists",
     description: "List the person's Apple Reminders lists on this Mac, with account, id and how many incomplete reminders each holds.",
     input: {},
-    run: async (_, runJxa, signal) => {
+    run: async (_, { runJxa }, signal) => {
       const lists = parseJson<{ id: string; name: string; account?: string; incomplete: number }[]>(await runJxa(REMINDERS_LISTS_SCRIPT, [], signal));
       return lists.map((l) => `${l.name}${l.account ? ` [${l.account}]` : ""} (id ${l.id}, ${l.incomplete} open)`).join("\n") || "No reminder lists.";
     },
@@ -606,7 +609,7 @@ export const APPLE_TOOLS: AppleTool[] = [
       search: z.string().optional().describe("Words to match in the title or notes"),
       limit: z.number().optional().describe("Maximum reminders to return, up to 100. Default 30."),
     },
-    run: async (input, runJxa, signal) => {
+    run: async (input, { runJxa }, signal) => {
       let dueBeforeIso: string | undefined;
       if (input.due_before) {
         const parsed = new Date(/^\d{4}-\d{2}-\d{2}$/.test(input.due_before) ? `${input.due_before}T23:59:59` : input.due_before);
@@ -640,7 +643,7 @@ export const APPLE_TOOLS: AppleTool[] = [
       notes: z.string().optional().describe("Optional notes on the reminder"),
       priority: z.enum(["none", "low", "medium", "high"]).optional().describe("Optional priority"),
     },
-    run: async ({ title, list, account, due, notes, priority }, runJxa, signal) => {
+    run: async ({ title, list, account, due, notes, priority }, { runJxa }, signal) => {
       let dueIso: string | undefined;
       let dueAllDay: string | undefined;
       if (due) {
@@ -673,7 +676,7 @@ export const APPLE_TOOLS: AppleTool[] = [
       id: z.string().trim().min(1).describe("The reminder's id, as reminders_list gives it"),
       completed: z.boolean().optional().describe("True to mark complete (default), false to reopen"),
     },
-    run: async ({ id, completed = true }, runJxa, signal) => {
+    run: async ({ id, completed = true }, { runJxa }, signal) => {
       const updated = parseJson<{ id: string; title: string; completed: boolean }>(
         await runJxa(REMINDERS_COMPLETE_SCRIPT, [JSON.stringify({ id, completed })], signal),
       );
@@ -689,7 +692,7 @@ export const APPLE_TOOLS: AppleTool[] = [
       folder: z.string().optional().describe("Folder name to look inside"),
       limit: z.number().optional().describe("Maximum notes to return, up to 50. Default 15."),
     },
-    run: async (input, runJxa, signal) => {
+    run: async (input, { runJxa }, signal) => {
       const { items } = parseJson<{ items: { id: string; folder: string; title: string; modified: string | null; snippet: string }[] }>(
         await runJxa(NOTES_SEARCH_SCRIPT, [JSON.stringify(input)], signal),
       );
@@ -706,7 +709,7 @@ export const APPLE_TOOLS: AppleTool[] = [
     input: {
       id: z.string().trim().min(1).describe("The note's id, as notes_search gives it"),
     },
-    run: async ({ id }, runJxa, signal) => {
+    run: async ({ id }, { runJxa }, signal) => {
       const note = parseJson<{ id: string; title: string; modified: string | null; text: string }>(
         await runJxa(NOTES_READ_SCRIPT, [JSON.stringify({ id })], signal),
       );
@@ -725,7 +728,7 @@ export const APPLE_TOOLS: AppleTool[] = [
       folder: z.string().optional().describe("Folder name or id. Leave out for the default Notes folder."),
       account: z.string().optional().describe("Optional account name (such as iCloud) to disambiguate duplicate folder names."),
     },
-    run: async (input, runJxa, signal) => {
+    run: async (input, { runJxa }, signal) => {
       const created = parseJson<{ id: string; title: string; folder: string; account?: string }>(
         await runJxa(NOTES_CREATE_SCRIPT, [JSON.stringify(input)], signal),
       );
@@ -740,7 +743,7 @@ export const APPLE_TOOLS: AppleTool[] = [
       query: z.string().trim().min(1).describe("Name, email, phone or company to search for"),
       limit: z.number().optional().describe("Maximum contacts to return, up to 30. Default 15."),
     },
-    run: async (input, runJxa, signal) => {
+    run: async (input, { runJxa }, signal) => {
       const { items } = parseJson<{ items: { id: string; name: string; organization: string; emails: string[]; phones: string[]; birthday: string | null; note: string }[] }>(
         await runJxa(CONTACTS_SEARCH_SCRIPT, [JSON.stringify(input)], signal),
       );
