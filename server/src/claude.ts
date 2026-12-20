@@ -22,7 +22,7 @@ import {
 import type { Servers } from "./connections.ts";
 import { CONNECTIONS, PROVIDERS, type Connection, type Limit, type Question } from "./contract.ts";
 import { environment, inFolder, program } from "./programs.ts";
-import { short, toolQuestion, toolsFor, type Driver, type Prompt, type RunTurn } from "./runner.ts";
+import { REMOTE_TOOL_MS, runTool, short, toolQuestion, toolsFor, type Driver, type Prompt, type RunTurn } from "./runner.ts";
 
 // Added to Claude Code's own prompt. An ask leads with a command's `description`, which Claude Code leaves the agent free to skip, and agents skip it unless told.
 const DESCRIBE_COMMANDS =
@@ -184,7 +184,7 @@ export function question(toolName: string, input: Record<string, unknown>, conne
 }
 
 /** The tool servers of a person's connections, as Claude Code takes them. */
-const remote = (servers: Servers) => Object.fromEntries(Object.entries(servers).map(([name, { url, token }]) => [name, { type: "http" as const, url, headers: { Authorization: `Bearer ${token}` } }]));
+const remote = (servers: Servers) => Object.fromEntries(Object.entries(servers).map(([name, { url, token }]) => [name, { type: "http" as const, url, timeout: REMOTE_TOOL_MS, headers: { Authorization: `Bearer ${token}` } }]));
 
 /**
  * Runs a turn through Claude Code. A message the person sends while the turn
@@ -273,7 +273,10 @@ const runTurn: RunTurn = async (turn) => {
   });
   const sidebots = createSdkMcpServer({
     name: "sidebots",
-    tools: tools.map((each) => tool(each.name, each.description, each.input, async (input, extra) => text(await each.run(input, (extra as { signal?: AbortSignal } | undefined)?.signal)))),
+    tools: tools.map((each) => tool(each.name, each.description, each.input, async (input, extra) => {
+      const result = await runTool(turn, each, input, (extra as { signal?: AbortSignal } | undefined)?.signal ?? stop.signal);
+      return { ...text(result.text), isError: !result.ok };
+    })),
   });
   const input = inbox();
   // Sent to Claude Code and not yet answered.
@@ -334,11 +337,13 @@ const runTurn: RunTurn = async (turn) => {
       skills: "all",
       strictMcpConfig: true,
       mcpServers: { sidebots, ...remote(initialServers) },
-      allowedTools: tools.filter((each) => !each.checked).map((each) => `mcp__sidebots__${each.name}`),
+      allowedTools: tools.filter((each) => each.checked !== "reads").map((each) => `mcp__sidebots__${each.name}`),
       permissionMode: "auto",
       disallowedTools: ["AskUserQuestion"],
-      // Auto mode judges every tool that isn't allowed above, a checked one among them. It asks here when its classifier can't decide, and the person answers on their phone.
+      // Connection actions ask at execution, including when auto mode allows them.
       canUseTool: async (toolName, input, { signal, mcpServer, decisionReason }) => {
+        if (mcpServer && Object.hasOwn(attachedServers, mcpServer.name)) return { behavior: "allow", updatedInput: input };
+        if (tools.some((each) => each.checked === "acts" && toolName === `mcp__sidebots__${each.name}`)) return { behavior: "allow", updatedInput: input };
         const answer = toolName.startsWith("mcp__sidebots__")
           ? await turn.askTool(toolName.slice("mcp__sidebots__".length), input, signal, decisionReason && stripVTControlCharacters(decisionReason))
           : await ask(question(toolName, input, mcpServer && (attachedServers[mcpServer.name]?.name ?? mcpServer.name), decisionReason), signal);

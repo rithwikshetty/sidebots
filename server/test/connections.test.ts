@@ -341,6 +341,18 @@ test("a turn reaches Notion's own server through the gateway and never holds its
   assert.ok(!JSON.stringify(given).includes("access-1"));
   assert.deepEqual(await use(), ["https://mcp.notion.com/mcp", "Bearer access-1"]);
 
+  const call = (name: string) => fetch(given.url, {
+    method: "POST", headers: { Authorization: `Bearer ${given.token}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name } }),
+  });
+  const before = askedAs.length;
+  const reads = ["notion-calendar-list-events", "notion_calendar_list_coworkers_events", "notion-calendar-list-contacts", "notion-calendar-list-calendar-resources"];
+  for (const name of reads) assert.equal((await call(name)).status, 200);
+  for (const name of ["notion-calendar-create-events", "notion_calendar_update_events", "notion-update-page"]) {
+    assert.equal((await (await call(name)).json()).result.isError, true);
+  }
+  assert.equal(askedAs.length, before + reads.length);
+
   // A token about to run out is replaced first. Requests at once ask for one new token between them, and the new token that lasts is kept.
   time = 3_500_000;
   assert.deepEqual(await Promise.all([use(), use()]), [["https://mcp.notion.com/mcp", "Bearer access-2"], ["https://mcp.notion.com/mcp", "Bearer access-2"]]);
