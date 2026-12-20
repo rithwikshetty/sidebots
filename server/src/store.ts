@@ -594,7 +594,6 @@ export function openStore(home: string, key?: Key) {
   const apiKeys = (): Record<string, Partial<Record<Provider | "voice", string>>> => {
     return Object.fromEntries(Object.entries(apiKeysFile.read()).map(([personId, keys]) => [personId, typeof keys === "string" ? { claude: keys } : keys]));
   };
-  /** Each person's connections, by the person's id and then by connection, supporting both legacy single-entry and multi-account arrays. */
   const connectionsFile = secretFile<Record<string, Partial<Record<ConnectionId, Kept | Kept[]>>>>(home, "connections.json", key);
   /** The servers each person added, by the person's id. An address can carry a key of its own, so it is kept as a secret. */
   const serversFile = secretFile<Record<string, McpServer[]>>(home, "mcp-servers.json", key);
@@ -899,7 +898,7 @@ export function openStore(home: string, key?: Key) {
         next = idx >= 0 ? existing.map((each, i) => (i === idx ? kept : each)) : [...existing, kept];
       }
       if (next.length === 0) delete theirs[connection];
-      else theirs[connection] = next.length === 1 ? next[0] : next;
+      else theirs[connection] = next;
       all[personId] = theirs;
       const removedSources: string[] = [];
       if (connection === "gmail" || connection === "calendar" || connection === "drive") {
@@ -924,7 +923,7 @@ export function openStore(home: string, key?: Key) {
 
     /** What Sidebots keeps of a connection the person made, optionally selecting one account by email/name. */
     connection(personId: string, connection: ConnectionId, account?: string): Kept | undefined {
-      const accounts = listKept(connectionsFile.read()[personId]?.[connection]);
+      const accounts = this.connectionAccounts(personId, connection);
       if (!account) return accounts[0];
       return accounts.find((each) => each.account.toLowerCase() === account.trim().toLowerCase());
     },

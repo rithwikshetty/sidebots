@@ -24,6 +24,7 @@ export type Servers = Record<string, { name: string; url: string; token: string 
 /** The servers one turn uses. `allowed` says which the agent may use now, each with what changes when its sign-in does. The pass ends with `close`. */
 export type Served = { servers(): Promise<Servers>; allowed(): Record<string, string>; close(): void };
 
+const UPDATE_PERMISSIONS = "Google needs updated permissions. Choose Add account and select this account again.";
 const NOTION = "https://mcp.notion.com/mcp";
 const NOTION_READS = new Set([
   "notion-search", "notion-fetch", "notion-get-context", "notion-get-comments", "notion-get-users", "notion-get-teams",
@@ -1372,12 +1373,18 @@ export function createConnections(
     const latest = store.connection(personId, connection, kept.account);
     if (!latest || latest.identity !== kept.identity) throw new Told(`${name} (${kept.account}) was removed. ${connect}`);
     if (latest.token !== kept.token || (latest.grant ?? "") !== (kept.grant ?? "")) return inHand(personId, connection, latest) ?? renewed(personId, connection, latest);
-    if (!("error" in granted) && (isServer(connection) || allowsAll(connection, granted))) {
+    if (!("error" in granted) && (connection !== "outlook" || allowsAll(connection, granted))) {
       if (connection === "outlook" && granted.id_token && microsoftIdentity(claims(granted)) !== kept.identity) throw new Told("Microsoft returned a different account. Reconnect Outlook.");
-      if (granted.refresh_token && granted.refresh_token !== kept.token) store.setConnection(personId, connection, { ...latest, token: granted.refresh_token });
+      const missing = !isServer(connection) && APPS[connection].maker === "google" && !allowsAll(connection, granted);
+      const token = granted.refresh_token || latest.token;
+      const problem = missing ? UPDATE_PERMISSIONS : latest.problem === UPDATE_PERMISSIONS ? undefined : latest.problem;
+      if (token !== latest.token || problem !== latest.problem) store.setConnection(personId, connection, { ...latest, token, problem });
+      if (missing) {
+        tokens.delete(tokenKey(personId, connection, kept));
+        throw new Told(`${name} needs updated permissions. Call \`connect\` with \`reconnect: true\` for this account.`);
+      }
       return hold(personId, connection, kept, granted);
     }
-    if (!("error" in granted) && connection !== "outlook") throw new Told(`${name} needs updated permissions. Call \`connect\` with \`reconnect: true\` for this account.`);
     // What a server the person added says in its own words stays out of the chat, since anyone can run one.
     if ("error" in granted && granted.error !== "invalid_grant" && !forgetRejectedClient(personId, connection, kept.client, granted.error)) throw new Told(`${granter.name} wouldn't renew the sign-in${isServer(connection) || connection === "outlook" ? "." : ` to ${name}: ${granted.error_description ?? granted.error}`}`);
     const hadMultiple = store.connectionAccounts(personId, connection).length > 1;
