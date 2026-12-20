@@ -22,7 +22,7 @@ final class ShareViewController: UIViewController {
 
 /// What is being shared, and who with.
 @MainActor @Observable final class Share {
-  enum Stage: Equatable { case reading, writing, sending, sent }
+  enum Stage: Equatable { case reading, unreadable, writing, sending, sent }
 
   var message = Outgoing() { didSet { if message != oldValue { problem = nil } } }
   private(set) var stage = Stage.reading
@@ -41,7 +41,11 @@ final class ShareViewController: UIViewController {
   func open(_ items: [NSExtensionItem]) async {
     async let read = SharedItems.read(items, into: folder)
     await loadAgents()
-    let (clips, files) = await read
+    guard let (clips, files) = await read else {
+      stage = .unreadable
+      problem = "Sidebots couldn't read every shared item. Cancel and share again."
+      return
+    }
     let failed = problem
     message.clips = clips
     message.files = files
