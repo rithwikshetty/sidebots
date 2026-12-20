@@ -215,7 +215,7 @@ export const CONNECTIONS = {
   drive: {
     name: "Google Drive",
     kind: "oauth" as const,
-    allows: "Your agents can search, read, download and create files in Google Drive.",
+    allows: "Your agents can search, read, download and create files in Google Drive, and edit cells with approval in Google Sheets authorized for Sidebots.",
     logo: { color: "#4285F4", path: "M12.01 1.485c-2.082 0-3.754.02-3.743.047.01.02 1.708 3.001 3.774 6.62l3.76 6.574h3.76c2.081 0 3.753-.02 3.742-.047-.005-.02-1.708-3.001-3.775-6.62l-3.76-6.574zm-4.76 1.73a789.828 789.861 0 0 0-3.63 6.319L0 15.868l1.89 3.298 1.885 3.297 3.62-6.335 3.618-6.33-1.88-3.287C8.1 4.704 7.255 3.22 7.25 3.214zm2.259 12.653-.203.348c-.114.198-.96 1.672-1.88 3.287a423.93 423.948 0 0 1-1.698 2.97c-.01.026 3.24.042 7.222.042h7.244l1.796-3.157c.992-1.734 1.85-3.23 1.906-3.323l.104-.167h-7.249z" },
   },
   notion: {
@@ -254,6 +254,12 @@ export const CONNECTIONS = {
     allows: "Your agents can search your Apple Contacts on this Mac for emails, phones and details.",
     logo: { color: "#8E8E93", path: "M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zm0 2c-4.42 0-8 2.24-8 5v1.5A1.5 1.5 0 0 0 5.5 22h13a1.5 1.5 0 0 0 1.5-1.5V19c0-2.76-3.58-5-8-5z" },
   },
+  workbook: {
+    name: "Excel workbook",
+    kind: "local" as const,
+    allows: "Choose one .xlsx file on this Mac, including a Google Drive synced file. Agents can read it and ask before changing cells.",
+    logo: { color: "#217346", path: "M3 3h18v18H3zM5 5v3h14V5zm0 5v3h5v-3zm7 0v3h7v-3zm-7 5v4h5v-4zm7 0v4h7v-4z" },
+  },
 } as const;
 export type Connection = keyof typeof CONNECTIONS;
 /**
@@ -268,7 +274,7 @@ export const SERVER_NAME_CHARS = 40;
 /** The mark of a server a person added, a plug in the colour of the text around it. */
 export const SERVER_LOGO: Logo = { color: null, path: "M8 2a1 1 0 0 1 1 1v4h6V3a1 1 0 1 1 2 0v4h1a1 1 0 0 1 1 1v3a7 7 0 0 1-6 6.93V21a1 1 0 1 1-2 0v-3.07A7 7 0 0 1 5 11V8a1 1 0 0 1 1-1h1V3a1 1 0 0 1 1-1z" };
 export type ConnectionKind = (typeof CONNECTIONS)[Connection]["kind"] | "server";
-export type ConnectedAccount = { account: string };
+export type ConnectedAccount = { account: string; problem?: string };
 /**
  * A connection as the app lists it, with its name, its logo and what it
  * allows, so an app lists one it has never heard of. `account` is the primary

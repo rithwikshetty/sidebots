@@ -183,7 +183,7 @@ test.describe("the scripted agents", () => {
     const refused = (await until(() => chat(server, atlas.id, notion.id), (messages) => messages.some(isReply))).find(isReply)!;
     expect(refused.body).toBe("Okay, I won't connect Notion for now.");
     const listed = await json<Connected[]>(server, "/connections");
-    expect(Object.fromEntries(listed.map((each) => [each.connection, each.account]))).toEqual({ gmail: "tester@example.com", calendar: null, drive: null, notion: null, outlook: null, apple_calendar: null, reminders: null, notes: null, contacts: null });
+    expect(Object.fromEntries(listed.map((each) => [each.connection, each.account]))).toEqual({ gmail: "tester@example.com", calendar: null, drive: null, notion: null, outlook: null, apple_calendar: null, reminders: null, notes: null, contacts: null, workbook: null });
   });
 
   test("/page, /image, /images, /files and /mixed send files the phone can read", async ({ server }) => {
@@ -346,7 +346,7 @@ test.describe("the seeded world", () => {
     expect(usage.accounts.find((account) => account.provider === "codex")).toMatchObject({ apiKey: true, limits: [] });
 
     const connections = await json<Connected[]>(server, "/connections");
-    expect(Object.fromEntries(connections.map((each) => [each.connection, each.account]))).toEqual({ gmail: "tester@example.com", calendar: null, drive: null, notion: null, outlook: null, apple_calendar: null, reminders: null, notes: null, contacts: null });
+    expect(Object.fromEntries(connections.map((each) => [each.connection, each.account]))).toEqual({ gmail: "tester@example.com", calendar: null, drive: null, notion: null, outlook: null, apple_calendar: null, reminders: null, notes: null, contacts: null, workbook: null });
     const devices = JSON.parse(await server.cli("devices", "--json")) as { name: string; kind: string }[];
     expect(devices).toEqual(expect.arrayContaining([expect.objectContaining({ name: "Tester's iPhone", kind: "phone" })]));
   });

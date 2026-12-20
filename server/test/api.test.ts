@@ -3472,7 +3472,7 @@ test("an agent asks for a connection, the person makes it by signing in on their
   assert.equal(listed[4].connection, "outlook");
   assert.equal(listed[4].available, false);
   assert.match(listed[4].allows, /SIDEBOTS_MICROSOFT_CLIENT/);
-  assert.deepEqual(listed.slice(5).map((c) => [c.connection, c.kind]), [["apple_calendar", "local"], ["reminders", "local"], ["notes", "local"], ["contacts", "local"]]);
+  assert.deepEqual(listed.slice(5).map((c) => [c.connection, c.kind]), [["apple_calendar", "local"], ["reminders", "local"], ["notes", "local"], ["contacts", "local"], ["workbook", "local"]]);
 
   // The phone opens Google's page, which is asked for what Gmail needs and comes back to the app.
   const signIn = (await call(ME, "POST", "/connections/gmail/sign-in")).json as { url: string; redirect: string };
@@ -4325,6 +4325,23 @@ test("switching hosts pauses this device's notifications and keeps both phones p
   assert.deepEqual(store.pushTargetsFor(store.personByName(ME)!.id).map(item => item.token), ["cd".repeat(32)]);
   assert.equal((await call(phone, "GET", "/agents")).status, 200);
   assert.equal((await call(tablet, "GET", "/agents")).status, 200);
+});
+
+test("repeated failed Drive searches surface once in chat even if the agent moves on", async () => {
+  const { store, queue, web, call, say } = setup(async (turn) => {
+    for (let attempt = 0; attempt < 2; attempt++) await turn.useConnection("drive_search", {});
+    return reply("I checked somewhere else.");
+  });
+  web.request = async (url) => url.endsWith("/token")
+    ? Response.json({ access_token: "test", scope: "https://www.googleapis.com/auth/drive.readonly" })
+    : Response.json({ error: { details: [{ reason: "SERVICE_DISABLED" }] } }, { status: 403 });
+  store.setConnection(store.personByName(ME)!.id, "drive", { account: "me", token: "test" });
+  const agent = (await call(ME, "POST", "/agents", { name: "Theo", avatarId: "mochi" })).json;
+  await say(ME, agent.id, "find my workbook");
+  await queue.kick(agent.id);
+  const messages = (await call(ME, "GET", `/agents/${agent.id}/messages`)).json as Message[];
+  assert.equal(messages.filter((m) => m.body.includes("enable drive.googleapis.com")).length, 1);
+  assert.equal(messages.at(-1)?.body, "I checked somewhere else.");
 });
 
 test("quiet provider progress leaves pending files on the final reply and corrections retire old work", async () => {

@@ -37,7 +37,7 @@ export function listZipEntries(zip: Uint8Array, maxEntries = 65535): ZipEntry[] 
 }
 
 /** Decompresses a single ZIP entry with a strict maximum expanded-size budget. */
-export function extractZipEntry(zip: Uint8Array, entry: ZipEntry, maxBytes: number): string | null {
+export function zipBytes(zip: Uint8Array, entry: ZipEntry, maxBytes: number): Buffer | null {
   const buf = Buffer.from(zip.buffer, zip.byteOffset, zip.byteLength);
   if (entry.localHeaderOffset + 30 > buf.length || buf.readUInt32LE(entry.localHeaderOffset) !== 0x04034b50) return null;
   if (entry.uncompressedSize > maxBytes || buf.readUInt16LE(entry.localHeaderOffset + 8) !== entry.method) return null;
@@ -52,6 +52,16 @@ export function extractZipEntry(zip: Uint8Array, entry: ZipEntry, maxBytes: numb
   try {
     const raw = entry.method === 0 ? slice : entry.method === 8 ? inflateRawSync(slice, { maxOutputLength: maxBytes }) : null;
     if (!raw || raw.length !== entry.uncompressedSize || raw.length > maxBytes || crc32(raw) !== entry.checksum) return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+export function extractZipEntry(zip: Uint8Array, entry: ZipEntry, maxBytes: number): string | null {
+  const raw = zipBytes(zip, entry, maxBytes);
+  if (!raw) return null;
+  try {
     return new TextDecoder("utf-8", { fatal: true }).decode(raw);
   } catch {
     return null;
