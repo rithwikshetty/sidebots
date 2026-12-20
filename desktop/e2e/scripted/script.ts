@@ -236,6 +236,7 @@ const HELP = `I'm a scripted agent for trying Sidebots. I understand:
 - \`/slow <seconds>\`: work that long, with an update halfway
 - \`/fail [limit|signed-out|key|overloaded]\`: fail as the provider would
 - \`/ask command|file|page|tool|twice\`: ask before acting
+- \`/ask choice\`: ask a question with options
 - \`/connect gmail|calendar|notion\`: ask for a connection
 - \`/suggest\`: offer three pieces of work
 - \`/page [tall|hostile]\`, \`/image\`, \`/images <n>\`, \`/files\`, \`/mixed\`: send files
@@ -352,6 +353,11 @@ export function createScript(store: Store, { pause, actions, clock }: { pause: (
           await wait(pause() / 2);
           const second = await turn.ask(askFor("tool", agent.provider, turn.cwd), turn.stop.signal);
           return `${afterAsk("command", first)} Then: ${afterAsk("tool", second).replace(/^./, (letter) => letter.toLowerCase())}`;
+        }
+        if (argument === "choice") {
+          await wait(pause());
+          const answer = await turn.ask({ kind: "choice", title: "Choose an option", what: "Which morning should Hughes & Son come?", options: ["Thursday", "Friday"], facts: [], detail: "" }, turn.stop.signal);
+          return answer.allowed ? "Thanks, I'll book that." : "Okay, I'll leave the booking for now.";
         }
         const kind = ASK_KINDS.includes(argument as AskKind) ? (argument as AskKind) : "command";
         await wait(pause());

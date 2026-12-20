@@ -14,7 +14,7 @@ import { openPanel } from "../lib/view.ts";
 import { Avatar } from "../ui/Avatar.tsx";
 import { IconButton } from "../ui/Button.tsx";
 import { ContextMenu } from "../ui/Menu.tsx";
-import { AskAnswer, AskCard } from "./AskCard.tsx";
+import { AskCard } from "./AskCard.tsx";
 import { FileCard, FileTile, PageCard, Photos } from "./Attachments.tsx";
 import { FILE_ICONS, usePreviews } from "./files.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -32,9 +32,11 @@ export function drawnAs(message: Message): "switch" | "notice" | "nothing" | "me
 
 /**
  * A message in the chat, with the agent or job above a reply and an
- * inline action for a suggestion. The person's newest message shows its
- * receipt and a failed message offers "Send again", and a pinned one says so
- * under it, which opens the chat's pins. A Reply or Read aloud button shows beside the message while the pointer
+ * inline action for a suggestion. One that is `continued` carries on from the
+ * agent's message before it, and sits close under it without the agent's name
+ * again. The person's own is a bubble of the chat's colour. Their newest
+ * message shows its receipt and a failed message offers "Send again", and a
+ * pinned one says so under it, which opens the chat's pins. A Reply or Read aloud button shows beside the message while the pointer
  * or focus is on it, and a right-click, or the menu key or Shift+F10 while it
  * has focus, offers Reply, Copy text and Pin.
  */
@@ -44,6 +46,7 @@ export const MessageRow = memo(function MessageRow({
   quoted,
   from,
   place,
+  continued,
   receipt,
   arrival,
   flashing,
@@ -59,6 +62,8 @@ export const MessageRow = memo(function MessageRow({
   from?: string;
   /** Its place in its stack, for a suggestion at the top of one. */
   place?: Stacked;
+  /** Whether it carries on from the agent's message drawn before it. */
+  continued: boolean;
   /** Whether the message carries the chat's receipt, as the person's newest does. */
   receipt: boolean;
   arrival: Arrival;
@@ -126,14 +131,14 @@ export const MessageRow = memo(function MessageRow({
         data-status={message.status}
         className={cn(
           "-mx-2 flex flex-col gap-1 rounded-xl px-2 focus-visible:outline-offset-0",
-          suggestion ? "mt-4" : "mt-5.5",
+          suggestion ? "mt-4" : continued ? "mt-2" : "mt-5.5",
           mine ? "items-end" : "items-start",
           arrival === "rise" && "animate-rise-in",
           arrival === "settle" && "animate-settle",
           flashing && "animate-flash",
         )}
       >
-        {!mine && !suggestion && !from ? <Byline message={message} /> : null}
+        {!mine && !suggestion && !from && !continued ? <Byline message={message} /> : null}
         <Said
           mine={mine}
           body={message.body}
@@ -145,14 +150,12 @@ export const MessageRow = memo(function MessageRow({
           files={files.map((path) => (
             <FileCard key={path} agentId={message.agent_id} path={path} />
           ))}
-          ask={message.question ? <AskCard question={message.question} from={from} place={place} /> : undefined}
-          foot={message.ask ? <AskAnswer message={message} ask={message.ask} /> : undefined}
-          suggestion={suggestion}
+          ask={message.question ? <AskCard message={message} from={from} place={place} arriving={arrival === "rise"} /> : undefined}
           aside={
             near || reading ? (
               <span className="flex animate-fade-in flex-col">
                 {near ? <IconButton icon={Reply} label="Reply" size="sm" onClick={reply} tooltipSide="top" data-testid="reply-button" /> : null}
-                {speaks ? <IconButton icon={read.icon} label={read.label} size="sm" onClick={read.onSelect} tooltipSide="top" className={cn(reading && "text-tint-ink")} data-testid="read-aloud" /> : null}
+                {speaks ? <IconButton icon={read.icon} label={read.label} size="sm" onClick={read.onSelect} tooltipSide="top" className={cn(reading && "text-chat-ink")} data-testid="read-aloud" /> : null}
               </span>
             ) : null
           }
@@ -161,7 +164,7 @@ export const MessageRow = memo(function MessageRow({
           <button
             type="button"
             onClick={() => void resend(message).catch((failure) => problem("Not sent", failure))}
-            className="mr-1 animate-fade-in rounded-sm px-1 text-xs font-semibold text-tint-ink hover:underline"
+            className="mr-1 animate-fade-in rounded-sm px-1 text-xs font-semibold text-chat-ink hover:underline"
             data-testid="send-again"
           >
             Send again
@@ -173,7 +176,7 @@ export const MessageRow = memo(function MessageRow({
           <button
             type="button"
             onClick={() => openPanel({ kind: "pins", agentId: chatId })}
-            className={cn("flex animate-fade-in items-center gap-1 rounded-sm text-2xs text-ink2 transition-colors hover:text-tint-ink", mine && "mr-1")}
+            className={cn("flex animate-fade-in items-center gap-1 rounded-sm text-2xs text-ink2 transition-colors hover:text-chat-ink", mine && "mr-1")}
             data-testid="pinned"
           >
             <Pin aria-hidden className="size-3" strokeWidth={2.25} />
@@ -196,10 +199,10 @@ function Byline({ message }: { message: Message }) {
         <button
           type="button"
           onClick={() => openPanel({ kind: "agent", agentId: message.agent_id, tab: "jobs", jobId: job.id })}
-          className="flex min-w-0 items-center gap-2 rounded-sm text-left text-xl font-semibold tracking-tight hover:text-tint-ink"
+          className="flex min-w-0 items-center gap-2 rounded-sm text-left text-xl font-semibold tracking-tight hover:text-chat-ink"
           data-testid="job-link"
         >
-          <CalendarClock aria-hidden className="size-5 shrink-0 text-tint-ink" />
+          <CalendarClock aria-hidden className="size-5 shrink-0 text-chat-ink" />
           <span className="truncate" title={job.title}>
             {job.title}
           </span>
@@ -271,8 +274,9 @@ export function OutgoingRow({ outgoing }: { outgoing: Outgoing }) {
 
 /**
  * Pictures, pages and files above the words, with the message being
- * answered quoted first. An ask takes the place of the words. Its answer
- * sits below it and Reply beside the last part of the message.
+ * answered quoted first. The person's words are in a bubble of the chat's
+ * colour, and an agent's are on the chat itself. An ask's card takes the
+ * place of the words, and Reply sits beside the last part of the message.
  */
 function Said({
   mine,
@@ -282,8 +286,6 @@ function Said({
   pages = [],
   files,
   ask,
-  foot,
-  suggestion = false,
   aside,
 }: {
   mine: boolean;
@@ -293,8 +295,6 @@ function Said({
   pages?: ReactNode[];
   files: ReactNode[];
   ask?: ReactNode;
-  foot?: ReactNode;
-  suggestion?: boolean;
   aside?: ReactNode;
 }) {
   const parts: { key: string; node: ReactNode; width: string }[] = [];
@@ -309,15 +309,14 @@ function Said({
         <div
           data-side={mine ? "end" : "start"}
           data-testid="bubble"
-          className={cn("min-w-0 text-message wrap-anywhere", mine && "rounded-bubble bg-field px-3.5 py-2.25", suggestion && "border-l-2 border-tint-ink pl-3.5")}
+          className={cn("min-w-0 text-message wrap-anywhere", mine && "rounded-bubble rounded-br-sm bg-chat px-3.5 py-2.25 text-on-tint selection:bg-on-tint/30")}
         >
           {quote ? (
-            <div aria-label={`In reply to: ${quote}`} className="mt-0.5 mb-1.5 border-l-2 border-ink2 pl-2 text-sm text-ink2" data-testid="quote">
+            <div aria-label={`In reply to: ${quote}`} className={cn("mt-0.5 mb-1.5 border-l-2 pl-2 text-sm", mine ? "border-on-tint/60" : "border-ink2 text-ink2")} data-testid="quote">
               <p className="line-clamp-3 break-words">{quote}</p>
             </div>
           ) : null}
           {ask ?? (body && mine ? <p data-selectable className="whitespace-pre-wrap">{body}</p> : body ? <Markdown text={body} /> : null)}
-          {foot}
         </div>
       ),
     });

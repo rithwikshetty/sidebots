@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View, type ListViewToken } from "react-native";
+import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, View, type ListViewToken } from "react-native";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KeyboardChatScrollView, KeyboardController, KeyboardEvents, KeyboardStickyView } from "react-native-keyboard-controller";
 import Animated, { FadeOut, useSharedValue } from "react-native-reanimated";
 import { ChevronRight, Ellipsis, Pin, Reply, X } from "lucide-react-native";
-import { asksPerson, avatarStateOf, betweenAgents, exchanges, isSuggestion, type AgentWithLatest, type Ask, type AskReply, type Job, type Message, type Question } from "@server/contract";
+import { asksPerson, avatarStateOf, betweenAgents, exchanges, isSuggestion, type AgentWithLatest, type Job, type Message } from "@server/contract";
 import { standingOf } from "@client/exchanges";
 import { fileName, fitsInMessage, isImage, isPage, MAX_FILES, SIZE_LIMIT_NOTICE, voiceNote } from "@client/files";
 import { missingJobId } from "@client/jobs";
-import { askOutcome, preview } from "@client/messages";
+import { continuesRun, preview } from "@client/messages";
 import { stacksIn, workBeside, type Stacked } from "@client/suggestions";
 import { dayLabel, listTime, sameDay } from "@client/time";
 import { AskCard } from "@/components/AskCard";
@@ -34,11 +34,11 @@ import { pick, type Picked, type PickSource } from "@/lib/files";
 import { haptics } from "@/lib/haptics";
 import { useAppActive, useReadingMargin, useSideMenu, useSplit, useToday } from "@/lib/layout";
 import { useWorkingLine } from "@/lib/lines";
-import { quiet } from "@/lib/sound";
+import { quiet, readAloud, useReading } from "@/lib/sound";
 import { startCall, useVoice, voice } from "@/lib/voice";
 import { HIDE, MOVE, SHOW, arrive } from "@/lib/motion";
 import { askForPush, showChatOnScreen, unreadOf, useOpenChat, type OpenChat } from "@/lib/push";
-import { answerAsk, backToNewest, connect, freshStart, loadAbout, loadMessages, loadOlder, markRead, newestPage, resend, send, stop, togglePin, updateDraft, useAbout, useAgent, useAgents, useChatColor, useDraft, useHole, useMessages, useOnline, useOutgoing } from "@/lib/state";
+import { backToNewest, freshStart, loadAbout, loadMessages, loadOlder, markRead, newestPage, resend, send, stop, togglePin, updateDraft, useAbout, useAgent, useAgents, useChatColor, useDraft, useHole, useMessages, useOnline, useOutgoing } from "@/lib/state";
 import { ChatColor, type Theme, useTheme } from "@/lib/theme";
 import { MessageMenuView } from "../../../modules/message-menu/src";
 import { ScrollWaitsForMenuSwipe } from "../../../modules/side-menu-swipe/src";
@@ -360,7 +360,7 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
                   />
                 </Animated.View>
               ) : null}
-              {hole !== undefined ? <ActivityIndicator accessibilityLabel="Loading messages" color={theme.ink2} style={styles.hole} /> : agent.working && online && !waitsOnPerson ? <WorkingRow /> : null}
+              {hole !== undefined ? <ActivityIndicator accessibilityLabel="Loading messages" color={theme.ink2} style={styles.hole} /> : agent.working && online && !waitsOnPerson ? <WorkingRow avatarId={agent.avatar_id} /> : null}
             </View>
             {/* A swipe right opens the side menu, and the list's scroll waits for that swipe to judge each drag. */}
             {split ? null : <ScrollWaitsForMenuSwipe />}
@@ -390,6 +390,8 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
                   quoted={item.reply_to ? messages.find((message) => message.id === item.reply_to) : undefined}
                   theme={theme}
                   place={stacks.top.get(item.id)}
+                  continued={continuesRun(older, item, agent.id)}
+                  arriving={item.created_at >= openedAt && !arrived.has(item.id)}
                   receipt={item.id === newestMine}
                   onReply={() => updateDraft(agent.id, { replyTo: item })}
                   onResend={() => onResend(item)}
@@ -481,9 +483,9 @@ function ChatWith({ agent }: { agent: AgentWithLatest }) {
   );
 }
 
-/** A playful line while the agent works, which changes every few seconds. */
-function WorkingRow() {
-  return <WorkingLine>{useWorkingLine()}</WorkingLine>;
+/** The agent's avatar at work beside a playful line, which changes every few seconds. */
+function WorkingRow({ avatarId }: { avatarId: string }) {
+  return <WorkingLine avatarId={avatarId}>{useWorkingLine()}</WorkingLine>;
 }
 
 /**
@@ -515,9 +517,13 @@ function Row({ message, openedAt, flashing, surfaced, children }: { message: Mes
 /**
  * A message in the chat. A swipe left on it replies to it, and its menu
  * offers Reply, Copy text and Pin: the agent's opens from the dots by its
- * name, and the person's from the dots beside it. A pinned message says so under it,
- * which opens the chat's pins. `quoted` is the message it answers, when it
- * answers one the app has.
+ * name, and the person's from the dots beside it. One that is `continued`
+ * carries on from the agent's message before it: it sits close under it
+ * without the agent's name again, and its menu, which then reads it aloud
+ * too, opens from the dots beside it. An ask that is `arriving` came in while
+ * the chat was open. A pinned message says so under it, which opens the
+ * chat's pins. `quoted` is the message it answers, when it answers one the
+ * app has.
  */
 function Bubble({
   message,
@@ -526,6 +532,8 @@ function Bubble({
   quoted,
   theme,
   place,
+  continued,
+  arriving,
   receipt,
   onReply,
   onResend,
@@ -537,12 +545,15 @@ function Bubble({
   theme: Theme;
   /** Its place in a stack of suggestions, when it is the one that shows. */
   place?: Stacked;
+  continued: boolean;
+  arriving: boolean;
   /** Whether the message carries the chat's receipt, as the person's newest does. */
   receipt: boolean;
   onReply: () => void;
   onResend: () => void;
 }) {
   const router = useRouter();
+  const reading = useReading(message.id);
   if (message.switched) return <SwitchNotice message={message} switched={message.switched} />;
   if (message.sender === "sidebots") return <Text style={[styles.note, { color: theme.ink2 }]}>{message.body}</Text>;
   const mine = message.sender === "person";
@@ -550,8 +561,10 @@ function Bubble({
   const shown = message.attachments.map((path) => ({ ...attachment(message.agent_id, path), name: fileName(path) }));
   // A page is the agent's to send. An HTML file from the person is a file, as it is to the agent.
   const drawn = (item: Shown) => !mine && isPage(item.name);
+  const speaks = continued && message.body !== "" && !message.question;
   const act = (id: string) => {
     if (id === "reply") return onReply();
+    if (id === "read") return void readAloud(message);
     if (id !== "pin") return;
     haptics.select();
     togglePin(agent.id, message.id, !message.pinned).catch((failure) => problem(message.pinned ? "Couldn't unpin it" : "Couldn't pin it", failure));
@@ -560,6 +573,7 @@ function Bubble({
     <MessageMenuView
       actions={[
         { id: "reply", title: "Reply", systemImage: "arrowshape.turn.up.left" },
+        ...(speaks ? [{ id: "read", title: reading ? "Stop reading" : "Read aloud", systemImage: reading ? "stop" : "speaker.wave.2" }] : []),
         ...(message.body ? [{ id: "copy", title: "Copy text", systemImage: "doc.on.doc", copies: message.body }] : []),
         message.pinned ? { id: "pin", title: "Unpin", systemImage: "pin.slash" } : { id: "pin", title: "Pin", systemImage: "pin" },
       ]}
@@ -574,8 +588,8 @@ function Bubble({
   );
   return (
     <SwipeToReply onReply={onReply}>
-      <View style={mine ? styles.mine : styles.theirs}>
-        {mine || from || isSuggestion(message) ? null : (
+      <View style={[mine ? styles.mine : styles.theirs, continued && styles.continued]}>
+        {mine || from || continued || isSuggestion(message) ? null : (
           <Byline agent={agent} job={job} message={message}>
             {menu}
           </Byline>
@@ -587,12 +601,9 @@ function Bubble({
           pages={shown.filter(drawn)}
           files={shown.filter((item) => !isImage(item.name) && !drawn(item))}
           mine={mine}
-          menu={mine ? menu : undefined}
+          menu={mine || continued ? menu : undefined}
           theme={theme}
-          asked={message.question ?? undefined}
-          from={from}
-          place={place}
-          foot={message.ask ? <AskAnswer message={message} ask={message.ask} theme={theme} /> : undefined}
+          ask={message.question ? <AskCard message={message} from={from} place={place} arriving={arriving} /> : undefined}
         />
         {mine && message.status === "failed" ? (
           <Animated.View entering={SHOW} exiting={HIDE}>
@@ -633,140 +644,49 @@ function Receipt({ message, theme }: { message: Message; theme: Theme }) {
 }
 
 /**
- * Under an ask: Allow and Don't allow while the agent waits
- * for the person's answer, and how the ask ended once it has. The agent goes
- * on, or leaves the thing undone, as soon as one is tapped. An ask for a
- * connection has Connect, which takes the person through the app's sign-in,
- * and the agent goes on once they have signed in. A suggestion has Start and
- * Not now, and once started says where its work stands. One that hands the
- * person the shared browser has Hand back and Skip, and says where the browser
- * is. A choice or a private request has a field to answer in, and Skip.
+ * What a message holds: the person's words in a bubble of the chat's colour,
+ * each part of theirs on a row at the right, and an agent's on the page, with
+ * an ask's card in place of the words. `menu` is the button that opens the
+ * message's menu from beside its last part, as the person's does.
  */
-function AskAnswer({ message, ask, theme }: { message: Message; ask: Ask; theme: Theme }) {
-  const [sending, setSending] = useState(false);
-  const { question } = message;
-  const connection = question?.connection;
-  const written = question?.kind === "choice" || question?.kind === "secret";
-  const suggestion = isSuggestion(message);
-  if (ask !== "waiting") {
-    return <FadingText style={[styles.asked, { color: theme.ink2 }]}>{askOutcome(message, ask)}</FadingText>;
-  }
-  const answer = (value: AskReply) => {
-    if (sending) return;
-    haptics.select();
-    setSending(true);
-    const signIn = connection && value === true;
-    (signIn ? connect(connection) : answerAsk(message, value))
-      .catch((failure) => problem(signIn ? "Couldn't connect" : "Couldn't answer", failure))
-      .finally(() => setSending(false));
-  };
-  if (written) {
-    return <AnswerField key={message.id} question={question} sending={sending} answer={answer} />;
-  }
-  const allow = (
-    <Pressable onPress={() => answer(true)} disabled={sending} accessibilityRole="button" style={({ pressed }) => [styles.answer, !suggestion && styles.permission, { backgroundColor: theme.tint, opacity: pressed || sending ? 0.6 : 1 }]}>
-      <Text style={[styles.answerText, { color: theme.onTint }]}>{connection ? "Connect" : suggestion ? "Start" : question?.takeover ? "Hand back" : "Allow"}</Text>
-    </Pressable>
-  );
-  const refuse = (
-    <Pressable onPress={() => answer(false)} disabled={sending} accessibilityRole="button" style={({ pressed }) => [styles.answer, !suggestion && [styles.permission, { backgroundColor: theme.field }], { opacity: pressed || sending ? 0.6 : 1 }]}>
-      <Text style={[styles.answerText, { color: suggestion ? theme.ink2 : theme.ink }]}>{connection || suggestion ? "Not now" : question?.takeover ? "Skip" : "Don't allow"}</Text>
-    </Pressable>
-  );
-  return (
-    <Animated.View exiting={HIDE}>
-      {question?.takeover ? <Text style={[styles.privateNotice, { color: theme.ink2 }]}>The browser is in Sidebots on your Mac. Do this there, then hand it back.</Text> : null}
-      <View style={styles.answers}>
-        {suggestion ? allow : refuse}
-        {suggestion ? refuse : allow}
-      </View>
-    </Animated.View>
-  );
-}
-
-function AnswerField({ question, sending, answer }: { question: Question; sending: boolean; answer: (value: AskReply) => void }) {
-  const theme = useTheme();
-  const [text, setText] = useState("");
-  const secret = question.kind === "secret";
-  const placeholder = secret ? "Private value" : "Type another answer";
-  const disabled = sending || !text.trim();
-  const skip = () => {
-    setText("");
-    answer(false);
-  };
-  const submit = () => {
-    if (disabled) return;
-    answer(secret ? { secret: text } : { choice: text.trim() });
-    if (secret) setText("");
-  };
-  return (
-    <View style={styles.answerField}>
-      {secret ? (
-        <Text style={[styles.privateNotice, { color: theme.ink2 }]}>This stays out of chat. The agent can read it in a temporary file on your computer until this turn ends.</Text>
-      ) : question.options?.map((choice) => (
-        <Pressable key={choice} onPress={() => answer({ choice })} disabled={sending} accessibilityRole="button" style={({ pressed }) => [styles.answer, { backgroundColor: theme.field, opacity: pressed || sending ? 0.6 : 1 }]}>
-          <Text style={[styles.answerText, { color: theme.ink, textAlign: "left" }]}>{choice}</Text>
-        </Pressable>
-      ))}
-      <TextInput
-        secureTextEntry={secret}
-        autoComplete="off"
-        autoCapitalize={secret ? "none" : "sentences"}
-        autoCorrect={!secret}
-        spellCheck={!secret}
-        accessibilityLabel={placeholder}
-        placeholder={placeholder}
-        placeholderTextColor={theme.ink2}
-        value={text}
-        onChangeText={setText}
-        editable={!sending}
-        returnKeyType="send"
-        onSubmitEditing={submit}
-        style={[styles.answerInput, { color: theme.ink, borderColor: theme.line }]}
-      />
-      <View style={styles.answers}>
-        <Pressable onPress={submit} disabled={disabled} accessibilityRole="button" style={({ pressed }) => [styles.answer, styles.permission, { backgroundColor: theme.tint, opacity: pressed || disabled ? 0.6 : 1 }]}>
-          <Text style={[styles.answerText, { color: theme.onTint }]}>Send</Text>
-        </Pressable>
-        <Pressable onPress={skip} disabled={sending} accessibilityRole="button" style={({ pressed }) => [styles.answer, styles.permission, { opacity: pressed || sending ? 0.6 : 1 }]}>
-          <Text style={[styles.answerText, { color: theme.ink2 }]}>Skip</Text>
-        </Pressable>
-      </View>
-    </View>
-  );
-}
-
-/** What a message holds, each part of the person's own on a row at the right. `menu` is the button that opens theirs, beside the last part. */
-function Sent({ body, quote, photos, pages = [], files, mine, menu, theme, asked, from, place, foot }: { body: string; quote?: string; photos: Shown[]; pages?: Shown[]; files: Shown[]; mine: boolean; menu?: ReactNode; theme: Theme; asked?: Question; from?: string; place?: Stacked; foot?: ReactNode }) {
-  const quiet = mine ? theme.ink : theme.ink2;
+function Sent({ body, quote, photos, pages = [], files, mine, menu, theme, ask }: { body: string; quote?: string; photos: Shown[]; pages?: Shown[]; files: Shown[]; mine: boolean; menu?: ReactNode; theme: Theme; ask?: ReactNode }) {
   const content = (
     <>
       {quote ? (
-        <View style={[styles.quote, { borderLeftColor: quiet }]} accessibilityLabel={`In reply to: ${quote}`}>
-          <Text numberOfLines={3} style={[styles.quoteText, { color: quiet }]}>{quote}</Text>
+        <View style={[styles.quote, mine ? { borderLeftColor: theme.onTintQuiet } : [styles.quoteQuiet, { borderLeftColor: theme.ink2 }]]} accessibilityLabel={`In reply to: ${quote}`}>
+          <Text numberOfLines={3} style={[styles.quoteText, { color: mine ? theme.onTint : theme.ink2 }]}>{quote}</Text>
         </View>
       ) : null}
-      {asked ? (
-        <AskCard question={asked} from={from} place={place} />
-      ) : body && mine ? (
-        <Text selectable selectionColor={theme.tintInk} style={[styles.text, { color: theme.ink }]}>{body}</Text>
+      {ask ?? (body && mine ? (
+        <Text selectable selectionColor={theme.onTintQuiet} style={[styles.text, { color: theme.onTint }]}>{body}</Text>
       ) : body ? (
         <Markdown text={body} on="page" />
-      ) : null}
-      {foot}
+      ) : null)}
     </>
   );
   const parts = [
     photos.length ? <MessagePhotos key="photos" photos={photos} end={mine} /> : null,
     ...pages.map((page) => <MessagePage key={page.uri} page={page} />),
     ...files.map((file) => <FileCard key={file.uri} file={file} />),
-    !body && !quote && !asked ? null : mine ? (
-      <ChatBubble key="words" mine muted>{content}</ChatBubble>
+    !body && !quote && !ask ? null : mine ? (
+      <ChatBubble key="words" mine>{content}</ChatBubble>
     ) : (
-      <View key="words" style={[styles.reply, asked?.kind === "work" && [styles.suggestion, { borderLeftColor: theme.tintInk }]]}>{content}</View>
+      <View key="words" style={styles.reply}>{content}</View>
     ),
   ].filter((part) => part !== null);
-  if (!mine) return parts;
+  if (!mine) {
+    if (!menu) return parts;
+    return parts.map((part, index) =>
+      index === parts.length - 1 ? (
+        <View key={part.key} style={styles.lastPart}>
+          <View style={styles.grow}>{part}</View>
+          {menu}
+        </View>
+      ) : (
+        part
+      ),
+    );
+  }
   return parts.map((part, index) => (
     <View key={part.key} style={styles.part}>
       {index === parts.length - 1 ? menu : null}
@@ -804,6 +724,10 @@ const styles = StyleSheet.create({
   day: { alignSelf: "center", fontSize: 13, marginTop: 20, marginBottom: 2 },
   mine: { alignItems: "flex-end", marginTop: 20, gap: 4 },
   theirs: { alignItems: "flex-start", marginTop: 20, gap: 8 },
+  // An agent's message that carries on from its last sits close under it.
+  continued: { marginTop: 10 },
+  lastPart: { alignSelf: "stretch", flexDirection: "row", alignItems: "flex-start" },
+  grow: { flex: 1, alignItems: "flex-start" },
   reply: { alignSelf: "stretch" },
   part: { alignSelf: "stretch", flexDirection: "row", alignItems: "center", justifyContent: "flex-end" },
   // The dots' target reaches past the line or the part they sit by.
@@ -812,10 +736,10 @@ const styles = StyleSheet.create({
   beside: { marginLeft: -5, marginRight: -6 },
   pinned: { flexDirection: "row", alignItems: "center", gap: 4, marginHorizontal: 4 },
   pinnedText: { fontSize: 12, lineHeight: 16 },
-  suggestion: { borderLeftWidth: 2, paddingLeft: 14 },
   pending: { opacity: PENDING_OPACITY },
   text: { fontSize: 16, lineHeight: 23 },
-  quote: { borderLeftWidth: 2, paddingLeft: 8, marginTop: 2, marginBottom: 6, opacity: 0.8 },
+  quote: { borderLeftWidth: 2, paddingLeft: 8, marginTop: 2, marginBottom: 6 },
+  quoteQuiet: { opacity: 0.8 },
   quoteText: { fontSize: 14, lineHeight: 18 },
   // What sits over the message field: the message a reply answers, and the work the agent does beside the chat.
   banner: {
@@ -839,14 +763,6 @@ const styles = StyleSheet.create({
   greeting: { textAlign: "center", fontSize: 22, fontWeight: "700" },
   hint: { textAlign: "center", fontSize: 15, lineHeight: 21, maxWidth: 300, marginBottom: 8 },
   receipt: { fontSize: 12, lineHeight: 16, marginTop: 2, marginRight: 4 },
-  answerField: { gap: 8, marginTop: 8 },
-  privateNotice: { fontSize: 14, lineHeight: 19 },
-  answerInput: { fontSize: 16, minHeight: 44, paddingHorizontal: 14, borderWidth: 1, borderRadius: 12, borderCurve: "continuous" },
-  answers: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 8 },
-  answer: { minHeight: 44, maxWidth: "100%", justifyContent: "center", paddingHorizontal: 14, paddingVertical: 7, borderRadius: 12, borderCurve: "continuous" },
-  permission: { flexGrow: 1, minWidth: 108 },
-  answerText: { textAlign: "center", fontSize: 15, fontWeight: "600" },
-  asked: { fontSize: 13, lineHeight: 18, fontWeight: "600", marginTop: 6 },
   resend: { fontSize: 13, fontWeight: "600", marginTop: 4, marginRight: 4 },
   sticky: { position: "absolute", left: 0, right: 0, bottom: 0 },
   above: { paddingHorizontal: 16, paddingTop: 8 },

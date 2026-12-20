@@ -29,6 +29,7 @@
 //   /ask command|file|page|tool
 //                             asks the person before acting, then says what they chose
 //   /ask twice                two asks in a row
+//   /ask choice               asks a question with two options, which the person can also answer in their own words
 //   /connect gmail|calendar|notion
 //                             asks for a connection; signing in finishes with no Google or Notion
 //   /suggest                  offers three pieces of work as suggestions; one the person starts works until it is stopped
