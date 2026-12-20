@@ -1,5 +1,5 @@
-// The share extension: Sidebots in the share sheet, which sends text, a link,
-// a PDF or images to an agent. It asks the computer itself, with the key the
+// The share extension: Sidebots in the share sheet, which sends text, links,
+// images or files to an agent. It asks the computer itself, with the key the
 // app keeps in the Keychain group they share, so it has the app's own
 // entitlement. Info.plist says what it can be given.
 

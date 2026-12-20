@@ -167,11 +167,11 @@ function AccountsRow({ connected }: { connected: Connected }) {
             Cancel
           </Button>
         ) : !accounts.length ? (
-          <Button size="sm" onClick={start} disabled={!!active} aria-label={kind === "server" ? `Sign in to ${name}` : `Connect ${name}`}>
+          <Button size="sm" onClick={start} disabled={!!active || connected.available === false} aria-label={kind === "server" ? `Sign in to ${name}` : `Connect ${name}`}>
             {kind === "server" ? "Sign in" : "Connect"}
           </Button>
         ) : takesAccounts(connected) ? (
-          <Button size="sm" variant="ghost" className="text-tint-ink" onClick={start} disabled={!!active} aria-label={`Add account to ${name}`}>
+          <Button size="sm" variant="ghost" className="text-tint-ink" onClick={start} disabled={!!active || connected.available === false} aria-label={`Add account to ${name}`}>
             Add account
           </Button>
         ) : null}

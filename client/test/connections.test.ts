@@ -2,13 +2,24 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Connected, Connection } from "../../server/src/contract.ts";
 import { removeConnectionConfirmation } from "../confirmations.ts";
-import { connectedAs, connectionGroups, connectionProblem, startingAccess, takesAccounts, withAccess } from "../connections.ts";
+import { accessNote, connectedAs, connectionGroups, connectionProblem, startingAccess, takesAccounts, withAccess } from "../connections.ts";
 
 const connected = (connection: Connection, account: string | null): Connected => ({ connection, name: connection, allows: "", logo: { path: "", color: null }, kind: "oauth", account, accounts: account ? [{ account }] : [] });
 
 test("choosing an agent's apps starts from those connected, or from every one while none is", () => {
   assert.deepEqual(startingAccess([connected("gmail", "me@example.com"), connected("notion", null)]), ["gmail"]);
   assert.deepEqual(startingAccess([connected("gmail", null), connected("notion", null)]), ["gmail", "notion"]);
+});
+
+test("Outlook supports multiple accounts and stays out of agent access until configured", () => {
+  const outlook = connected("outlook", null);
+  const unavailable = { ...outlook, available: false };
+  assert.equal(accessNote(unavailable), "Setup required");
+  assert.deepEqual(startingAccess([unavailable]), []);
+  assert.equal(accessNote(outlook), "Not connected");
+  assert.equal(takesAccounts(outlook), true);
+  assert.deepEqual(startingAccess([outlook]), ["outlook"]);
+  assert.equal(accessNote(connected("outlook", "work@example.com")), "Connected");
 });
 
 test("turning an app on or off for an agent changes only that app", () => {

@@ -91,9 +91,9 @@ function AccountsRow({ connected }: { connected: Connected }) {
         {waiting ? (
           <Action label="Cancel" spoken={`Cancel signing in to ${name}`} disabled={!waiting.cancel} onPress={() => waiting.cancel?.()} />
         ) : !accounts.length ? (
-          <Action label={kind === "server" ? "Sign in" : "Connect"} spoken={kind === "server" ? `Sign in to ${name}` : `Connect ${name}`} disabled={!!active} onPress={start} />
+          <Action label={kind === "server" ? "Sign in" : "Connect"} spoken={kind === "server" ? `Sign in to ${name}` : `Connect ${name}`} disabled={!!active || connected.available === false} onPress={start} />
         ) : takesAccounts(connected) ? (
-          <Action label="Add account" spoken={`Add account to ${name}`} disabled={!!active} onPress={start} />
+          <Action label="Add account" spoken={`Add account to ${name}`} disabled={!!active || connected.available === false} onPress={start} />
         ) : null}
       </AppName>
       {connectedAs(connected).map(({ account, words, remove }) => (

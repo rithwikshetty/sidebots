@@ -300,6 +300,7 @@ try {
 store.installStarterAvatars(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "avatars"));
 // The client id a person's sign-in names. To a Google app it is the one Google gave the Sidebots app on the App Store, or the one a build of your own names. To Notion, and to a server a person added that reads such a file, it is the address of the file on Sidebots' site that says what Sidebots is.
 const connections = createConnections(store, {
+  microsoft: process.env.SIDEBOTS_MICROSOFT_CLIENT?.trim(),
   googleMac: process.env.SIDEBOTS_GOOGLE_MAC_CLIENT,
   google: process.env.SIDEBOTS_GOOGLE_CLIENT ?? GOOGLE_CLIENT,
   notion: "https://sidebots.app/oauth-client.json",

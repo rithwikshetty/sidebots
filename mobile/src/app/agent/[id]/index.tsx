@@ -5,7 +5,7 @@ import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
 import { AudioLines, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, NotebookText, Pencil, Play, Square, Trash2 } from "lucide-react-native";
 import { JOB_RUN, USAGE_DAYS, scheduleWords, type About, type AgentWithLatest, type Job, type Logo, type Message } from "@server/contract";
 import { groupFacts } from "@client/commitments";
-import { MAC_ONLY, startingAccess, withAccess } from "@client/connections";
+import { accessNote, startingAccess, withAccess } from "@client/connections";
 import { agenda, conditionWords, nextWords, openWords } from "@client/jobs";
 import { WORK } from "@client/suggestions";
 import { listTime } from "@client/time";
@@ -189,14 +189,15 @@ function AccessSection({ agent, change }: { agent: AgentWithLatest; change: (cha
           value={allowed === null}
           onChange={(all) => change({ allowed_connections: all ? null : startingAccess(connections) })}
         />
-        {allowed === null ? null : connections.map(({ connection, name, logo, account, available }) => {
+        {allowed === null ? null : connections.map((connected) => {
+          const { connection, name, logo, available } = connected;
           const unavailable = available === false;
           return (
             <Animated.View key={connection} entering={SHOW} exiting={HIDE} layout={MOVE}>
               <Toggle
                 logo={logo}
                 title={name}
-                note={unavailable ? MAC_ONLY : account === null ? "Not connected" : "Connected"}
+                note={accessNote(connected)}
                 value={!unavailable && allowed.includes(connection)}
                 disabled={unavailable}
                 onChange={(on) => change({ allowed_connections: withAccess(allowed, connection, on) })}

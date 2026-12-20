@@ -16,7 +16,7 @@ let package = Package(
       linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
     ),
     .testTarget(name: "SidebotsTests", dependencies: ["Sidebots"], path: "Tests/SidebotsTests", swiftSettings: [.swiftLanguageMode(.v5)]),
-    // The phone's Today widget, whose rules need no phone to test.
+    // The phone’s widget and share sheet, tested without a phone.
     .testTarget(name: "GlanceTests", path: "Tests/GlanceTests", swiftSettings: [.swiftLanguageMode(.v5)]),
   ]
 )

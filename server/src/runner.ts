@@ -1424,7 +1424,8 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
               const already = connections.account(person.id, connection);
               return already ? `${name} is already turned on.` : `${name} runs locally on this Mac. Ask ${person.name} to turn it on under Settings → Connections.`;
             }
-            const already = connections.account(person.id, connection);
+            const { account: already, available, allows: setup } = connections.listed(person.id, connection);
+            if (available === false) return setup;
             if (already && !options?.addAccount && !options?.reconnect) {
               const problem = store.connection(person.id, connection, already)?.problem;
               return problem ?? `${name} is already connected, as ${already}.`;
@@ -1491,7 +1492,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         return redact(words);
       };
 
-      const namedIn = (each: Message) => mentions(each.body, others().map((other) => other.name));
+      const namedIn = (each: Message) => each.body.startsWith("Shared from WhatsApp\n") ? [] : mentions(each.body, others().map((other) => other.name));
       /** Passes a message of the person's on to the agents it starts with, whose answers come back as to a question of this agent's. False when it is for this agent to read: a reply to something in this chat, words of a voice call, or a message that names nobody first. */
       const passOn = (each: Message): boolean => {
         const to = each.sender === "person" && !each.reply_to && !store.requestOf(each.id) ? namedIn(each).filter(({ leads }) => leads) : [];

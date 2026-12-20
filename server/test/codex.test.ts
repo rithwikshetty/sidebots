@@ -176,7 +176,9 @@ test("a turn starts a thread with the agent's tools, on the newest model of its 
     ...["schedule_job", "list_jobs", "cancel_job", "run_job_now", "suggest", "list_agents", "ask_agent", "send_files", "connect"],
     ...["gmail_search", "gmail_read", "gmail_attachment", "gmail_draft", "gmail_modify", "gmail_send"],
     ...["calendar_events", "calendar_event", "calendar_list", "calendar_add_event", "calendar_change_event", "calendar_remove_event"],
-    ...["drive_search", "drive_read", "drive_download", "drive_create", "drive_edit_sheet", "workbook_read", "workbook_edit"],
+    ...["drive_search", "drive_read", "drive_download", "drive_create", "drive_edit_sheet"],
+    ...["outlook_search", "outlook_read", "outlook_attachment", "outlook_events", "outlook_free_busy"],
+    ...["workbook_read", "workbook_edit"],
     ...["reminders_lists", "reminders_list", "reminders_add", "reminders_complete", "notes_search", "notes_read", "notes_create", "contacts_search", "send_update"],
   ]);
   assert.match(started.developerInstructions, /memory\/MEMORY\.md/);

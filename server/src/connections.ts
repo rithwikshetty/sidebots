@@ -9,15 +9,15 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, extname, join, relative } from "node:path";
-import { extractZipEntry, listZipEntries } from "./zip.ts";
 import { chooseWorkbook, useWorkbook, WORKBOOK_TOOLS, type Ask, editCells, cellQuestion, row, column } from "./workbook.ts";
 import { z } from "zod";
 import { APPLE_TOOLS, appleQuestion as buildAppleQuestion, extractPdfText, isMac, probeLocalAccess, runOsascript, type JxaRunner, type LocalConnection } from "./apple.ts";
 import { CONNECTIONS, SERVER_LOGO, SERVER_NAME_CHARS, SIGN_IN, SIGN_IN_MS, SIGN_IN_REDIRECT, isServer, signInReply, type Connected, type Connection, type ConnectionId, type Question, type ServerId, type SignIn } from "./contract.ts";
+import { extractZipEntry, listZipEntries } from "./zip.ts";
 import { createGateway, discover, greet, publicAddress, reachPublic, register, type Reach } from "./mcp.ts";
 import type { Store, ConditionCheck, Device, Kept, McpServer } from "./store.ts";
 
-/** What a maker's token address answers when it grants: a token that works for `expires_in` seconds, or until it is refused when the maker doesn't say, the one that outlasts it, what they let their holder do, and who signed in: to Google, in `id_token`, and to Notion, the workspace they chose. */
+/** What a maker's token address answers when it grants: a token that works for `expires_in` seconds, or until it is refused when the maker doesn't say, the one that outlasts it, what they let their holder do, and who signed in: to Google and Microsoft, in `id_token`, and to Notion, the workspace they chose. */
 type Granted = { access_token: string; expires_in?: number; refresh_token?: string; scope?: string; id_token?: string; workspace_name?: string };
 type Refused = { error: string; error_description?: string };
 
@@ -48,30 +48,52 @@ type SignInWith = {
   token: string;
   scopes: string[];
   resource?: string;
-  account(granted: Granted): string | undefined;
+  account(granted: Granted): { account?: string; identity?: string };
   redirect(client: string): string;
 };
 
-const MAKERS: Record<"google" | "notion", SignInWith> = {
+function claims(granted: Granted): { email?: string; preferred_username?: string; tid?: string; oid?: string } {
+  return JSON.parse(Buffer.from(granted.id_token?.split(".")[1] ?? "", "base64url").toString() || "{}");
+}
+
+const MICROSOFT_ID = z.object({ tid: z.guid(), oid: z.guid() });
+
+function microsoftIdentity(user: ReturnType<typeof claims>): string {
+  const parsed = MICROSOFT_ID.safeParse(user);
+  if (!parsed.success) throw new Error("Microsoft didn't identify the tenant and user. Sign in with a work account.");
+  return `${parsed.data.tid}:${parsed.data.oid}`.toLowerCase();
+}
+
+const MAKERS: Record<keyof typeof SIGN_IN, SignInWith> = {
   google: {
-    name: "Google",
     ...SIGN_IN.google,
     // Offline access has Google grant a token that lasts, and asking for consent has it grant one at every sign-in, not only the first.
     asks: { access_type: "offline", prompt: "consent" },
     token: "https://oauth2.googleapis.com/token",
     scopes: ["openid", "email"],
     // The id token names the account. It comes straight from Google, so there is no signature to check.
-    account: (granted) => (JSON.parse(Buffer.from(granted.id_token?.split(".")[1] ?? "", "base64url").toString() || "{}") as { email?: string }).email,
+    account: (granted) => ({ account: claims(granted).email }),
+  },
+  microsoft: {
+    ...SIGN_IN.microsoft,
+    asks: { prompt: "select_account", response_mode: "query" },
+    token: "https://login.microsoftonline.com/organizations/oauth2/v2.0/token",
+    scopes: ["openid", "profile", "email", "offline_access"],
+    account: (granted) => {
+      const user = claims(granted);
+      const account = user.email?.trim() || user.preferred_username?.trim();
+      if (!account) throw new Error("Microsoft didn't identify the account. Sign in with a work account.");
+      return { account, identity: microsoftIdentity(user) };
+    },
   },
   notion: {
-    name: "Notion",
     ...SIGN_IN.notion,
     asks: {},
     token: "https://mcp.notion.com/token",
     scopes: ["default"],
     resource: NOTION,
     // Notion names the workspace the person signed in to, and not the person.
-    account: (granted) => granted.workspace_name,
+    account: (granted) => ({ account: granted.workspace_name }),
   },
 };
 type Maker = keyof typeof MAKERS;
@@ -205,6 +227,10 @@ function mailWords(mail: Mail): string {
   const read = (type: string) => parts.filter((part) => part.mimeType === type).map((part) => Buffer.from(part.body!.data!, "base64url").toString().trim()).filter(Boolean).join("\n\n") || undefined;
   const page = read("text/html");
   const words = read("text/plain") ?? (page ? wordsOn(page) : "");
+  return limitedMail(words);
+}
+
+function limitedMail(words: string) {
   return words.length > MAIL_CHARS ? `${words.slice(0, MAIL_CHARS)}\n\nThe mail goes on past here.` : words;
 }
 
@@ -456,7 +482,93 @@ function hasOtherGmailMods(input: { archive?: boolean; mark_read?: boolean; mark
   return Boolean(input.archive || input.mark_read || input.mark_unread || input.star || input.unstar || input.add_labels?.length || input.remove_labels?.length);
 }
 
-type OAuthConnection = "gmail" | "calendar" | "drive" | "notion";
+const OUTLOOK_SETUP = "Set SIDEBOTS_MICROSOFT_CLIENT on the Sidebots server to your Microsoft Entra application ID to connect Outlook.";
+const GRAPH = "https://graph.microsoft.com/v1.0/me";
+type GraphPage<T> = { value: T[]; "@odata.nextLink"?: string };
+type Recipient = { emailAddress?: { name?: string; address?: string } };
+type OutlookMessage = {
+  id: string;
+  subject?: string;
+  from?: Recipient;
+  toRecipients?: Recipient[];
+  ccRecipients?: Recipient[];
+  receivedDateTime?: string;
+  hasAttachments?: boolean;
+  bodyPreview?: string;
+  body?: { contentType?: string; content?: string };
+};
+type OutlookFile = { id: string; name: string; contentType?: string; size: number; "@odata.type"?: string };
+type OutlookEvent = {
+  id: string;
+  subject?: string;
+  start: { dateTime: string };
+  end: { dateTime: string };
+  isAllDay?: boolean;
+  isCancelled?: boolean;
+  showAs?: string;
+  location?: { displayName?: string };
+  organizer?: Recipient;
+};
+const MAIL_FIELDS = "id,subject,from,toRecipients,receivedDateTime,hasAttachments";
+const recipient = ({ emailAddress }: Recipient) => [emailAddress?.name, emailAddress?.address].filter(Boolean).join(" ");
+const outlookHeaders = (mail: OutlookMessage) => [
+  `id ${mail.id}`,
+  `From: ${mail.from ? recipient(mail.from) : "(unknown)"}`,
+  `To: ${mail.toRecipients?.map(recipient).join(", ") ?? ""}`,
+  ...(mail.ccRecipients?.length ? [`Cc: ${mail.ccRecipients.map(recipient).join(", ")}`] : []),
+  `Subject: ${mail.subject || "(No subject)"}`,
+  `Received: ${mail.receivedDateTime ?? "(unknown)"}`,
+];
+function outlookId(id: string) {
+  if (!id || id === "." || id === "..") throw new Told("Use the Outlook id from the previous result.");
+  return encodeURIComponent(id);
+}
+
+const OUTLOOK_WINDOW = {
+  from: z.string().describe("Start as YYYY-MM-DDTHH:MM on this computer or ISO 8601 with an offset."),
+  to: z.string().describe("Exclusive end, written the same way."),
+  ...ACCOUNT,
+};
+function outlookWindow(from: string, to: string) {
+  const startDateTime = instant(from, "from");
+  const endDateTime = instant(to, "to");
+  if (endDateTime <= startDateTime) throw new Told("The end must be after the start.");
+  return { startDateTime, endDateTime };
+}
+
+type Schedule = { scheduleId?: string; availabilityView?: string; error?: unknown };
+async function availability(call: Call, schedules: string[], from: string, to: string) {
+  const { startDateTime, endDateTime } = outlookWindow(from, to);
+  const start = Date.parse(startDateTime);
+  const end = Date.parse(endDateTime);
+  const minutes = 15;
+  const interval = minutes * 60_000;
+  if (end - start > 7 * DAY_MS) throw new Told("Check up to seven days at once.");
+  const addresses = [...new Set(schedules.map((address) => address.trim().toLowerCase()))];
+  if (!addresses.length || addresses.length > 20 || addresses.some((address) => !z.email().safeParse(address).success)) throw new Told("Give 1 to 20 email addresses to check.");
+  const utc = (time: string) => ({ dateTime: time.slice(0, -1), timeZone: "UTC" });
+  const result = await call<GraphPage<Schedule>>(`${GRAPH}/calendar/getSchedule`, {
+    method: "POST",
+    body: { schedules: addresses, startTime: utc(startDateTime), endTime: utc(endDateTime), availabilityViewInterval: minutes },
+  }).catch((error) => {
+    if (error instanceof Told && !error.status) throw error;
+    throw new Told("Outlook couldn't check availability. Everyone's availability is unknown.");
+  });
+  const schedulesFound = Array.isArray(result?.value) ? result.value : [];
+  const lines = addresses.map((address) => {
+    const rows = schedulesFound.filter((row) => typeof row?.scheduleId === "string" && row.scheduleId.toLowerCase() === address);
+    const view = rows[0]?.availabilityView;
+    if (rows.length !== 1 || rows[0].error || typeof view !== "string" || view.length !== Math.ceil((end - start) / interval) || /[^0123]/.test(view)) {
+      return `${address}: unknown (missing or incomplete coverage). Do not assume free.`;
+    }
+    const time = (slot: number) => new Date(Math.min(start + slot * interval, end)).toISOString();
+    const busy = [...view.matchAll(/[123]+/g)].map((match) => `${time(match.index)} to ${time(match.index + match[0].length)}`);
+    return `${address}: ${busy.length ? `busy ${busy.join(", ")}` : "free throughout"}`;
+  });
+  return [`${startDateTime} to ${endDateTime} in ${minutes}-minute slots. Tentative and out of office count as busy. Working elsewhere counts as free.`, ...lines].join("\n");
+}
+
+type OAuthConnection = "gmail" | "calendar" | "drive" | "notion" | "outlook";
 
 const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scopes: string[]; requiredScopes?: string[]; anyScopeOf?: string[]; tools: AppTool[]; server?: string }> = {
   gmail: {
@@ -927,6 +1039,90 @@ const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scope
       }),
     ],
   },
+  outlook: {
+    maker: "microsoft",
+    multiAccount: true,
+    scopes: ["Mail.Read", "Calendars.ReadBasic"],
+    tools: [
+      define({
+        name: "outlook_search",
+        description: "Search Microsoft 365 Outlook work mail. Use outlook_read with a message id and the same account for the body and attachment ids.",
+        input: {
+          query: z.string().describe("Outlook search terms such as subject:invoice, from:vendor@example.com or hasAttachments:true. Empty for recent mail."),
+          most: z.number().optional().describe("Up to 25 messages, default 10."),
+          ...ACCOUNT,
+        },
+        run: async ({ query, most = 10 }, call) => {
+          const params = new URLSearchParams({ $select: `${MAIL_FIELDS},bodyPreview`, $top: String(Math.min(25, Math.max(1, Math.trunc(most)))) });
+          if (query.trim()) params.set("$search", JSON.stringify(query.trim()));
+          else params.set("$orderby", "receivedDateTime desc");
+          const page = await call<GraphPage<OutlookMessage>>(`${GRAPH}/messages?${params}`);
+          const lines = page.value.map((mail) => [...outlookHeaders(mail), ...(mail.hasAttachments ? ["Has attachments"] : []), mail.bodyPreview].join("\n"));
+          if (page["@odata.nextLink"]) lines.push("More mail matches. Narrow the search or ask for up to 25 results.");
+          return lines.join("\n\n") || "No mail matches.";
+        },
+      }),
+      define({
+        name: "outlook_read",
+        description: "Read one Microsoft 365 Outlook message and list its file attachments for outlook_attachment.",
+        input: { id: z.string().describe("Message id from outlook_search"), ...ACCOUNT },
+        run: async ({ id }, call) => {
+          const url = `${GRAPH}/messages/${outlookId(id)}`;
+          const mail = await call<OutlookMessage>(`${url}?$select=${MAIL_FIELDS},ccRecipients,body`, { headers: { Prefer: 'outlook.body-content-type="text"' } });
+          const lines = outlookHeaders(mail);
+          const files = await call<GraphPage<OutlookFile>>(`${url}/attachments?$select=id,name,contentType,size&$top=100`);
+          for (const file of files.value) {
+            const key = file["@odata.type"] === "#microsoft.graph.fileAttachment" ? `attachment_id ${file.id}` : "not a downloadable file";
+            lines.push(`File: ${file.name} (${file.contentType}, ${file.size} bytes, ${key})`);
+          }
+          if (files["@odata.nextLink"]) lines.push("More attachments were omitted.");
+          const body = mail.body?.content ?? "";
+          return [...lines, "", limitedMail(mail.body?.contentType?.toLowerCase() === "html" ? wordsOn(body) : body)].join("\n");
+        },
+      }),
+      define({
+        name: "outlook_attachment",
+        description: "Download an Outlook file attachment such as an invoice to attachments/ in your folder. Use the same account as outlook_read.",
+        input: { id: z.string().describe("Message id"), attachment_id: z.string().describe("File attachment id from outlook_read"), ...ACCOUNT },
+        run: async ({ id, attachment_id }, call, context) => {
+          const url = `${GRAPH}/messages/${outlookId(id)}/attachments/${outlookId(attachment_id)}`;
+          const file = await call<OutlookFile>(`${url}?$select=id,name,size`);
+          if (file["@odata.type"] !== "#microsoft.graph.fileAttachment") throw new Told("Only Outlook file attachments can be downloaded.");
+          if (file.size > DOWNLOAD_BYTES) throw new Told("That attachment is larger than the 25 MB download limit.");
+          const { bytes, cut } = await call<Binary>(`${url}/$value`, { bytes: true });
+          if (cut) throw new Told("That attachment is larger than the 25 MB download limit.");
+          const saved = saveAttachment(context.agentHome, file.name, bytes);
+          return `Saved attachment to ${saved} (${bytes.byteLength.toLocaleString("en")} bytes).`;
+        },
+      }),
+      define({
+        name: "outlook_events",
+        description: "Read Microsoft 365 Outlook events including recurring occurrences on the signed-in account's default calendar. Use outlook_free_busy for other people's availability.",
+        input: OUTLOOK_WINDOW,
+        run: async ({ from, to }, call) => {
+          const params = new URLSearchParams({
+            ...outlookWindow(from, to),
+            $select: "id,subject,start,end,isAllDay,isCancelled,showAs,location,organizer",
+            $orderby: "start/dateTime",
+            $top: String(EVENTS_MOST),
+          });
+          const page = await call<GraphPage<OutlookEvent>>(`${GRAPH}/calendarView?${params}`, { headers: { Prefer: 'outlook.timezone="UTC"' } });
+          const lines = page.value.map((event) => {
+            const when = [event.start, event.end].map(({ dateTime }) => dateTime.replace(/(\.0+)?Z?$/, "Z")).join(" to ");
+            return [event.subject || "(No title)", when, event.isAllDay && "all day", event.isCancelled ? "cancelled" : event.showAs, event.location?.displayName, event.organizer && recipient(event.organizer), `id ${event.id}`].filter(Boolean).join(" · ");
+          });
+          if (page["@odata.nextLink"]) lines.push("More events were omitted. Check a shorter time range.");
+          return lines.join("\n") || "No events on the default Outlook calendar then.";
+        },
+      }),
+      define({
+        name: "outlook_free_busy",
+        description: "Check shared Exchange free/busy without meeting details, up to seven days. Include each person's email, including your own if needed. Never report a common free time if any schedule is unknown.",
+        input: { schedules: z.array(z.string()).describe("1 to 20 email addresses of people or rooms"), ...OUTLOOK_WINDOW },
+        run: ({ schedules, from, to }, call) => availability(call, schedules, from, to),
+      }),
+    ],
+  },
   notion: { maker: "notion", multiAccount: false, scopes: [], tools: [], server: NOTION },
 };
 
@@ -938,8 +1134,12 @@ const isLocal = (connection: Connection): connection is LocalConnection | "workb
 
 /** Fresh sign-ins require all requested scopes; existing token renewals accept minimum scopes so prior logins keep working. */
 function allowsAll(connection: OAuthConnection, granted: Granted, strict = false): boolean {
-  const scopes = granted.scope?.split(" ") ?? [];
   const app = APPS[connection];
+  const scopes = granted.scope?.split(" ") ?? [];
+  if (app.maker === "microsoft") {
+    const graph = scopes.map((scope) => scope.toLowerCase().replace(/^https:\/\/graph\.microsoft\.com\//, ""));
+    return app.scopes.every((scope) => graph.includes(scope.toLowerCase()));
+  }
   if (strict) return app.scopes.every((scope) => scopes.includes(scope));
   const required = app.requiredScopes ?? app.scopes;
   if (!required.every((scope) => scopes.includes(scope))) return false;
@@ -982,7 +1182,7 @@ export function createConnections(
     localGen.set(key, next);
     return next;
   };
-  const tokenKey = (personId: string, connection: ConnectionId, account: string) => `${personId} ${connection} ${account.toLowerCase()}`;
+  const tokenKey = (personId: string, connection: ConnectionId, kept: Kept) => `${personId} ${connection} ${kept.identity ?? kept.account.toLowerCase()}`;
   const checkMac = local.isMac ?? isMac;
   const runJxa = local.runJxa ?? runOsascript;
 
@@ -1022,11 +1222,12 @@ export function createConnections(
     }
     const meta = CONNECTIONS[connection];
     const kept = store.connectionAccounts(personId, connection);
-    const available = meta.kind === "local" ? checkMac() : true;
+    const needsSetup = connection === "outlook" && !clients.microsoft && !kept.length;
+    const available = meta.kind === "local" ? checkMac() : !needsSetup;
     return {
       connection,
       name: meta.name,
-      allows: connection === "workbook" && kept.length ? `Selected “${kept[0].account}”. Turn off to revoke access, then turn on to choose another file.` : meta.allows,
+      allows: connection === "workbook" && kept.length ? `Selected “${kept[0].account}”. Turn off to revoke access, then turn on to choose another file.` : needsSetup ? OUTLOOK_SETUP : meta.allows,
       logo: meta.logo,
       kind: meta.kind,
       account: kept[0]?.account ?? null,
@@ -1035,19 +1236,20 @@ export function createConnections(
     };
   };
 
-  const hold = (personId: string, connection: ConnectionId, account: string, granted: Granted) => {
-    tokens.set(tokenKey(personId, connection, account), { token: granted.access_token, canWriteDrive: connection === "drive" && allowsAll("drive", granted, true), until: now() + (granted.expires_in ?? Infinity) * 1000 - FRESH_MS });
+  const hold = (personId: string, connection: ConnectionId, kept: Kept, granted: Granted) => {
+    tokens.set(tokenKey(personId, connection, kept), { token: granted.access_token, canWriteDrive: connection === "drive" && allowsAll("drive", granted, true), until: now() + (granted.expires_in ?? Infinity) * 1000 - FRESH_MS });
     return granted.access_token;
   };
 
-  const inHand = (personId: string, connection: ConnectionId, account: string) => {
-    const held = tokens.get(tokenKey(personId, connection, account));
+  const inHand = (personId: string, connection: ConnectionId, kept: Kept) => {
+    const held = tokens.get(tokenKey(personId, connection, kept));
     return held && held.until > now() ? held.token : undefined;
   };
 
   function resolveAccount(personId: string, connection: SignedIn, requested?: string) {
     const name = nameOfConnection(personId, connection);
     const accounts = store.connectionAccounts(personId, connection);
+    if (connection === "outlook" && !clients.microsoft && !accounts.length) throw new Told(OUTLOOK_SETUP);
     if (accounts.length === 0) throw new Told(`${name} isn't connected. ${howToConnect(connection)}`);
     if (!requested?.trim()) return accounts[0];
     const match = accounts.find((each) => each.account.trim().toLowerCase() === requested.trim().toLowerCase());
@@ -1071,20 +1273,26 @@ export function createConnections(
     const name = nameOfConnection(personId, connection);
     const connect = howToConnect(connection);
     const granter: Granter = isServer(connection) ? { name, ...kept.auth!, ask: reach } : makerOf(APPS[connection].maker);
-    const granted = await grant(granter, { client_id: kept.client ?? (isServer(connection) ? "" : clients[APPS[connection].maker] ?? ""), grant_type: "refresh_token", refresh_token: kept.token });
+    const granted = await grant(granter, {
+      client_id: kept.client ?? (isServer(connection) ? "" : clients[APPS[connection].maker] ?? ""),
+      grant_type: "refresh_token",
+      refresh_token: kept.token,
+      ...(connection === "outlook" && { scope: [...MAKERS.microsoft.scopes, ...APPS.outlook.scopes].join(" ") }),
+    });
     // If the person re-signed this exact account while renewal was in flight, use its replacement token.
     const latest = store.connection(personId, connection, kept.account);
-    if (latest && (latest.token !== kept.token || (latest.grant ?? "") !== (kept.grant ?? ""))) return inHand(personId, connection, latest.account) ?? renewed(personId, connection, latest);
-    if (!latest) throw new Told(`${name} (${kept.account}) was removed. ${connect}`);
+    if (!latest || latest.identity !== kept.identity) throw new Told(`${name} (${kept.account}) was removed. ${connect}`);
+    if (latest.token !== kept.token || (latest.grant ?? "") !== (kept.grant ?? "")) return inHand(personId, connection, latest) ?? renewed(personId, connection, latest);
     if (!("error" in granted) && (isServer(connection) || allowsAll(connection, granted, false))) {
+      if (connection === "outlook" && granted.id_token && microsoftIdentity(claims(granted)) !== kept.identity) throw new Told("Microsoft returned a different account. Reconnect Outlook.");
       if (granted.refresh_token && granted.refresh_token !== kept.token) store.setConnection(personId, connection, { ...latest, token: granted.refresh_token });
-      return hold(personId, connection, kept.account, granted);
+      return hold(personId, connection, kept, granted);
     }
     // What a server the person added says in its own words stays out of the chat, since anyone can run one.
-    if ("error" in granted && granted.error !== "invalid_grant" && !forgetRejectedClient(personId, connection, kept.client, granted.error)) throw new Told(`${granter.name} wouldn't renew the sign-in${isServer(connection) ? "." : ` to ${name}: ${granted.error_description ?? granted.error}`}`);
+    if ("error" in granted && granted.error !== "invalid_grant" && !forgetRejectedClient(personId, connection, kept.client, granted.error)) throw new Told(`${granter.name} wouldn't renew the sign-in${isServer(connection) || connection === "outlook" ? "." : ` to ${name}: ${granted.error_description ?? granted.error}`}`);
     const hadMultiple = store.connectionAccounts(personId, connection).length > 1;
     store.setConnection(personId, connection, null, kept.account);
-    tokens.delete(tokenKey(personId, connection, kept.account));
+    tokens.delete(tokenKey(personId, connection, kept));
     throw new Told(`${name}${hadMultiple ? ` (${kept.account})` : ""} is no longer connected. ${connect}`);
   }
 
@@ -1095,9 +1303,9 @@ export function createConnections(
       store.setConnection(personId, connection, null, kept.account);
       throw new Told(`${nameOfConnection(personId, connection)} is no longer connected. ${howToConnect(connection)}`);
     }
-    const held = inHand(personId, connection, kept.account);
+    const held = inHand(personId, connection, kept);
     if (held) return held;
-    const key = tokenKey(personId, connection, kept.account);
+    const key = tokenKey(personId, connection, kept);
     const renewal = renewals.get(key) ?? renewed(personId, connection, kept).finally(() => renewals.delete(key));
     renewals.set(key, renewal);
     return renewal;
@@ -1106,7 +1314,7 @@ export function createConnections(
   const checkedDrive = new Map<string, number>();
   function driveStatus(personId: string, kept: Kept, access: string, problem?: DriveProblem) {
     const current = store.connection(personId, "drive", kept.account);
-    const key = tokenKey(personId, "drive", kept.account);
+    const key = tokenKey(personId, "drive", kept);
     if (!current || current.grant !== kept.grant || tokens.get(key)?.token !== access) return;
     if (problem?.status === 401) tokens.delete(key);
     if (current.problem !== problem?.message) store.setConnection(personId, "drive", { ...current, problem: problem?.message });
@@ -1121,11 +1329,12 @@ export function createConnections(
       if (denied) throw new Told(denied);
       signal?.throwIfAborted();
       const current = store.connection(personId, connection, kept.account);
-      if (!current || (connection === "drive" && current.grant !== kept.grant)) {
+      if (!current || current.identity !== kept.identity || (connection === "drive" && current.grant !== kept.grant)) {
         throw new Told(`${name} is no longer connected as ${kept.account}.`);
       }
       const response = await request(url, {
         method,
+        ...(connection === "outlook" && { redirect: "error" }),
         signal,
         headers: {
           Authorization: `Bearer ${held}`,
@@ -1205,7 +1414,7 @@ export function createConnections(
     await answer.body?.cancel();
     const kept = store.connection(turn.personId, connection);
     if (held && kept && kept.expires === undefined) {
-      const key = tokenKey(turn.personId, connection, kept.account);
+      const key = tokenKey(turn.personId, connection, kept);
       if (tokens.get(key)?.token === held) tokens.delete(key);
       return send(await token(turn.personId, connection, kept.account));
     }
@@ -1272,7 +1481,7 @@ export function createConnections(
   return {
     async checkDrive(personId: string) {
       await Promise.all(store.connectionAccounts(personId, "drive").map(async (kept) => {
-        const key = tokenKey(personId, "drive", kept.account);
+        const key = tokenKey(personId, "drive", kept);
         if ((checkedDrive.get(key) ?? 0) > now()) return;
         checkedDrive.set(key, now() + FRESH_MS);
         const access = await token(personId, "drive", kept.account).catch(() => undefined);
@@ -1323,6 +1532,8 @@ export function createConnections(
       return begin(personId, id, device?.id, { ...at, client, redirect: SIGN_IN_REDIRECT, asks: {}, granter: { name: server.name, token: at.token, resource: at.resource, ask: reach } });
     },
 
+    listed,
+
     account(personId: string, connection: ConnectionId): string | null {
       return listed(personId, connection).account;
     },
@@ -1356,6 +1567,7 @@ export function createConnections(
       const { maker, scopes } = APPS[connection];
       const { name, authorize, asks, redirect, scopes: who, issuer } = MAKERS[maker];
       const client = maker === "google" && device?.kind === "desktop" ? clients.googleMac ?? clients.google : clients[maker];
+      if (!client && maker === "microsoft") throw new Error(OUTLOOK_SETUP);
       if (!client) throw new Error(`Sidebots on your computer isn't set up to sign in to ${name}.`);
       return begin(personId, connection, device?.id, { authorize, client, redirect: redirect(client), asks, scopes: [...who, ...scopes], issuer, namesIssuer: false, granter: makerOf(maker) });
     },
@@ -1401,44 +1613,42 @@ export function createConnections(
         const server = serverOf(personId, connection);
         if (!server) throw new Error(expired);
         const { host } = new URL(server.url);
-        tokens.delete(tokenKey(personId, connection, host));
         const lasting = granted.refresh_token ? { token: granted.refresh_token } : { token: granted.access_token, expires: granted.expires_in === undefined ? null : now() + granted.expires_in * 1000 };
-        store.setConnection(personId, connection, { account: host, ...lasting, grant: randomUUID(), client, auth: { token: granter.token, resource: granter.resource! } }, undefined, true);
-        if (granted.refresh_token) hold(personId, connection, host, granted);
+        const kept = { account: host, ...lasting, grant: randomUUID(), client, auth: { token: granter.token, resource: granter.resource! } };
+        tokens.delete(tokenKey(personId, connection, kept));
+        store.setConnection(personId, connection, kept, undefined, true);
+        if (granted.refresh_token) hold(personId, connection, kept, granted);
         return listed(personId, connection);
       }
       const { maker } = APPS[connection];
       if (!granted.refresh_token || !allowsAll(connection, granted, true)) {
         throw new Error(`${name} didn't allow everything ${CONNECTIONS[connection].name} needs. Connect it again, and allow all it asks for.`);
       }
-      const account = MAKERS[maker].account(granted)?.trim() || name;
+      const { account: label, identity } = MAKERS[maker].account(granted);
+      const account = label?.trim() || name;
       if (!multiAccount) {
-        for (const old of store.connectionAccounts(personId, connection)) tokens.delete(tokenKey(personId, connection, old.account));
+        for (const old of store.connectionAccounts(personId, connection)) tokens.delete(tokenKey(personId, connection, old));
       }
-      store.setConnection(personId, connection, { account, token: granted.refresh_token, grant: randomUUID(), ...(maker === "google" && { client }) }, undefined, !multiAccount);
-      hold(personId, connection, account, granted);
+      const kept = { account, identity, token: granted.refresh_token, grant: randomUUID(), ...((maker === "google" || maker === "microsoft") && { client }) };
+      store.setConnection(personId, connection, kept, undefined, !multiAccount);
+      hold(personId, connection, kept, granted);
       return listed(personId, connection);
     },
 
     remove(personId: string, connection: Connection, account?: string): Connected {
       signIns.delete(signInKey(personId, connection));
       bumpLocal(personId, connection);
-      if (account) {
-        store.setConnection(personId, connection, null, account);
-        tokens.delete(tokenKey(personId, connection, account));
-      } else {
-        for (const each of store.connectionAccounts(personId, connection)) {
-          tokens.delete(tokenKey(personId, connection, each.account));
-        }
-        store.setConnection(personId, connection, null);
+      for (const each of store.connectionAccounts(personId, connection)) {
+        if (!account || each.account.toLowerCase() === account.toLowerCase()) tokens.delete(tokenKey(personId, connection, each));
       }
+      store.setConnection(personId, connection, null, account);
       return listed(personId, connection);
     },
 
     /** Forgets a server the person added, with its sign-in and every agent's access to it. */
     removeServer(personId: string, id: ServerId): void {
       signIns.delete(signInKey(personId, id));
-      for (const { account } of store.connectionAccounts(personId, id)) tokens.delete(tokenKey(personId, id, account));
+      for (const each of store.connectionAccounts(personId, id)) tokens.delete(tokenKey(personId, id, each));
       store.removeServer(personId, id);
     },
 
@@ -1705,12 +1915,13 @@ export function createConnections(
       const { name } = CONNECTIONS[entry.connection];
       const requestedAccount = input && typeof input === "object" && "account" in input && typeof (input as { account?: unknown }).account === "string" ? (input as { account: string }).account : undefined;
       try {
-        const { account } = resolveAccount(personId, entry.connection, requestedAccount);
+        const kept = resolveAccount(personId, entry.connection, requestedAccount);
+        const { account } = kept;
         const call = await callFor(personId, entry.connection, context.signal, account, context.checkAllowed);
         const given = toolName === "drive_edit_sheet" ? z.strictObject(entry.tool.input).parse(input) : input;
         return await entry.tool.run(given as never, call, {
           ...context, account,
-          canWriteDrive: tokens.get(tokenKey(personId, entry.connection, account))?.canWriteDrive,
+          canWriteDrive: tokens.get(tokenKey(personId, entry.connection, kept))?.canWriteDrive,
           extractPdf: local.extractPdf ?? context.extractPdf,
         });
       } catch (error) {

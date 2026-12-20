@@ -1090,6 +1090,23 @@ test("a dismissed session makes no connection and a successful one survives an o
   assert.deepEqual(store.useConnections(), [{ ...gmail, account: "me@example.com" }]);
 });
 
+test("Outlook signs in at Microsoft and returns on the shared app scheme", async (t) => {
+  const outlook: Connected = { ...gmail, connection: "outlook", name: "Microsoft 365 Outlook" };
+  const { store, answers, heard } = app(t, { connections: [outlook] });
+  const redirect = "app.sidebots://oauth2redirect";
+  const page = new URLSearchParams({ client_id: "work", redirect_uri: redirect, response_type: "code", state: "one", code_challenge: "x", code_challenge_method: "S256" });
+  answers["POST /connections/outlook/sign-in"] = () => ({ url: `https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize?${page}`, redirect });
+  answers["PUT /connections/outlook"] = () => ({ ...outlook, account: "alex@example.com" });
+  const late = Promise.withResolvers<string>();
+  heard.signIn = late.promise;
+  const connecting = store.connect("outlook");
+  await settle();
+  assert.equal(store.useSignIn()?.status, "Finish signing in to Microsoft…");
+  late.resolve(`${redirect}?code=two&state=one`);
+  await connecting;
+  assert.equal(store.useConnections()?.[0].account, "alex@example.com");
+});
+
 test("a tool server is listed once it is added, signed in to on its own page, and gone once it is removed", async (t) => {
   const { store, calls, answers, heard } = app(t, { connections: [gmail] });
   const server: Connected = { ...gmail, connection: "mcp-linear-1a2b3c", name: "Linear", kind: "server" };

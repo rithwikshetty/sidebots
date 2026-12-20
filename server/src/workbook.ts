@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fsyncSync, existsSync, fstatSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix } from "node:path";
-import { crc32 } from "node:zlib";
 import { DOMParser, onWarningStopParsing, XMLSerializer, type Element } from "@xmldom/xmldom";
 import { zipSync } from "fflate";
 import { z } from "zod";
@@ -74,7 +73,7 @@ function workbook(data: Buffer) {
     const { name, uncompressedSize } = entry;
     if (name in parts || /(^\/|\\|(^|\/)\.\.(\/|$)|^_xmlsignatures\/|vbaProject\.bin$|^__proto__$)/i.test(name) || uncompressedSize > remaining) throw new Error("Unsupported workbook archive.");
     const bytes = zipBytes(data, entry, Math.max(1, uncompressedSize));
-    if (!bytes || bytes.length !== uncompressedSize || crc32(bytes) !== entry.crc) throw new Error("Invalid workbook archive.");
+    if (!bytes) throw new Error("Invalid workbook archive.");
     remaining -= bytes.length;
     parts[name] = bytes;
   }
