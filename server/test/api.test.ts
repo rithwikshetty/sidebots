@@ -3469,7 +3469,10 @@ test("an agent asks for a connection, the person makes it by signing in on their
       [{ connection: "notion", name: "Notion", allows: CONNECTIONS.notion.allows, kind: "oauth", account: null, accounts: [] }, null, true],
     ],
   );
-  assert.deepEqual(listed.slice(4).map((c) => [c.connection, c.kind]), [["reminders", "local"], ["notes", "local"], ["contacts", "local"]]);
+  assert.equal(listed[4].connection, "outlook");
+  assert.equal(listed[4].available, false);
+  assert.match(listed[4].allows, /SIDEBOTS_MICROSOFT_CLIENT/);
+  assert.deepEqual(listed.slice(5).map((c) => [c.connection, c.kind]), [["reminders", "local"], ["notes", "local"], ["contacts", "local"]]);
 
   // The phone opens Google's page, which is asked for what Gmail needs and comes back to the app.
   const signIn = (await call(ME, "POST", "/connections/gmail/sign-in")).json as { url: string; redirect: string };
@@ -3483,7 +3486,8 @@ test("an agent asks for a connection, the person makes it by signing in on their
   const back = `${signIn.redirect}?state=${page.searchParams.get("state")}&code=one-time`;
   // A sign-in is its own person's to finish, and Sidebots has no connection by another name.
   assert.equal((await call(HER, "PUT", "/connections/gmail", { url: `${signIn.redirect}?state=made-up&code=one-time` })).status, 400);
-  assert.equal((await call(ME, "POST", "/connections/outlook/sign-in")).status, 404);
+  assert.equal((await call(ME, "POST", "/connections/outlook/sign-in")).status, 501);
+  assert.equal((await call(ME, "POST", "/connections/unknown/sign-in")).status, 404);
 
   // The code is swapped for Google's tokens with the secret whose hash the page was given, and the agent goes on.
   const connected = await call(ME, "PUT", "/connections/gmail", { url: back });

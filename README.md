@@ -278,9 +278,9 @@ Anthropic's terms decide which you may use. A subscription is for the subscriber
 
 ## Connections
 
-A connection is an app outside Sidebots that your agents use as you. Sidebots has four cloud connections—Gmail, Google Calendar, Google Drive and Notion—plus three local macOS connections: Apple Reminders, Apple Notes and Apple Contacts. You can also add tool servers of your own. You connect an app once and all your agents can use it, or restrict an agent's apps and servers under **App access** in its settings.
+A connection is an app outside Sidebots that your agents use as you. You can connect Gmail, Google Calendar, Google Drive, Notion and Microsoft 365 Outlook. On a Mac you can also connect Apple Reminders, Apple Notes and Apple Contacts. You can also add tool servers of your own. You connect an app once and all your agents can use it, or restrict an agent's apps and servers under **App access** in its settings.
 
-Choose **Settings → Connections** or ask an agent to connect an app. Connect opens Google’s account and permission page for Gmail, Calendar or Drive, or Notion’s workspace approval page. Google apps support multiple accounts (such as personal and work) through **Add account**. Local Mac apps turn on with a switch and run through macOS Automation with no OAuth sign-in. Once connected, the accounts appear on your paired devices and can be removed individually from the same list.
+Choose **Settings → Connections** or ask an agent to connect an app. Connect opens the sign-in page at Google, Microsoft or Notion. Google apps and Outlook support multiple accounts through **Add account**. Local Mac apps turn on with a switch and run through macOS Automation with no OAuth sign-in. Once connected, the accounts appear on your paired devices and can be removed individually from the same list.
 
 Sidebots never sees your password. The app's maker gives it a token for acting as you, which the server keeps in `~/.sidebots/connections.json`, as [Where secrets are kept](#where-secrets-are-kept) says. The token goes from the maker to your machine and nowhere else: the relay, the phone and the desktop app never hold it. An agent isn't given it either: a tool server is asked through Sidebots, which adds the token on the way. What an agent reads from an app does go to the model it runs on, as everything an agent reads does.
 
@@ -293,6 +293,19 @@ In Gmail, agents can search, read, draft replies, archive/label/triage messages,
 Sidebots asks before a connected tool makes a change, including calendar edits through Notion. Known Notion lookups can run in the background. Each tool call on a server you add yourself needs your approval, including reads.
 
 Notion's tools are Notion's own. Notion runs a server that gives them, as [MCP](https://modelcontextprotocol.io), and Sidebots connects Claude Code or Codex to that server under your sign-in, so your agents have whichever tools Notion offers that day. A sign-in to Notion names no client id that Notion handed out. It names the address of a file, [sidebots.app/oauth-client.json](https://sidebots.app/oauth-client.json), which says what Sidebots is and where a sign-in may come back to, and Notion reads the file. Your own build signs in with the same file.
+
+### Microsoft 365 Outlook
+
+Outlook connects directly to Microsoft Graph for work or school accounts with Exchange Online. Agents can search and read mail, save file attachments up to 25 MB in their own folder and read events on the default calendar. For example, ask “Find the latest invoice from our travel agent and save the PDF.” The connection is read-only in Microsoft 365.
+
+1. In Microsoft Entra, [register a desktop app](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration) for **Accounts in any organizational directory**. Sidebots uses Microsoft's `organizations` endpoint.
+2. Under **Authentication → Add a platform → Mobile and desktop applications**, add the custom redirect URI `app.sidebots://oauth2redirect` exactly as written. Both apps use this public client with authorization code and PKCE. Leave client secrets unset.
+3. Under **API permissions**, use Microsoft Graph **delegated** permissions `Mail.Read` and `Calendars.ReadBasic`. Sign-in also requests `openid`, `profile`, `email` and `offline_access` to identify the account and refresh access. Your organization may require administrator approval.
+4. Set `SIDEBOTS_MICROSOFT_CLIENT` to the **Application (client) ID** in the environment of the Sidebots server or the Mac app that launches it. Restart it, then choose **Settings → Connections → Microsoft 365 Outlook**. In an existing Codex chat without the Outlook tools, choose **Fresh start** from the chat menu to load them. This clears the session context and keeps the chat history and memory.
+
+If your work address changes, sign in again. Sidebots updates the address in place and keeps the same default account. It rejects a different Microsoft account using an address already connected.
+
+For [shared free/busy](https://learn.microsoft.com/en-us/graph/api/calendar-getschedule?view=graph-rest-1.0), give the email addresses to check, including your own if needed. Sidebots returns 15-minute availability for up to 20 addresses and seven days per request. It leaves out meeting details. Tentative and out-of-office time count as busy. Graph groups working elsewhere with free time. Missing, inaccessible or incomplete schedules are marked unknown.
 
 ### Tool servers you add
 
