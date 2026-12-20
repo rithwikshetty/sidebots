@@ -3,12 +3,12 @@
   <channel>
     <title>Sidebots</title>
     <item>
-      <title>Sidebots 1.0.30</title>
-      <pubDate>Thu, 17 Dec 2026 03:18:22 +0000</pubDate>
-      <sparkle:version>204</sparkle:version>
-      <sparkle:shortVersionString>1.0.30</sparkle:shortVersionString>
+      <title>Sidebots 1.0.31</title>
+      <pubDate>Sun, 20 Dec 2026 18:20:19 +0000</pubDate>
+      <sparkle:version>220</sparkle:version>
+      <sparkle:shortVersionString>1.0.31</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-      <enclosure url="https://github.com/rithwikshetty/sidebots/releases/download/v1.0.30/Sidebots.dmg" type="application/octet-stream" sparkle:edSignature="A/k+i8a4A9wvGAVmO9A56dZAHMu/Dx39e7Qzsw1ujMFonE7F4rL4wHKBFa+ksbtVJBH0psBjqTPcM8VxoqZ8AA==" length="207718002"/>
+      <enclosure url="https://github.com/rithwikshetty/sidebots/releases/download/v1.0.31/Sidebots.dmg" type="application/octet-stream" sparkle:edSignature="BipSEwurAHJVCLIw1nIMtDwyryBFpi7sLh5H1QOeX/WZwwNQEKdBFiQSRYO7HJ5KAj29mH0xhm9mSzHR1VC1Bg==" length="208545536"/>
     </item>
   </channel>
 </rss>
