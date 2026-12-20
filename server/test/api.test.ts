@@ -1716,11 +1716,13 @@ test("a monthly subscription job keeps its schedule when receipts move and retur
     if (turn.keepSession) {
       const [saved] = store.jobs(agent.id);
       const sources = saved ? "~/Downloads, Gmail and work mail" : "Drive and Gmail";
+      if (saved) assert.ok((await use("list_jobs", {})).includes(saved.what));
       await use("remember_fact", { category: "routine", key: "Subscription receipts", value: sources });
-      return reply(await use("schedule_job", { ...(saved ? { id: saved.id } : { title: "Monthly subscriptions", custom }), what, subscription_sources: sources }));
+      return reply(await use("schedule_job", { ...(saved ? { id: saved.id } : { title: "Monthly subscriptions", custom }), what: saved?.what ?? what, subscription_sources: sources }));
     }
     assert.match(turn.prompt.text, /Approved sources: ~\/Downloads, Gmail and work mail/);
     assert.doesNotMatch(turn.prompt.text, /Drive and Gmail/);
+    assert.equal(turn.prompt.text.match(/Approved sources:/g)?.length, 1);
     assert.ok(turn.prompt.text.includes(what));
     assert.match(turn.prompt.text, /continue with the rest/);
     assert.match(turn.instructions, /Subscription receipts: ~\/Downloads/);

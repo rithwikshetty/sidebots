@@ -62,3 +62,55 @@ test("a moved or unreadable copy does not hide another original or turn a gap in
   assert.match(result.summary, /Balance for review USD 19.99/);
   assert.match(result.summary, /Check whether the other plan renewed/);
 });
+
+test("all readable originals belong to one transaction even when only the first is attached", () => {
+  const other = { ...payment, file: "second.pdf" };
+  const copies = [payment, other, { ...payment, source: "Downloads" }];
+  const result = pack(copies);
+  assert.ok(typeof result !== "string");
+  assert.deepEqual(result.files.slice(1).map((f) => f.bytes.toString()), [payment.file]);
+  const reused = { ...other, reference: "B" };
+  assert.match(String(pack([...copies, reused])), /same original/);
+  assert.match(String(pack([reused, ...copies])), /same original/);
+  assert.match(String(pack([payment, { ...other, claimed: payment.amount }, reused])), /same original/);
+});
+
+test("claimed receipts and extra copies are checked without spending attachment space", () => {
+  const claimed = { ...payment, reference: "B", file: "claimed.pdf", claimed: payment.amount };
+  const entries = [claimed, payment, { ...payment, file: "copy.pdf" }];
+  const result = subscriptionPack({ month, entries }, 1000, (name, limit) => {
+    const size = name === payment.file ? 50 : 1500;
+    return size > limit ? "too big" : { name, bytes: Buffer.alloc(size, name) };
+  });
+  assert.ok(typeof result !== "string");
+  assert.equal(result.files.length, 2);
+  assert.equal(result.files[1].bytes.length, 50);
+  assert.match(result.summary, /Balance for review USD 19.99/);
+});
+
+test("a fully refunded payment without a receipt leaves no amount or receipt to chase", () => {
+  const result = pack([
+    { ...payment, evidence: "bank_alert", file: undefined },
+    { ...payment, kind: "refund", file: "credit.pdf" },
+  ]);
+  assert.ok(typeof result !== "string");
+  assert.match(result.summary, /awaiting receipts 0.00\nBalance for review USD 0.00/);
+  assert.doesNotMatch(result.summary, /Find the receipt/);
+});
+
+test("only linked refunds reduce the unclaimed amount awaiting a receipt", () => {
+  const missing = { ...payment, claimed: "4.99", evidence: "missing", file: undefined } as const;
+  const refund = { ...payment, reference: "R1", payment_reference: "A", kind: "refund", file: "credit.pdf", amount: "5.00" } as const;
+  const result = pack([
+    refund,
+    { ...refund, reference: "R2", file: "credit2.pdf", amount: "2.00" },
+    missing,
+    { ...payment, vendor: "Other", kind: "refund", file: "prior.pdf", amount: "3.00" },
+  ]);
+  assert.ok(typeof result !== "string");
+  assert.match(result.summary, /standalone refund/);
+  assert.match(result.summary, /awaiting receipts 8.00\nBalance for review USD -3.00/);
+  assert.match(result.summary, /Find the receipt/);
+  assert.match(String(pack([missing, refund, { ...refund, payment_reference: "B" }])), /conflicting/);
+  assert.match(String(pack([missing, { ...refund, amount: "20" }])), /exceed/);
+});
