@@ -179,7 +179,7 @@ test("a turn starts a thread with the agent's tools, on the newest model of its 
   const tools = (started.dynamicTools as { name: string; inputSchema: { properties: object } }[]).map((tool) => tool.name);
   assert.deepEqual(tools, [
     ...["ask_user", "request_secret", "search_history", "track_commitment", "list_commitments", "update_commitment", "remember_fact", "forget_fact", "list_facts"],
-    ...["schedule_job", "list_jobs", "cancel_job", "run_job_now", "suggest", "withdraw_suggestion", "list_agents", "ask_agent", "send_files", "connect"],
+    ...["prepare_subscription_pack", "schedule_job", "list_jobs", "cancel_job", "run_job_now", "suggest", "withdraw_suggestion", "list_agents", "ask_agent", "send_files", "connect"],
     ...["gmail_search", "gmail_read", "gmail_attachment", "gmail_draft", "gmail_modify", "gmail_send"],
     ...["calendar_events", "calendar_event", "calendar_list", "calendar_add_event", "calendar_change_event", "calendar_remove_event"],
     ...["drive_search", "drive_read", "drive_download", "drive_create", "drive_edit_sheet"],

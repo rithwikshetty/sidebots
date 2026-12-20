@@ -33,6 +33,10 @@ Search across chats, attachment names, saved facts and commitments. A search for
 
 Tell Ruby “I promised to send the quote on Friday” or “I’m waiting for Sam to reply about rent”. Commitments appear in Today, where you can edit, snooze, finish or follow up on them. Agents can also remember details like a preferred airline as structured facts. You can review, edit or forget them in memory. Your agents share those facts and commitments. Removing an agent keeps them.
 
+Ask Ruby “On the first of each month, check last month's paid subscriptions in my Downloads receipts folder, Gmail and connected work mailbox. Prepare a pack for my review.” Name the folders and accounts Ruby may use. If receipts move, tell Ruby which source to replace in the job.
+
+The chat gets a summary by currency and numbered originals. The balance deducts refunds, confirmed prior claims and payments awaiting receipts. A bank alert alone leaves the receipt outstanding. Tell Ruby what you already claimed and ask to track missing items in Today. Preparing a pack never emails it or submits a claim.
+
 ## What you need to run the server yourself
 
 - A machine that stays on, with [Node](https://nodejs.org) 24 or later and [pnpm](https://pnpm.io). Use a Mac or a Linux host.

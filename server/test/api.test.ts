@@ -1707,6 +1707,84 @@ test("the person makes, changes, pauses and runs a job from the app, and the age
   assert.deepEqual((await call(ME, "PATCH", `${jobs}/${once.id}`, { enabled: true })).json, { error: "That time has passed. Pick a time still to come." });
 });
 
+test("a monthly subscription job keeps its schedule when receipts move and returns a review pack with gaps", async () => {
+  let time = new Date(2027, 0, 1).getTime();
+  const custom = { unit: "month", interval: 1, start: "2027-02-01", time: "09:00", on: { day: 1 } };
+  const what = "Reconcile the previous calendar month. Exclude personal plans.";
+  const { store, queue, say, home, call, web } = setup(async (turn) => {
+    const tools = Object.fromEntries(toolsFor(turn).map((tool) => [tool.name, tool]));
+    const use = (name: string, args: object) => tools[name].run(z.object(tools[name].input).parse(args));
+    if (turn.keepSession) {
+      const [saved] = store.jobs(agent.id);
+      const sources = saved ? "~/Downloads, Gmail and work mail" : "Drive and Gmail";
+      if (saved) assert.ok((await use("list_jobs", {})).includes(saved.what));
+      await use("remember_fact", { category: "routine", key: "Subscription receipts", value: sources });
+      return reply(await use("schedule_job", { ...(saved ? { id: saved.id } : { title: "Monthly subscriptions", custom }), what: saved?.what ?? what, subscription_sources: sources }));
+    }
+    assert.match(turn.prompt.text, /Approved sources: ~\/Downloads, Gmail and work mail/);
+    assert.doesNotMatch(turn.prompt.text, /Drive and Gmail/);
+    assert.equal(turn.prompt.text.match(/Approved sources:/g)?.length, 1);
+    assert.ok(turn.prompt.text.includes(what));
+    assert.match(turn.prompt.text, /continue with the rest/);
+    assert.match(turn.instructions, /Subscription receipts: ~\/Downloads/);
+    assert.match(turn.instructions, /latest directions/);
+    assert.match(turn.instructions, /Never email or submit/);
+    assert.equal(tools.prepare_subscription_pack.checked, "reads");
+    assert.match(await use("prepare_subscription_pack", { month: "2027-01", entries: [], gaps: ["private-test-key"] }), /Keep private values out/);
+    const file = store.keepFile(agent.id, { name: "receipt.pdf", bytes: Buffer.from("original") });
+    const saved = await use("gmail_attachment", { id: "m1", attachment_id: "credit", filename: "credit.pdf" });
+    assert.match(saved, /Saved attachment to attachments\/credit.pdf/);
+    const paid = { vendor: "Studio", currency: "USD", date: "2027-01-04", kind: "payment", amount: "10.10", source: "Downloads", evidence: "original" };
+    const review = await use("prepare_subscription_pack", {
+      month: "2027-01",
+      entries: [
+        { ...paid, reference: "one", file },
+        { ...paid, reference: "two", source: "Gmail", evidence: "bank_alert" },
+        { ...paid, reference: "three", file: join(home, "outside.pdf") },
+        { ...paid, reference: "four", source: "Gmail m1", file: "attachments/credit.pdf", kind: "refund", amount: "1.25" },
+      ],
+      gaps: ["Work mail unavailable"],
+    });
+    assert.match(review, /Follow up/);
+    await use("track_commitment", { title: "Find missing Studio receipts for January" });
+    return reply(review);
+  }, () => time);
+  const person = store.personByName(ME)!;
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  store.setApiKey(person.id, "claude", "private-test-key");
+  google(web, "billing@example.com");
+  const { url, redirect } = (await call(ME, "POST", "/connections/gmail/sign-in")).json;
+  await call(ME, "PUT", "/connections/gmail", { url: `${redirect}?state=${new URL(url).searchParams.get("state")}&code=one-time` });
+  writeFileSync(join(home, "outside.pdf"), "private");
+  await say(ME, agent.id, "Prepare a monthly subscription review.");
+  await queue.kick(agent.id);
+  const [job] = store.jobs(agent.id);
+  assert.match(job.what, /Drive and Gmail/);
+  await say(ME, agent.id, "My receipts moved to Downloads. Check both mailboxes too.");
+  await queue.kick(agent.id);
+  assert.deepEqual(store.jobs(agent.id).map((j) => [j.id, j.next_at]), [[job.id, job.next_at]]);
+  time = job.next_at!;
+  const request = web.request;
+  web.request = async (url, init) => {
+    if (url.endsWith("/messages/m1/attachments/credit")) return Response.json({ data: Buffer.from("credit note").toString("base64url") });
+    return request(url, init);
+  };
+  await queue.kick(agent.id);
+  const message = store.messages(agent.id).at(-1)!;
+  assert.equal(message.job_id, job.id, message.body);
+  assert.equal(message.attachments.length, 3, message.body);
+  const [summary, original, credit] = message.attachments.map((path) => readFileSync(join(store.agentHome(agent.id), path), "utf8"));
+  assert.equal(original, "original");
+  assert.equal(credit, "credit note");
+  assert.match(summary, /2027-01-payment-1.pdf/);
+  assert.match(summary, /bank alert only/);
+  assert.match(summary, /original missing or unreadable/);
+  assert.match(summary, /Work mail unavailable/);
+  assert.match(summary, /awaiting receipts 20.20\nBalance for review USD 8.85/);
+  assert.equal(store.commitments(person.id)[0].title, "Find missing Studio receipts for January");
+  assert.equal(store.job(agent.id, job.id)?.next_at, new Date(2027, 2, 1, 9).getTime());
+});
+
 test("the agent schedules and edits monthly invoices and each run gets its date and month-specific instructions", async () => {
   let time = new Date(2027, 0, 1).getTime();
   const custom = { unit: "month", interval: 1, start: "2027-01-01", time: "09:00", on: { day: 24 }, weekend: "nearest", until: "2027-04-30" };
