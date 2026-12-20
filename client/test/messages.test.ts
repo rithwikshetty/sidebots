@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { Message } from "../../server/src/contract.ts";
 import { missingJobId } from "../jobs.ts";
 import { fileKind, fileMeta, soundLength, soundName } from "../files.ts";
-import { askOutcome, foundLine, preview } from "../messages.ts";
+import { askOutcome, continuesRun, foundLine, preview } from "../messages.ts";
 
 const message = (body: string, attachments: string[] = []): Message => ({
   id: "m-1",
@@ -29,6 +29,36 @@ test("a message reads as its text on one line, or as what was sent with it, or a
   assert.equal(preview(message("", ["attachments/1-a.png"])), "Attachment");
   assert.equal(preview(message("", ["attachments/1-a.png", "attachments/2-b.pdf"])), "2 attachments");
   assert.equal(preview(message("")), "Done");
+});
+
+test("an agent's messages carry on for up to five minutes on the same local day", () => {
+  const noon = new Date(2026, 0, 15, 12).getTime();
+  const first = { ...message("Checking flights"), created_at: noon };
+  const next = { ...message("Found three"), id: "m-2", created_at: noon + 5 * 60_000 };
+  assert.equal(continuesRun(undefined, first, "a-1"), false);
+  assert.equal(continuesRun(first, next, "a-1"), true);
+  assert.equal(continuesRun(first, { ...next, created_at: next.created_at + 1 }, "a-1"), false);
+  const midnight = new Date(2026, 0, 16).getTime();
+  assert.equal(continuesRun({ ...first, created_at: midnight - 1 }, { ...next, created_at: midnight }, "a-1"), false);
+});
+
+test("a person's message, job, suggestion, switch or exchange breaks the agent's run", () => {
+  const first = message("Checking flights");
+  const next = { ...message("Found three"), id: "m-3", created_at: 60_000 };
+  const from = { provider: "claude", model: "opus", effort: "medium", fast: false } as const;
+  const breaks: Record<string, Partial<Message>> = {
+    person: { sender: "person" },
+    job: { job_id: "brief" },
+    suggestion: { ask: "waiting", question: { kind: "work", title: "Suggestion", what: "Track prices", facts: [], detail: "" } },
+    switch: { switched: { from, to: { ...from, fast: true } } },
+    exchange: { peer_id: "a-2" },
+    otherAgent: { agent_id: "a-2" },
+  };
+  for (const [kind, fields] of Object.entries(breaks)) {
+    const between = { ...message("Update"), id: "m-2", created_at: 30_000, ...fields };
+    assert.equal(continuesRun(first, between, "a-1"), false, kind);
+    assert.equal(continuesRun(between, next, "a-1"), false, kind);
+  }
 });
 
 test("job links fetch missing schedules and skip replies to work the person started", () => {

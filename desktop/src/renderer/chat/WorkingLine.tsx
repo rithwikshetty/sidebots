@@ -1,5 +1,6 @@
 import { cn } from "../lib/cn.ts";
 import { useWorkingLine } from "../lib/lines.ts";
+import { Avatar } from "../ui/Avatar.tsx";
 
 // How far apart the dots of a row light.
 const STEP_MS = 180;
@@ -23,12 +24,13 @@ export function FlowDots({ count, running = true, size, className }: { count: nu
   );
 }
 
-/** Under the chat while the agent works: three dots that light in turn, and a playful line that changes every few seconds. */
-export function WorkingLine() {
+/** Under the chat while the agent works: its avatar at work, three dots in the chat's colour that light in turn, and a playful line that changes every few seconds. */
+export function WorkingLine({ avatarId }: { avatarId: string }) {
   const line = useWorkingLine();
   return (
-    <div role="status" data-testid="working-line" className="mt-2.5 flex animate-fade-in items-center gap-2 pl-1 text-ink2">
-      <FlowDots count={3} size={4} className="gap-1" />
+    <div role="status" data-testid="working-line" className="mt-3 flex animate-fade-in items-center gap-2.5 text-ink2">
+      <Avatar avatarId={avatarId} state="working" size={32} />
+      <FlowDots count={3} size={4} className="gap-1 text-chat-ink" />
       <span key={line} className="animate-fade-in text-message italic">
         {line}
       </span>

@@ -46,9 +46,9 @@ export function Byline({ agent, job, message, children }: { agent: AgentWithLate
   );
 }
 
-export function ChatBubble({ mine, muted = false, children }: { mine: boolean; muted?: boolean; children: ReactNode }) {
+/** The bubble a message is said in: one of the chat's colour with its tail at the bottom right, as the person's are, or the neutral one with its tail at the bottom left. */
+export function ChatBubble({ mine, children }: { mine: boolean; children: ReactNode }) {
   const theme = useTheme();
-  if (muted) return <View style={[styles.user, { backgroundColor: theme.field }]}>{children}</View>;
   return <View style={[styles.bubble, mine ? [styles.mine, { backgroundColor: theme.tint }] : [styles.theirs, { backgroundColor: theme.bubble }]]}>{children}</View>;
 }
 
@@ -62,7 +62,6 @@ const styles = StyleSheet.create({
   readEnd: { marginLeft: "auto" },
   job: { flexDirection: "row", alignItems: "center", gap: 8, marginRight: "auto", flexShrink: 1, minHeight: 30 },
   jobTitle: { fontSize: 20, lineHeight: 26, fontWeight: "600", letterSpacing: -0.55, flexShrink: 1 },
-  user: { maxWidth: "85%", paddingHorizontal: 14, paddingVertical: 9, borderRadius: 18, borderCurve: "continuous" },
   bubble: { maxWidth: "80%", paddingHorizontal: 14, paddingVertical: 10, borderRadius: 20, borderCurve: "continuous" },
   mine: { borderBottomRightRadius: 6 },
   theirs: { maxWidth: "92%", borderBottomLeftRadius: 6 },

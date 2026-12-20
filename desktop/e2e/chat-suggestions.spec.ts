@@ -1,5 +1,5 @@
 // Work an agent offers to do: the suggestions it offers together as a stack
-// that shows one at a time, Start and Not now, the strip over the message
+// that shows one at a time, Not now and Start, the strip over the message
 // field while started work runs, and that work on the agent's page.
 
 import type { Page } from "@playwright/test";
@@ -28,7 +28,7 @@ test("three suggestions show as a stack: Start runs the first beside the chat, t
   await expect(page.getByTestId("ask-card")).toHaveCount(1);
   await expect(row(page, first).getByTestId("ask-card")).toContainText(SUGGESTIONS[0].title);
   await expect(row(page, first).getByTestId("ask-place")).toHaveText("1 of 3");
-  await expect(row(page, first).getByTestId("ask-answers").getByRole("button")).toHaveText(["Start", "Not now"]);
+  await expect(row(page, first).getByTestId("ask-answers").getByRole("button")).toHaveText(["Not now", "Start"]);
   await expect(page.getByTestId("work-strip")).toHaveCount(0);
 
   // Started, it stays as its card and says it is working, and the next one shows in its place.
