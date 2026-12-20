@@ -716,8 +716,8 @@ function suggestion(what: string, detail: string, why: string, connection?: Conn
 }
 
 /** Puts a suggestion in an agent's chat, where it waits for the person to start it. `jobId` is the run that offered it, when one of the agent's own did. */
-function suggest(store: Store, agentId: string, question: Question, jobId?: string): void {
-  store.addMessage(agentId, "agent", asking(question), "done", { ask: "waiting", question, interim: true, jobId });
+function suggest(store: Store, agentId: string, question: Question, jobId?: string, id?: string): void {
+  store.addMessage(agentId, "agent", asking(question), "done", { id, ask: "waiting", question, interim: true, jobId });
 }
 
 /** Whether a job's run chose to send nothing. */
@@ -1090,7 +1090,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       let replacingOne = false;
       const suggestAll = () => {
         if (offers.size && !replacingOne) store.closeSuggestions(agent.id);
-        for (const question of offers.values()) suggest(store, agent.id, question, jobId);
+        for (const [id, question] of offers) suggest(store, agent.id, question, jobId, id);
         offers.clear();
         replacingOne = false;
       };
@@ -1422,7 +1422,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             if ([title, what, why].some((text) => redact(text) !== text)) return "Keep private values out of suggestions.";
             const id = randomUUID();
             offers.set(id, suggestion(title.trim(), what.trim(), why.trim()));
-            return `Offered. It goes to ${person.name} as a card under your reply. Until then, use withdraw_suggestion with id ${id} if superseded. Don't do it now: it runs in a session of its own once they start it.`;
+            return `Offered. It goes to ${person.name} as a card under your reply. Use withdraw_suggestion with id ${id} if superseded. Don't do it now: it runs in a session of its own once they start it.`;
           },
           listAgents: () =>
             others()

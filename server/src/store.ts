@@ -38,7 +38,7 @@ export type McpServer = { id: ServerId; name: string; url: string; open: boolean
 /** A file as it arrives with a message. */
 export type Upload = { name: string; bytes: Uint8Array };
 /** What a message can carry besides its text: files, the message it answers, the job that sent it, when it is an ask, where the ask stands and what it asks, the other agent when it is between two, and the change it tells of when it is a notice of one. */
-export type Extras = { sendId?: string; requestId?: string; files?: Upload[]; replyTo?: string; jobId?: string; interim?: boolean; ask?: Ask; question?: Question; peerId?: string; switched?: Switched };
+export type Extras = { id?: string; sendId?: string; requestId?: string; files?: Upload[]; replyTo?: string; jobId?: string; interim?: boolean; ask?: Ask; question?: Question; peerId?: string; switched?: Switched };
 /** What the person can change about an agent. */
 export type AgentChanges = Partial<Pick<Agent, "name" | "avatar_id" | "provider" | "model" | "effort" | "fast" | "muted" | "hidden" | "color" | "allowed_connections">>;
 /**
@@ -1414,10 +1414,10 @@ export function openStore(home: string, key?: Key) {
      * muted. An update while the agent works doesn't, and neither does what it
      * says to another agent.
      */
-    addMessage(agentId: string, sender: Sender, body: string, status: Status, { sendId, requestId, files = [], replyTo, jobId, interim = false, ask, question, peerId, switched }: Extras = {}, batch?: { attachments: string[]; messages: Message[] }): Message {
+    addMessage(agentId: string, sender: Sender, body: string, status: Status, { id = randomUUID(), sendId, requestId, files = [], replyTo, jobId, interim = false, ask, question, peerId, switched }: Extras = {}, batch?: { attachments: string[]; messages: Message[] }): Message {
       const attachments = batch?.attachments ?? keepFiles(peerId ? [agentId, peerId] : [agentId], files);
       const said: Omit<Message, "order"> = {
-        id: randomUUID(),
+        id,
         agent_id: agentId,
         sender,
         body,

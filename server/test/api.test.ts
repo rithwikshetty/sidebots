@@ -4403,3 +4403,22 @@ test("a scheduled brief sees the person's earlier decisions without rerunning a 
   assert.match(prompts[1], /\(not now\) Draft the programme/);
   assert.doesNotMatch(prompts[1], /Draft it\./);
 });
+
+test("a correction just after publishing can replace one card by its original id", async () => {
+  const { queue, store, call, say } = setup(async (turn) => {
+    const first = turn.suggest({ title: "Find originals", why: "", what: "Look in Drive." });
+    turn.suggest({ title: "Compare plans", why: "", what: "Compare prices." });
+    turn.replied("Two options.", [turn.prompt.id]);
+    await say(ME, agent.id, "Use Downloads instead.");
+    const [later] = turn.followUps!.take();
+    turn.seen([later.id]);
+    assert.equal(turn.withdrawSuggestion!(first.match(/with id (\S+)/)![1]), "Withdrawn.");
+    turn.suggest({ title: "Check Downloads", why: "", what: "Look in Downloads." });
+    turn.replied("Updated.", [later.id]);
+    return { sessionId: "session-1", contextTokens: 0, cost: 0, tokens: 0 };
+  });
+  const agent = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json;
+  await say(ME, agent.id, "find receipts");
+  await queue.kick(agent.id);
+  assert.deepEqual(store.waitingSuggestions(agent.id).map((m) => m.question?.what), ["Compare plans", "Check Downloads"]);
+});
