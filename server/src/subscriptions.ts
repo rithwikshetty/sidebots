@@ -84,7 +84,7 @@ export function subscriptionPack(
       } catch {
         continue;
       }
-      if (file === "too big") return TOO_BIG;
+      if (file === "too big") return `The original from ${copy.source} for ${copy.vendor} · ${copy.reference} exceeds the message limit. Omit that copy or use a smaller original.`;
       if (!file?.bytes.length) continue;
       const hash = createHash("sha256").update(file.bytes).digest("hex");
       const owner = hashes.get(hash);

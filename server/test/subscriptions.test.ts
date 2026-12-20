@@ -114,3 +114,9 @@ test("only linked refunds reduce the unclaimed amount awaiting a receipt", () =>
   assert.match(String(pack([missing, refund, { ...refund, payment_reference: "B" }])), /conflicting/);
   assert.match(String(pack([missing, { ...refund, amount: "20" }])), /exceed/);
 });
+
+test("an oversized extra copy identifies the source to omit", () => {
+  const extra = { ...payment, source: "Archive", file: "archive.pdf" };
+  const result = subscriptionPack({ month, entries: [payment, extra] }, 5000, (path) => path === extra.file ? "too big" : read(path));
+  assert.match(String(result), /Archive for Studio · A exceeds the message limit. Omit that copy/);
+});
