@@ -44,6 +44,8 @@
 	<string>Your agents open and change files on this network drive when you ask them to.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Your agents read and update Apple Reminders, Notes and Contacts when you turn them on in Connections.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Your agents read calendars and add, move and remove events when you turn on Apple Calendar in Connections.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Your agents read, add and complete reminders when you turn on Apple Reminders in Connections.</string>
 	<key>NSContactsUsageDescription</key>

@@ -230,6 +230,12 @@ export const CONNECTIONS = {
     allows: "Your agents can search and read work email, save attachments, read your calendar and check shared free/busy times.",
     logo: { color: "#0078D4", path: "M2 4h20v2l-10 7L2 6zM2 8l10 7 10-7v12H2z" },
   },
+  apple_calendar: {
+    name: "Apple Calendar",
+    kind: "local" as const,
+    allows: "Allow full access on the Mac. Your agents can read all calendars synced here, including iCloud and Google, check busy times and add, move and remove single events.",
+    logo: { color: "#FF3B30", path: "M6 1h2v3h8V1h2v3h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2zM4 9v11h16V9H4zm3 2h4v3H7zm6 0h4v3h-4zm-6 5h4v2H7z" },
+  },
   reminders: {
     name: "Apple Reminders",
     kind: "local" as const,
@@ -845,6 +851,36 @@ function monthlyDate(month: Date, on: NonNullable<CustomSchedule["on"]>, weekend
   if (weekend && day === 6) date.setDate(date.getDate() + (weekend === "next" ? 2 : -1));
   if (weekend && day === 0) date.setDate(date.getDate() + (weekend === "previous" ? -2 : 1));
   return date;
+}
+
+const clocks = new Map<string, Intl.DateTimeFormat>();
+
+export function clockInZone(zone: string) {
+  let format = clocks.get(zone);
+  if (!format) {
+    try {
+      format = new Intl.DateTimeFormat("en-US", { timeZone: zone, hour12: false, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" });
+    } catch {
+      return;
+    }
+    clocks.set(zone, format);
+  }
+  const parts = (at: number) => Object.fromEntries(format.formatToParts(at).map(({ type, value }) => [type, Number(value)]));
+  const offset = (at: number) => {
+    const p = parts(at);
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute) - at;
+  };
+  return {
+    parts,
+    instant(wall: number) {
+      const earlier = offset(wall - 86_400_000);
+      const candidate = wall - earlier;
+      const actual = offset(candidate);
+      if (actual === earlier) return candidate;
+      const adjusted = wall - actual;
+      return offset(adjusted) === actual ? adjusted : candidate;
+    },
+  };
 }
 
 export type ScheduleClock = {
