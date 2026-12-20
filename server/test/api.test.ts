@@ -4343,3 +4343,99 @@ test("repeated failed Drive searches surface once in chat even if the agent move
   assert.equal(messages.filter((m) => m.body.includes("enable drive.googleapis.com")).length, 1);
   assert.equal(messages.at(-1)?.body, "I checked somewhere else.");
 });
+
+test("quiet provider progress leaves pending files on the final reply and corrections retire old work", async () => {
+  let time = Date.now();
+  const { app, phoneOf, queue, store, call, say } = setup(async (turn) => {
+    if (turn.prompt.text === "find receipts") {
+      writeFileSync(join(turn.cwd, "pack.csv"), "amount");
+      turn.scheduleJob({ title: "Prepare the monthly claim", what: "Check receipts.", daily_at: "09:00" });
+      turn.sendFiles(["pack.csv"]);
+      time += 61_000;
+      turn.sendUpdate!("Checking refunds.", true);
+      const staged = turn.suggest({ title: "Old offer", why: "", what: "Old." });
+      turn.suggest({ title: "Find originals", why: "", what: "Look in the browser." });
+      turn.suggest({ title: "Compare plans", why: "", what: "Compare prices." });
+      await say(ME, agent.id, "also give a headline");
+      const [extra] = turn.followUps!.take();
+      turn.seen([extra.id]);
+      assert.equal(turn.withdrawSuggestion!(staged.match(/with id (\S+)/)![1]), "Withdrawn.");
+      turn.replied("Two receipts missing.", [turn.prompt.id, extra.id]);
+      return { sessionId: "session-1", contextTokens: 0, cost: 0, tokens: 0 };
+    }
+    if (turn.prompt.text.includes("started a piece of work you suggested")) {
+      assert.match(turn.prompt.text, /Later messages from Alex[\s\S]*Replying to your message: "Find originals"[\s\S]*I'll find them myself[\s\S]*proof.pdf/);
+      return reply("Compared.");
+    }
+    const [card] = store.waitingSuggestions(agent.id);
+    assert.ok(turn.instructions.includes(card.id));
+    assert.match(turn.instructions, /Prepare the monthly claim/);
+    const withdraw = toolsFor(turn).find((each) => each.name === "withdraw_suggestion")!;
+    assert.equal(await withdraw.run({ id: card.id }), "Withdrawn.");
+    turn.suggest({ title: "Review copies", why: "", what: "Review uploaded copies." });
+    return reply("Okay.");
+  }, () => time);
+  const agent = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json;
+  await say(ME, agent.id, "find receipts");
+  await queue.kick(agent.id);
+  const [, progress, , final, card] = store.messages(agent.id);
+  assert.deepEqual([progress.interim, progress.attachments, final.attachments.length], [true, [], 1]);
+  assert.equal(card.ask, "waiting");
+  const form = new FormData();
+  form.append("body", "I'll find them myself.");
+  form.append("replyTo", card.id);
+  form.append("files", new File(["copy"], "proof.pdf"));
+  await app.request(`/agents/${agent.id}/messages`, { method: "POST", headers: phoneOf(ME), body: form });
+  await queue.kick(agent.id);
+  assert.deepEqual(store.waitingSuggestions(agent.id).map((m) => m.question?.what), ["Compare plans", "Review copies"]);
+  assert.equal(store.message(agent.id, card.id)?.ask, "unanswered");
+  assert.equal((await call(ME, "POST", `/agents/${agent.id}/asks/${card.id}`, { allow: true })).status, 409);
+  const [other] = store.waitingSuggestions(agent.id);
+  assert.ok(queue.answer(agent.id, other.id, true));
+  await queue.kick(agent.id);
+  assert.equal(store.messages(agent.id).at(-1)?.body, "Compared.");
+});
+
+test("a scheduled brief sees the person's earlier decisions without rerunning a suggestion", async () => {
+  let time = Date.now();
+  const prompts: string[] = [];
+  const { store, queue, call, say } = setup(async (turn) => {
+    if (turn.prompt.text === "brief") {
+      turn.scheduleJob({ title: "Brief", what: "Find open work.", every_minutes: 5 });
+      return reply("Scheduled.");
+    }
+    prompts.push(turn.prompt.text);
+    if (prompts.length === 1) turn.suggest({ title: "Draft the programme", why: "", what: "Draft it." });
+    return reply("Morning.");
+  }, () => time);
+  const agent = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json;
+  await say(ME, agent.id, "brief");
+  await queue.kick(agent.id);
+  time += 5 * 60_000;
+  await queue.kick(agent.id);
+  const [card] = store.waitingSuggestions(agent.id);
+  await call(ME, "POST", `/agents/${agent.id}/asks/${card.id}`, { allow: false });
+  time += 5 * 60_000;
+  await queue.kick(agent.id);
+  assert.match(prompts[1], /\(not now\) Draft the programme/);
+  assert.doesNotMatch(prompts[1], /Draft it\./);
+});
+
+test("a correction just after publishing can replace one card by its original id", async () => {
+  const { queue, store, call, say } = setup(async (turn) => {
+    const first = turn.suggest({ title: "Find originals", why: "", what: "Look in Drive." });
+    turn.suggest({ title: "Compare plans", why: "", what: "Compare prices." });
+    turn.replied("Two options.", [turn.prompt.id]);
+    await say(ME, agent.id, "Use Downloads instead.");
+    const [later] = turn.followUps!.take();
+    turn.seen([later.id]);
+    assert.equal(turn.withdrawSuggestion!(first.match(/with id (\S+)/)![1]), "Withdrawn.");
+    turn.suggest({ title: "Check Downloads", why: "", what: "Look in Downloads." });
+    turn.replied("Updated.", [later.id]);
+    return { sessionId: "session-1", contextTokens: 0, cost: 0, tokens: 0 };
+  });
+  const agent = (await call(ME, "POST", "/agents", { name: "Ruby", avatarId: "cog" })).json;
+  await say(ME, agent.id, "find receipts");
+  await queue.kick(agent.id);
+  assert.deepEqual(store.waitingSuggestions(agent.id).map((m) => m.question?.what), ["Compare plans", "Check Downloads"]);
+});
