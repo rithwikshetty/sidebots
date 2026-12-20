@@ -3472,7 +3472,7 @@ test("an agent asks for a connection, the person makes it by signing in on their
   assert.equal(listed[4].connection, "outlook");
   assert.equal(listed[4].available, false);
   assert.match(listed[4].allows, /SIDEBOTS_MICROSOFT_CLIENT/);
-  assert.deepEqual(listed.slice(5).map((c) => [c.connection, c.kind]), [["reminders", "local"], ["notes", "local"], ["contacts", "local"], ["workbook", "local"]]);
+  assert.deepEqual(listed.slice(5).map((c) => [c.connection, c.kind]), [["apple_calendar", "local"], ["reminders", "local"], ["notes", "local"], ["contacts", "local"], ["workbook", "local"]]);
 
   // The phone opens Google's page, which is asked for what Gmail needs and comes back to the app.
   const signIn = (await call(ME, "POST", "/connections/gmail/sign-in")).json as { url: string; redirect: string };

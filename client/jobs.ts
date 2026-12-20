@@ -1,6 +1,6 @@
 // A job as its form holds it, in the phone app and the desktop app alike.
 
-import { WEEK, WEEKDAYS, isSuggestion, nextRun, scheduleProblem, startsOnEvent, type About, type EventSchedule, type ScheduleClock, type CustomSchedule, type Message, type Job, type JobFields, type Schedule } from "../server/src/contract.ts";
+import { WEEK, WEEKDAYS, clockInZone, isSuggestion, nextRun, scheduleProblem, startsOnEvent, type About, type EventSchedule, type ScheduleClock, type CustomSchedule, type Message, type Job, type JobFields, type Schedule } from "../server/src/contract.ts";
 import { nextDay, nextTime } from "./time.ts";
 
 /** What starts a job, as its form lists them: its name, when that is, and what the form says of it once it is picked. */
@@ -62,24 +62,11 @@ export const clock = (at: Date) => `${two(at.getHours())}:${two(at.getMinutes())
 export const localDate = (at: Date) => `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
 const calendarDay = (date: string) => new Date(`${date}T12:00`);
 
-const clocks = new Map<string, Intl.DateTimeFormat>();
-
 function computerClock(zone?: string): (ScheduleClock & { time: (at: number) => string }) | undefined {
   if (!zone || zone === Intl.DateTimeFormat().resolvedOptions().timeZone) return;
-  let format = clocks.get(zone);
-  if (!format) {
-    try {
-      format = new Intl.DateTimeFormat("en-US", { timeZone: zone, hour12: false, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" });
-    } catch {
-      return;
-    }
-    clocks.set(zone, format);
-  }
-  const parts = (at: number) => Object.fromEntries(format.formatToParts(at).map(({ type, value }) => [type, Number(value)]));
-  const offset = (at: number) => {
-    const p = parts(at);
-    return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute) - at;
-  };
+  const clock = clockInZone(zone);
+  if (!clock) return;
+  const { parts } = clock;
   return {
     day(at) {
       const p = parts(at);
@@ -90,13 +77,7 @@ function computerClock(zone?: string): (ScheduleClock & { time: (at: number) => 
       return `${two(p.hour % 24)}:${two(p.minute)}`;
     },
     at(day, hours, minutes) {
-      const wall = Date.UTC(day.getFullYear(), day.getMonth(), day.getDate(), hours, minutes);
-      const earlier = offset(wall - 86_400_000);
-      const candidate = wall - earlier;
-      const actual = offset(candidate);
-      if (actual === earlier) return candidate;
-      const adjusted = wall - actual;
-      return offset(adjusted) === actual ? adjusted : candidate;
+      return clock.instant(Date.UTC(day.getFullYear(), day.getMonth(), day.getDate(), hours, minutes));
     },
   };
 }

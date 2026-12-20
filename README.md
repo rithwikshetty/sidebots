@@ -280,9 +280,11 @@ Anthropic's terms decide which you may use. A subscription is for the subscriber
 
 ## Connections
 
-A connection is an app outside Sidebots that your agents use as you. You can connect Gmail, Google Calendar, Google Drive, Notion and Microsoft 365 Outlook. On a Mac you can also connect Apple Reminders, Apple Notes and Apple Contacts. You can also add tool servers of your own. You connect an app once and all your agents can use it, or restrict an agent's apps and servers under **App access** in its settings.
+A connection is an app outside Sidebots that your agents use as you. You can connect Gmail, Google Calendar, Google Drive, Notion and Microsoft 365 Outlook. On a Mac you can also connect Apple Calendar, Apple Reminders, Apple Notes and Apple Contacts. You can also add tool servers of your own. You connect an app once and all your agents can use it, or restrict an agent's apps and servers under **App access** in its settings.
 
-Choose **Settings → Connections** or ask an agent to connect an app. Connect opens the sign-in page at Google, Microsoft or Notion. Google apps and Outlook support multiple accounts through **Add account**. Local Mac apps turn on with a switch and run through macOS Automation with no OAuth sign-in. Once connected, the accounts appear on your paired devices and can be removed individually from the same list.
+Choose **Settings → Connections** or ask an agent to connect an app. Connect opens the sign-in page at Google, Microsoft or Notion. Google apps and Outlook support multiple accounts through **Add account**. Local Mac apps turn on with a switch. Allow full access to Calendars on the Mac for Apple Calendar. The other local apps use macOS Automation. Once connected, the accounts appear on your paired devices and can be removed individually from the same list.
+
+Apple Calendar includes the calendars synced to the Mac, including iCloud. Agents can check busy times across specific Apple and Google calendars without reading event titles into the chat. A shared calendar only covers events on it. Moving or removing an event needs a current read, and repeating events and invitations are read only.
 
 Sidebots never sees your password. The app's maker gives it a token for acting as you, which the server keeps in `~/.sidebots/connections.json`, as [Where secrets are kept](#where-secrets-are-kept) says. The token goes from the maker to your machine and nowhere else: the relay, the phone and the desktop app never hold it. An agent isn't given it either: a tool server is asked through Sidebots, which adds the token on the way. What an agent reads from an app does go to the model it runs on, as everything an agent reads does.
 

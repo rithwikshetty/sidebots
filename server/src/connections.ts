@@ -3,16 +3,16 @@
 // runs a server that gives its tools, as MCP, has no tools here, and neither
 // does a server the person added by its address: the provider a turn runs on
 // reads the server's tools and uses them, through a gateway on this computer
-// that asks the server as the person. Local macOS apps run on this Mac via Apple
-// Automation without OAuth.
+// that asks the server as the person. Local macOS apps run on this Mac without OAuth.
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, extname, join, relative } from "node:path";
 import { chooseWorkbook, useWorkbook, WORKBOOK_TOOLS, type Ask, editCells, cellQuestion, row, column } from "./workbook.ts";
 import { z } from "zod";
+import { calendarQuestion as appleCalendarQuestion, localEventTime, runCalendar as nativeCalendar, type CalendarRunner, type GoogleBusy, type Interval } from "./apple-calendar.ts";
 import { APPLE_TOOLS, appleQuestion as buildAppleQuestion, extractPdfText, isMac, probeLocalAccess, runOsascript, type JxaRunner, type LocalConnection } from "./apple.ts";
-import { CONNECTIONS, SERVER_LOGO, SERVER_NAME_CHARS, SIGN_IN, SIGN_IN_MS, SIGN_IN_REDIRECT, isServer, signInReply, type Connected, type Connection, type ConnectionId, type Question, type ServerId, type SignIn } from "./contract.ts";
+import { CONNECTIONS, SERVER_LOGO, SERVER_NAME_CHARS, SIGN_IN, SIGN_IN_MS, SIGN_IN_REDIRECT, clockInZone, isServer, signInReply, type Connected, type Connection, type ConnectionId, type Question, type ServerId, type SignIn } from "./contract.ts";
 import { extractZipEntry, listZipEntries } from "./zip.ts";
 import { createGateway, discover, greet, publicAddress, reachPublic, register, type Reach } from "./mcp.ts";
 import type { Store, ConditionCheck, Device, Kept, McpServer } from "./store.ts";
@@ -112,12 +112,12 @@ class Told extends Error {
 }
 
 type CallRequest = { method?: string; body?: unknown; rawBody?: BodyInit; headers?: Record<string, string>; text?: true; bytes?: true };
-type Call = <Said>(url: string, request?: CallRequest) => Promise<Said>;
+type Call = { <Said>(url: string, request?: CallRequest): Promise<Said>; account: string };
 type Read = { words: string; cut: boolean };
 /** What a job's check found: what to keep of it for the next check, and what is new for a run to read. */
 export type Checked = { check: ConditionCheck; fresh: string[] };
 type Binary = { bytes: Uint8Array; cut: boolean; contentType: string };
-type ToolContext = { canWriteDrive?: boolean; ask?: Ask; notify?: (words: string) => void; account?: string; agentHome?: string; signal?: AbortSignal; extractPdf?: typeof extractPdfText; checkAllowed?: () => string | null };
+type ToolContext = { canWriteDrive?: boolean; ask?: Ask; notify?: (words: string) => void; account?: string; agentHome?: string; signal?: AbortSignal; extractPdf?: typeof extractPdfText; checkAllowed?: (connection?: Connection) => string | null };
 
 const READ_BYTES = 10 * 1024 * 1024;
 const DOWNLOAD_BYTES = 25 * 1024 * 1024;
@@ -281,11 +281,20 @@ function scopeHint(connection: "gmail" | "drive", error: unknown): never {
 const CALENDAR = "https://www.googleapis.com/calendar/v3";
 const EVENTS_MOST = 50;
 const NOTES_CHARS = 300;
-type Calendar = { id: string; summary?: string; summaryOverride?: string; primary?: boolean; selected?: boolean; accessRole?: string };
+type Calendar = { id: string; timeZone?: string; summary?: string; summaryOverride?: string; primary?: boolean; selected?: boolean; accessRole?: string };
 const nameOf = (calendar: Calendar) => calendar.summaryOverride ?? calendar.summary ?? "(No name)";
 const readOnly = (calendar: Calendar) => calendar.accessRole === "reader" || calendar.accessRole === "freeBusyReader";
 const OWN: Calendar = { id: "primary", primary: true };
-const calendarsOf = async (call: Call) => (await call<{ items?: Calendar[] }>(`${CALENDAR}/users/me/calendarList?maxResults=250`)).items ?? [];
+async function calendarsOf(call: Call) {
+  const calendars: Calendar[] = [];
+  const query = new URLSearchParams({ maxResults: "250" });
+  for (;;) {
+    const page = await call<{ items?: Calendar[]; nextPageToken?: string }>(`${CALENDAR}/users/me/calendarList?${query}`);
+    calendars.push(...page.items ?? []);
+    if (!page.nextPageToken) return calendars;
+    query.set("pageToken", page.nextPageToken);
+  }
+}
 
 async function calendarNamed(call: Call, named?: string): Promise<Calendar> {
   const wanted = named?.trim();
@@ -337,12 +346,7 @@ function eventTime(start?: Moment, end?: Moment) {
   if (!start || !end) return "Time unavailable";
   const from = new Date(start.dateTime ?? `${start.date}T00:00`);
   const to = new Date(end.dateTime ?? `${end.date}T00:00`);
-  const date = { weekday: "short", day: "numeric", month: "short", year: "numeric" } as const;
-  if (start.date && end.date) {
-    to.setDate(to.getDate() - 1);
-    return `${new Intl.DateTimeFormat("en-GB", date).formatRange(from, to)}, all day`;
-  }
-  return new Intl.DateTimeFormat("en-GB", { ...date, hour: "numeric", minute: "2-digit", hour12: true }).formatRange(from, to);
+  return localEventTime(from, to, !!(start.date && end.date));
 }
 
 const starts = (event: Event) => Date.parse(event.start?.dateTime ?? `${event.start?.date}T00:00`);
@@ -387,7 +391,32 @@ async function eventsBetween(call: Call, since: string, until: string, text?: st
     })
     .sort((one, other) => starts(one.event) - starts(other.event));
   const more = events.length > EVENTS_MOST || found.some((look) => look.nextPageToken);
-  return { events: events.slice(0, EVENTS_MOST), more, failed, unticked: calendars.filter((each) => !looked.includes(each)).map(nameOf) };
+  const unticked = calendars.filter((each) => !looked.includes(each)).map((each) => {
+    const name = nameOf(each);
+    const duplicate = calendars.some((other) => other !== each && nameOf(other).toLowerCase() === name.toLowerCase());
+    return duplicate ? `${name} (id ${each.id})` : name;
+  });
+  return { events: events.slice(0, EVENTS_MOST), more, failed, unticked };
+}
+
+async function googleBusyTimes(call: Call, calendar: string, range: Interval) {
+  const on = (await calendarsOf(call)).find((each) => each.id === calendar);
+  if (!on) throw new Error("Missing calendar.");
+  const query = new URLSearchParams({
+    timeMin: new Date(range.start).toISOString(), timeMax: new Date(range.end).toISOString(),
+    singleEvents: "true", maxResults: "2500", fields: "nextPageToken,timeZone,items(start,end,transparency,status,attendees(self,responseStatus))",
+  });
+  const page = await call<{ timeZone?: string; items?: (Event & { transparency?: string; status?: string })[]; nextPageToken?: string }>(`${eventsOf(on)}?${query}`);
+  if (page.nextPageToken || !page.items) throw new Error("Incomplete calendar.");
+  const timeZone = on.timeZone ?? page.timeZone;
+  const clock = timeZone && clockInZone(timeZone);
+  const boundary = (moment?: Moment) => {
+    if (moment?.dateTime) return Date.parse(moment.dateTime);
+    if (!moment?.date || !clock) throw new Error("Missing all-day date or calendar time zone.");
+    return clock.instant(Date.parse(moment.date));
+  };
+  return page.items.filter((item) => item.transparency !== "transparent" && item.status !== "cancelled" && !declined(item))
+    .map((item) => ({ start: boundary(item.start), end: boundary(item.end) }));
 }
 
 const EVENT_PARTS = {
@@ -760,8 +789,9 @@ const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scope
         run: async ({ from, to, text, calendar }, call) => {
           const { events, more, failed, unticked } = await eventsBetween(call, instant(from, "from"), instant(to, "to"), text, calendar);
           const left = failed.map(({ on, why }) => `The calendar ${nameOf(on)} is left out. ${why instanceof Error ? why.message : String(why)}`);
-          const none = events.length || more ? [] : [`The calendars have nothing then.${unticked.length ? ` Not looked at, since the person has them unticked: ${unticked.join(", ")}.` : ""}`];
-          return [...none, ...events.map(({ event, on }) => eventLines(event, on)), ...(more ? ["The calendars have more then than this. Look in a shorter time for the rest."] : []), ...left].join("\n\n");
+          const skipped = unticked.length ? `Not looked at, since the person has them unticked: ${unticked.join(", ")}.` : "";
+          const summary = events.length || more ? skipped : ["The calendars have nothing then.", skipped].filter(Boolean).join(" ");
+          return [summary, ...events.map(({ event, on }) => eventLines(event, on)), ...(more ? ["The calendars have more then than this. Look in a shorter time for the rest."] : []), ...left].filter(Boolean).join("\n\n");
         },
       }),
       define({
@@ -777,10 +807,12 @@ const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scope
         name: "calendar_list",
         description: "List the person's calendars in Google Calendar: each with its name and its id, and whether it is their own, whether they have it ticked there, and whether its events can only be read.",
         input: { ...ACCOUNT },
-        run: async (_, call) =>
-          (await calendarsOf(call))
+        run: async (_, call) => {
+          const calendars = (await calendarsOf(call))
             .map((calendar) => [nameOf(calendar), `id ${calendar.id}`, calendar.primary && "the person's own", calendar.selected ? "ticked" : "unticked", readOnly(calendar) && "read only"].filter(Boolean).join(", "))
-            .join("\n") || "The person has no calendars.",
+            .join("\n");
+          return `Provider google, account ${call.account}\n${calendars || "The person has no calendars."}`;
+        },
       }),
       define({
         name: "calendar_add_event",
@@ -1168,7 +1200,7 @@ export function createConnections(
   clients: Partial<Record<Maker | "googleMac", string>>,
   request: typeof fetch = fetch,
   now: () => number = Date.now,
-  local: { runJxa?: JxaRunner; isMac?: () => boolean; extractPdf?: typeof extractPdfText; reach?: Reach } = {},
+  local: { runCalendar?: CalendarRunner; runJxa?: JxaRunner; isMac?: () => boolean; extractPdf?: typeof extractPdfText; reach?: Reach } = {},
 ) {
   const signIns = new Map<string, { state: string; device?: string; client: string; redirect: string; verifier: string; until: number; issuer: string; namesIssuer: boolean; granter: Granter }>();
   const localGen = new Map<string, number>();
@@ -1185,6 +1217,7 @@ export function createConnections(
   const tokenKey = (personId: string, connection: ConnectionId, kept: Kept) => `${personId} ${connection} ${kept.identity ?? kept.account.toLowerCase()}`;
   const checkMac = local.isMac ?? isMac;
   const runJxa = local.runJxa ?? runOsascript;
+  const runCalendar = local.runCalendar ?? nativeCalendar;
 
   const serverOf = (personId: string, id: ServerId): McpServer | undefined => store.servers(personId).find((each) => each.id === id);
   const nameOfConnection = (personId: string, connection: ConnectionId) => (isServer(connection) ? serverOf(personId, connection)?.name ?? "That server" : CONNECTIONS[connection].name);
@@ -1324,7 +1357,7 @@ export function createConnections(
     const { name } = CONNECTIONS[connection];
     const kept = resolveAccount(personId, connection, account);
     const held = await token(personId, connection, kept.account);
-    return async <Said>(url: string, { method = "GET", body, rawBody, headers: extraHeaders, text, bytes }: CallRequest = {}) => {
+    const call = async <Said>(url: string, { method = "GET", body, rawBody, headers: extraHeaders, text, bytes }: CallRequest = {}) => {
       const denied = checkAllowed?.();
       if (denied) throw new Told(denied);
       signal?.throwIfAborted();
@@ -1357,6 +1390,7 @@ export function createConnections(
       })) as Said;
       return answered;
     };
+    return Object.assign(call, { account: kept.account });
   }
 
   /**
@@ -1555,7 +1589,8 @@ export function createConnections(
         if (connection === "workbook") {
           const path = await chooseWorkbook(runJxa);
           selected = { account: basename(path), token: path, grant: randomUUID() };
-        } else await probeLocalAccess(connection, runJxa, checkMac);
+        } else if (connection === "apple_calendar") await runCalendar({ action: "probe" });
+        else await probeLocalAccess(connection, runJxa, checkMac);
         if (localGen.get(signInKey(personId, connection)) !== gen) return listed(personId, connection);
       }
       store.setConnection(personId, connection, enabled ? selected : null, undefined, true);
@@ -1877,6 +1912,10 @@ export function createConnections(
     async appleQuestion(personId: string, tool: string, input: Record<string, unknown>, signal: AbortSignal): Promise<Question | null> {
       const appleTool = APPLE_TOOLS.find((each) => each.name === tool);
       if (!appleTool) return null;
+      if (appleTool.connection === "apple_calendar") {
+        if (!checkMac() || !store.connection(personId, appleTool.connection)) throw new Error("Turn on Apple Calendar on this Mac first.");
+        return appleCalendarQuestion(tool, input, runCalendar, signal);
+      }
       if (!checkMac() || !store.connection(personId, appleTool.connection)) return buildAppleQuestion(tool, input, async () => "{}");
       return buildAppleQuestion(tool, input, runJxa, signal);
     },
@@ -1905,7 +1944,27 @@ export function createConnections(
           return `${meta.name} isn't turned on yet. The person can turn it on under Settings → Connections.`;
         }
         try {
-          return await appleTool.run(input as never, runJxa, context.signal);
+          const denied = () => context.checkAllowed?.(appleTool.connection) || (!store.connection(personId, appleTool.connection) ? "Apple Calendar was turned off." : null);
+          const calendar: CalendarRunner = async (request, signal) => {
+            const reason = denied();
+            if (reason) throw new Error(reason);
+            return runCalendar(request, signal);
+          };
+          const googleAccounts = new Set<string>();
+          const googleBusy: GoogleBusy = async ({ account, calendar }, range) => {
+            const refused = () => denied() || context.checkAllowed?.("calendar") || null;
+            if (refused()) throw new Error("Calendar access denied.");
+            const call = await callFor(personId, "calendar", context.signal, account, refused);
+            const times = await googleBusyTimes(call, calendar, range);
+            googleAccounts.add(call.account);
+            return times;
+          };
+          const result = await appleTool.run(input as never, { runJxa, runCalendar: calendar, googleBusy }, context.signal);
+          if (appleTool.connection === "apple_calendar" && denied()) throw new Error("Calendar access changed. Check the result before retrying.");
+          for (const account of googleAccounts) {
+            if (context.checkAllowed?.("calendar") || !store.connection(personId, "calendar", account)) throw new Error("Google Calendar access changed. Discarded availability.");
+          }
+          return result;
         } catch (error) {
           return `${meta.name} failed: ${error instanceof Error ? error.message : String(error)}`;
         }

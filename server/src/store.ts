@@ -165,6 +165,7 @@ alter table jobs rename column gmail_error to check_error;`,
   { table: "devices", column: "remote", change: "alter table devices add column remote integer not null default 0" },
   { table: "jobs", column: "webhook_hash", change: "alter table jobs add column webhook_hash text" },
   REFRESH_CODEX_TOOLS,
+  REFRESH_CODEX_TOOLS,
 ];
 
 const SCHEMA = `
