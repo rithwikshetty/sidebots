@@ -1,7 +1,7 @@
 import { mcpCall, mcpReply } from "./workspace.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type ConditionCheck } from "../src/store.ts";
@@ -359,6 +359,32 @@ test("a calendar search distinguishes no matches from an unreadable calendar", a
   const range = { from: "2026-11-20", to: "2026-11-21" };
   assert.equal(await use("calendar_events", { ...range, calendar: "primary" }), "The calendars have nothing then.");
   assert.match(await use("calendar_events", { ...range, calendar: "Club" }), /Not Found|404/);
+});
+
+test("Settings flags just the Google account missing permissions until its grant recovers", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "sidebots-test-"));
+  const store = openStore(home);
+  t.after(() => store.close());
+  const { id } = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
+  const file = join(home, "connections.json");
+  writeFileSync(file, JSON.stringify({ [id]: { drive: { account: "home", token: "one" } } }));
+  const connections = createConnections(store, {}, async (url, init) => {
+    if (!String(url).endsWith("/token")) return mcpReply(mcpCall(init).id, { files: [] });
+    const refresh = new URLSearchParams(String(init?.body)).get("refresh_token");
+    if (refresh === "one") return Response.json({ access_token: "short", refresh_token: "rotated", scope: "https://www.googleapis.com/auth/drive.readonly" });
+    assert.equal(refresh, "rotated");
+    return Response.json({ access_token: "full", scope: EVERYTHING });
+  });
+  const accounts = () => connections.list(id).find((app) => app.connection === "drive")!.accounts;
+  await connections.checkDrive(id);
+  assert.match(accounts()[0].problem!, /Add account/);
+  assert.equal(JSON.parse(readFileSync(file, "utf8"))[id].drive[0].token, "rotated");
+  store.setConnection(id, "drive", { account: "work", token: "two" });
+  assert.equal(accounts()[1].problem, undefined);
+  assert.equal(await connections.use(id, "drive_search", { account: "home" }), "No files match.");
+  assert.deepEqual(accounts(), [{ account: "home" }, { account: "work" }]);
+  store.setConnection(id, "drive", null, "home");
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8"))[id].drive, [{ account: "work", token: "two" }]);
 });
 
 test("a partial grant prompts for updated permissions without treating it as a disconnect", async () => {
@@ -898,7 +924,7 @@ test("native Sheets edits require app authorization, unchanged version and expli
   assert.equal(legacy.sent.length, 0);
 });
 
-test("a Drive probe flags a rejected token, renews on retry and ignores a late 401 for an older token", async () => {
+for (const partial of [false, true]) test(`a Drive probe flags a rejected token, renews on retry and ignores a late 401 for an older token (partial renewal: ${partial})`, async () => {
   const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-drive-")));
   const { id } = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
   store.setConnection(id, "drive", { account: "me", token: "refresh" });
@@ -907,7 +933,7 @@ test("a Drive probe flags a rejected token, renews on retry and ignores a late 4
   let now = 0;
   let renewals = 0;
   const connections = createConnections(store, {}, async (url, init) => {
-    if (String(url).endsWith("/token")) return Response.json({ access_token: String(++renewals), scope: EVERYTHING, expires_in: 3600 });
+    if (String(url).endsWith("/token")) return Response.json({ access_token: String(++renewals), scope: partial && renewals === 3 ? "" : EVERYTHING, expires_in: 3600 });
     const auth = new Headers(init?.headers).get("Authorization");
     const { id, params } = mcpCall(init);
     assert.equal(params.name, "search_files");
@@ -927,12 +953,14 @@ test("a Drive probe flags a rejected token, renews on retry and ignores a late 4
   const check = connections.checkDrive(id);
   await probing.promise;
   now += 3_600_000;
-  assert.equal(await connections.use(id, "drive_search", {}), "No files match.");
+  if (partial) assert.match(await connections.use(id, "drive_search", {}), /needs updated permissions/);
+  else assert.equal(await connections.use(id, "drive_search", {}), "No files match.");
   pending.resolve(new Response(null, { status: 401 }));
   await check;
-  assert.equal(issue(), undefined);
+  if (partial) assert.match(issue()!, /Add account/);
+  else assert.equal(issue(), undefined);
   assert.equal(await connections.use(id, "drive_search", {}), "No files match.");
-  assert.equal(renewals, 3);
+  assert.equal(renewals, partial ? 4 : 3);
 });
 
 test("Sheets refuses generated cells before approval and on recheck, and returns typed literals on a mismatch", async () => {
