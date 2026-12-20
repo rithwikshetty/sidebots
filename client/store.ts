@@ -3,7 +3,7 @@
 // instantly and can be read offline. Each app makes one store, and gives it
 // the few things a phone and a desktop do differently.
 
-import { KEEPALIVE_MS, PAGE, WORK_LISTED, SIGN_IN_MS, isServer, signInState, signInReply, isSuggestion } from "../server/src/contract.ts";
+import { KEEPALIVE_MS, PAGE, WORK_LISTED, SIGN_IN_MS, isServer, signInProvider, signInState, signInReply, isSuggestion } from "../server/src/contract.ts";
 import type { About, Agent, AgentWithLatest, AskReply, Avatar, Catalogs, Commitment, CommitmentInput, CommitmentPatch, Connected, ConnectionId, Effort, Fact, FactCategory, Job, JobFields, Message, Model, Plan, Provider, SearchAll, SignIn, Skill, StreamEvent, Usage, WebhookKey } from "../server/src/contract.ts";
 import { ApiError, behind, type Behind } from "./api.ts";
 import { preview } from "./messages.ts";
@@ -980,7 +980,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
           resolve(null);
           platform.cancelSignIn();
         };
-        signing({ connection, status: `Finish signing in to ${isServer(connection) ? (state.connections?.find((each) => each.connection === connection)?.name ?? "the server") : connection === "notion" ? "Notion" : "Google"}…`, cancel });
+        signing({ connection, status: `Finish signing in to ${isServer(connection) ? (state.connections?.find((each) => each.connection === connection)?.name ?? "the server") : signInProvider(connection).name}…`, cancel });
         timer = setTimeout(() => {
           reject(new Error("Sign-in timed out. Try again."));
           platform.cancelSignIn();
