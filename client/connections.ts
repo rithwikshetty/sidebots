@@ -23,8 +23,15 @@ export function connectionGroups(connections: Connected[]): { cloud: Connected[]
  */
 export function connectedAs({ kind, name, accounts }: Connected): { account?: string; words: string; remove: string }[] {
   if (kind === "server") return [{ words: accounts.length ? `Connected to ${accounts[0].account}` : "Not signed in", remove: `Remove ${name}` }];
-  if (accounts.length === 1) return [{ account: accounts[0].account, words: `Connected as ${accounts[0].account}`, remove: `Remove ${name}` }];
+  if (accounts.length === 1) {
+    const { account, problem } = accounts[0];
+    return [{ account, words: problem ? account : `Connected as ${account}`, remove: `Remove ${name}` }];
+  }
   return accounts.map(({ account }, index) => ({ account, words: index === 0 ? `${account} · Default` : account, remove: `Remove ${account} from ${name}` }));
+}
+
+export function connectionProblem({ accounts }: Connected): string {
+  return accounts.flatMap(({ account, problem }) => problem ? [`${account} · ${problem}`] : []).join("\n");
 }
 
 /** Whether the person can sign in to a connection with more than one account, as they can with Google's. */

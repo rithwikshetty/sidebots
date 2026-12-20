@@ -9,7 +9,8 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, extname, join, relative } from "node:path";
-import { inflateRawSync } from "node:zlib";
+import { extractZipEntry, listZipEntries } from "./zip.ts";
+import { chooseWorkbook, useWorkbook, WORKBOOK_TOOLS, type Ask, editCells, cellQuestion, row, column } from "./workbook.ts";
 import { z } from "zod";
 import { APPLE_TOOLS, appleQuestion as buildAppleQuestion, extractPdfText, isMac, probeLocalAccess, runOsascript, type JxaRunner, type LocalConnection } from "./apple.ts";
 import { CONNECTIONS, SERVER_LOGO, SERVER_NAME_CHARS, SIGN_IN, SIGN_IN_MS, SIGN_IN_REDIRECT, isServer, signInReply, type Connected, type Connection, type ConnectionId, type Question, type ServerId, type SignIn } from "./contract.ts";
@@ -87,7 +88,7 @@ type Read = { words: string; cut: boolean };
 /** What a job's check found: what to keep of it for the next check, and what is new for a run to read. */
 export type Checked = { check: ConditionCheck; fresh: string[] };
 type Binary = { bytes: Uint8Array; cut: boolean; contentType: string };
-type ToolContext = { agentHome?: string; signal?: AbortSignal; extractPdf?: typeof extractPdfText; checkAllowed?: () => string | null };
+type ToolContext = { canWriteDrive?: boolean; ask?: Ask; notify?: (words: string) => void; account?: string; agentHome?: string; signal?: AbortSignal; extractPdf?: typeof extractPdfText; checkAllowed?: () => string | null };
 
 const READ_BYTES = 10 * 1024 * 1024;
 const DOWNLOAD_BYTES = 25 * 1024 * 1024;
@@ -141,62 +142,6 @@ function saveAttachment(agentHome: string | undefined, rawName: string, data: Ui
     }
   }
   throw new Told("Couldn't find a free filename in attachments/.");
-}
-
-export type ZipEntry = { name: string; method: number; compressedSize: number; uncompressedSize: number; localHeaderOffset: number };
-
-/** Lists entries from a ZIP central directory without decompressing any payload. */
-export function listZipEntries(zip: Uint8Array): ZipEntry[] {
-  const buf = Buffer.from(zip);
-  let eocd = -1;
-  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
-    if (buf.readUInt32LE(i) === 0x06054b50) {
-      eocd = i;
-      break;
-    }
-  }
-  if (eocd < 0) return [];
-  const totalEntries = buf.readUInt16LE(eocd + 10);
-  let offset = buf.readUInt32LE(eocd + 16);
-  const entries: ZipEntry[] = [];
-  for (let i = 0; i < totalEntries && offset + 46 <= buf.length; i++) {
-    if (buf.readUInt32LE(offset) !== 0x02014b50) break;
-    const method = buf.readUInt16LE(offset + 10);
-    const compressedSize = buf.readUInt32LE(offset + 20);
-    const uncompressedSize = buf.readUInt32LE(offset + 24);
-    const nameLen = buf.readUInt16LE(offset + 28);
-    const extraLen = buf.readUInt16LE(offset + 30);
-    const commentLen = buf.readUInt16LE(offset + 32);
-    const localHeaderOffset = buf.readUInt32LE(offset + 42);
-    const name = buf.subarray(offset + 46, offset + 46 + nameLen).toString("utf8");
-    offset += 46 + nameLen + extraLen + commentLen;
-    if (!name.endsWith("/")) entries.push({ name, method, compressedSize, uncompressedSize, localHeaderOffset });
-  }
-  return entries;
-}
-
-/** Decompresses a single ZIP entry with a strict maximum expanded-size budget. */
-export function extractZipEntry(zip: Uint8Array, entry: ZipEntry, maxBytes = READ_BYTES): string | null {
-  const buf = Buffer.from(zip);
-  if (entry.localHeaderOffset + 30 > buf.length || buf.readUInt32LE(entry.localHeaderOffset) !== 0x04034b50) return null;
-  const localNameLen = buf.readUInt16LE(entry.localHeaderOffset + 26);
-  const localExtraLen = buf.readUInt16LE(entry.localHeaderOffset + 28);
-  const dataStart = entry.localHeaderOffset + 30 + localNameLen + localExtraLen;
-  if (dataStart + entry.compressedSize > buf.length) return null;
-  const slice = buf.subarray(dataStart, dataStart + entry.compressedSize);
-  try {
-    if (entry.method === 0) {
-      if (slice.length > maxBytes) return null;
-      return slice.toString("utf8");
-    }
-    if (entry.method === 8) {
-      const inflated = inflateRawSync(slice, { maxOutputLength: maxBytes });
-      return inflated.toString("utf8");
-    }
-    return null;
-  } catch {
-    return null;
-  }
 }
 
 type AppTool<Input extends z.ZodRawShape = z.ZodRawShape> = {
@@ -424,6 +369,33 @@ const ON = {
 };
 
 const DRIVE = "https://www.googleapis.com/drive/v3";
+const DRIVE_PROBE = `${DRIVE}/files?pageSize=1&fields=files(id)`;
+class DriveProblem extends Told {}
+
+async function refusal(response: Response, name: string, url: string): Promise<Told> {
+  const { error } = await response.json().catch(() => ({})) as { error?: { message?: string; errors?: { reason?: string }[]; details?: { reason?: string; metadata?: { consumer?: string } }[] } };
+  const reasons = [...(error?.errors ?? []), ...(error?.details ?? [])].map((e) => e.reason ?? "").filter(Boolean);
+  const message = error?.message ?? response.statusText;
+  if (name === CONNECTIONS.drive.name && response.status === 403 && (reasons.some((r) => r === "accessNotConfigured" || r === "SERVICE_DISABLED") || /(?:Drive|Sheets) API.*(?:has not been used|disabled)/i.test(message))) {
+    const project = error?.details?.find((d) => d.metadata?.consumer)?.metadata?.consumer?.match(/^projects\/(\d+)$/)?.[1] ?? message.match(/project (\d+)/i)?.[1];
+    const owner = `Ask the owner of the Sidebots Google Cloud project${project ? ` ${project}` : ""}`;
+    if (url.startsWith("https://sheets.googleapis.com/")) return new Told(`${owner} to enable sheets.googleapis.com and retry.`, 403, reasons);
+    return new DriveProblem(`The Google Drive API is disabled. ${owner} to enable drive.googleapis.com, wait a few minutes and retry.`, 403, reasons);
+  }
+  return new Told(`${name} refused that: ${message}`, response.status, reasons);
+}
+
+async function probeDrive(request: typeof fetch, access: string) {
+  try {
+    const response = await request(DRIVE_PROBE, { headers: { Authorization: `Bearer ${access}` }, signal: AbortSignal.timeout(GRANT_MS), redirect: "error" });
+    if (!response.ok) throw await refusal(response, CONNECTIONS.drive.name, DRIVE_PROBE);
+    if (!Array.isArray((await response.json())?.files)) throw new Error();
+  } catch (error) {
+    if (error instanceof DriveProblem) throw error;
+    throw new Told("Google Drive couldn't list files. Check access and try connecting again.");
+  }
+}
+
 const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3";
 const FILE_CHARS = 40_000;
 type DriveFile = { id: string; name?: string; mimeType?: string; modifiedTime?: string; webViewLink?: string; owners?: { displayName?: string; emailAddress?: string }[]; shortcutDetails?: { targetId?: string } };
@@ -883,6 +855,58 @@ const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scope
           }
         },
       }),
+      define({
+        name: "drive_edit_sheet",
+        description: "Ask to edit literal cells on one tab of a native Google Sheet already authorized for Sidebots. Use exact raw values from the sheet. Cannot edit arbitrary Drive files, formulas or rich text. For local .xlsx use workbook_read and workbook_edit.",
+        input: { id: z.string().regex(/^[a-zA-Z0-9_-]+$/), ...editCells, ...ACCOUNT },
+        run: async ({ id, sheet, changes }, call, { account, canWriteDrive, ask, signal }) => {
+          if (!canWriteDrive) throw new Told("Reconnect Google Drive with drive.file access to edit authorized spreadsheets.");
+          const meta = () => call<DriveFile & { version?: string; isAppAuthorized?: boolean; capabilities?: { canEdit?: boolean } }>(
+            `${DRIVE}/files/${id}?${new URLSearchParams({ fields: "id,name,mimeType,version,isAppAuthorized,capabilities(canEdit)", ...EVERY_DRIVE })}`,
+          );
+          const file = await meta();
+          if (file.id !== id || file.mimeType !== KINDS.sheet[1] || !file.version || !file.isAppAuthorized || !file.capabilities?.canEdit) {
+            throw new Told("Only editable native Google Sheets already authorized for Sidebots can be changed. Drive search access alone is read-only.");
+          }
+          const at = `https://sheets.googleapis.com/v4/spreadsheets/${id}`;
+          const query = new URLSearchParams({ fields: "sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values(userEnteredValue,textFormatRuns,chipRuns))))" });
+          const targets = changes.map(({ cell }) => ({ rowIndex: row(cell) - 1, columnIndex: column(cell) - 1 }));
+          for (const { cell } of changes) query.append("ranges", `'${sheet.replaceAll("'", "''")}'!${cell}`);
+          type Cell = { userEnteredValue?: { stringValue?: string; numberValue?: number; boolValue?: boolean; formulaValue?: string }; textFormatRuns?: unknown[]; chipRuns?: unknown[] };
+          type Grid = { startRow?: number; startColumn?: number; rowData?: { values?: Cell[] }[] };
+          const inspect = async (field: "expected" | "value") => {
+            const { sheets } = await call<{ sheets: { properties: { sheetId: number; title: string }; data: Grid[] }[] }>(`${at}?${query}`);
+            const tab = sheets.find((s) => s.properties.title === sheet);
+            if (!tab || !Number.isInteger(tab.properties.sheetId)) throw new Told("Couldn't verify that tab.");
+            for (const [i, { rowIndex, columnIndex }] of targets.entries()) {
+              const data = tab.data.find((d) => (d.startRow ?? 0) === rowIndex && (d.startColumn ?? 0) === columnIndex);
+              const c = data?.rowData?.[0]?.values?.[0];
+              const v = c?.userEnteredValue;
+              const literal = v ? v.stringValue ?? v.numberValue ?? v.boolValue : null;
+              if (!data || c?.textFormatRuns?.length || c?.chipRuns?.length || literal !== changes[i][field]) throw new Told(`Couldn't verify ${changes[i].cell}. Check its raw value, formulas and formatting.`);
+            }
+            return tab.properties.sheetId;
+          };
+          const sheetId = await inspect("expected");
+          if (!ask || !account) throw new Told("Approval is required.");
+          const answer = await ask(cellQuestion("Google Sheets", file.name ?? id, { sheet, changes }, [["Account", account], ["File ID", id]]));
+          if (!answer.allowed) return answer.words;
+          signal?.throwIfAborted();
+          const latest = await meta();
+          if (!latest.isAppAuthorized || !latest.capabilities?.canEdit || latest.version !== file.version || (await inspect("expected")) !== sheetId) throw new Told("The sheet changed. Read it again.");
+          const requests = changes.map(({ value }, i) => {
+            const userEnteredValue = typeof value === "string" ? { stringValue: value } : typeof value === "boolean" ? { boolValue: value } : { numberValue: value };
+            return { updateCells: { start: { sheetId, ...targets[i] }, rows: [{ values: [{ userEnteredValue }] }], fields: "userEnteredValue" } };
+          });
+          try {
+            await call(`${at}:batchUpdate`, { method: "POST", body: { requests } });
+            if ((await inspect("value")) !== sheetId) throw new Error("Tab changed.");
+          } catch (error) {
+            throw new Told(`Could not confirm the edit. Check the sheet before retrying. ${error instanceof Error ? error.message : ""}`);
+          }
+          return `Saved and verified ${file.name ?? id}, ${sheet}: ${changes.map((c) => c.cell).join(", ")}.`;
+        },
+      }),
     ],
   },
   notion: { maker: "notion", multiAccount: false, scopes: [], tools: [], server: NOTION },
@@ -892,7 +916,7 @@ const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scope
 type SignedIn = OAuthConnection | ServerId;
 
 const isOAuth = (connection: Connection): connection is OAuthConnection => CONNECTIONS[connection].kind === "oauth";
-const isLocal = (connection: Connection): connection is LocalConnection => CONNECTIONS[connection].kind === "local";
+const isLocal = (connection: Connection): connection is LocalConnection | "workbook" => CONNECTIONS[connection].kind === "local";
 
 /** Fresh sign-ins require all requested scopes; existing token renewals accept minimum scopes so prior logins keep working. */
 function allowsAll(connection: OAuthConnection, granted: Granted, strict = false): boolean {
@@ -907,6 +931,7 @@ function allowsAll(connection: OAuthConnection, granted: Granted, strict = false
 
 export const CONNECTION_TOOLS: { name: string; description: string; checked?: "acts"; input: z.ZodRawShape; connection: Connection }[] = [
   ...(Object.keys(APPS) as OAuthConnection[]).flatMap((connection) => APPS[connection].tools.map((tool) => ({ ...tool, connection }))),
+  ...WORKBOOK_TOOLS,
   ...APPLE_TOOLS.map(({ name, description, checked, input, connection }) => ({ name, description, checked, input, connection })),
 ];
 
@@ -929,7 +954,7 @@ export function createConnections(
 ) {
   const signIns = new Map<string, { state: string; device?: string; client: string; redirect: string; verifier: string; until: number; issuer: string; namesIssuer: boolean; granter: Granter }>();
   const localGen = new Map<string, number>();
-  const tokens = new Map<string, { token: string; until: number }>();
+  const tokens = new Map<string, { token: string; until: number; canWriteDrive: boolean }>();
   const renewals = new Map<string, Promise<string>>();
   const reach = local.reach ?? reachPublic;
   const signInKey = (personId: string, connection: ConnectionId) => `${personId} ${connection}`;
@@ -983,17 +1008,17 @@ export function createConnections(
     return {
       connection,
       name: meta.name,
-      allows: meta.allows,
+      allows: connection === "workbook" && kept.length ? `Selected “${kept[0].account}”. Turn off to revoke access, then turn on to choose another file.` : meta.allows,
       logo: meta.logo,
       kind: meta.kind,
       account: kept[0]?.account ?? null,
-      accounts: kept.map(({ account }) => ({ account })),
+      accounts: kept.map(({ account, problem }) => ({ account, ...(problem && { problem }) })),
       available,
     };
   };
 
   const hold = (personId: string, connection: ConnectionId, account: string, granted: Granted) => {
-    tokens.set(tokenKey(personId, connection, account), { token: granted.access_token, until: now() + (granted.expires_in ?? Infinity) * 1000 - FRESH_MS });
+    tokens.set(tokenKey(personId, connection, account), { token: granted.access_token, canWriteDrive: connection === "drive" && allowsAll("drive", granted, true), until: now() + (granted.expires_in ?? Infinity) * 1000 - FRESH_MS });
     return granted.access_token;
   };
 
@@ -1034,7 +1059,7 @@ export function createConnections(
     if (latest && (latest.token !== kept.token || (latest.grant ?? "") !== (kept.grant ?? ""))) return inHand(personId, connection, latest.account) ?? renewed(personId, connection, latest);
     if (!latest) throw new Told(`${name} (${kept.account}) was removed. ${connect}`);
     if (!("error" in granted) && (isServer(connection) || allowsAll(connection, granted, false))) {
-      if (granted.refresh_token && granted.refresh_token !== kept.token) store.setConnection(personId, connection, { ...kept, token: granted.refresh_token });
+      if (granted.refresh_token && granted.refresh_token !== kept.token) store.setConnection(personId, connection, { ...latest, token: granted.refresh_token });
       return hold(personId, connection, kept.account, granted);
     }
     // What a server the person added says in its own words stays out of the chat, since anyone can run one.
@@ -1060,6 +1085,13 @@ export function createConnections(
     return renewal;
   }
 
+  const checkedDrive = new Map<string, number>();
+  function driveStatus(personId: string, kept: Kept, problem?: string) {
+    const current = store.connection(personId, "drive", kept.account);
+    if (!current || current.grant !== kept.grant || (!kept.grant && current.token !== kept.token)) return;
+    if (current.problem !== problem) store.setConnection(personId, "drive", { ...current, problem });
+  }
+
   async function callFor(personId: string, connection: OAuthConnection, signal?: AbortSignal, account?: string, checkAllowed?: () => string | null): Promise<Call> {
     const { name } = CONNECTIONS[connection];
     const kept = resolveAccount(personId, connection, account);
@@ -1067,7 +1099,9 @@ export function createConnections(
     return async <Said>(url: string, { method = "GET", body, rawBody, headers: extraHeaders, text, bytes }: CallRequest = {}) => {
       const denied = checkAllowed?.();
       if (denied) throw new Told(denied);
-      if (!store.connectionAccounts(personId, connection).some((each) => each.account.toLowerCase() === kept.account.toLowerCase())) {
+      signal?.throwIfAborted();
+      const current = store.connection(personId, connection, kept.account);
+      if (!current || (connection === "drive" && current.grant !== kept.grant)) {
         throw new Told(`${name} is no longer connected as ${kept.account}.`);
       }
       const response = await request(url, {
@@ -1080,19 +1114,27 @@ export function createConnections(
         },
         body: rawBody !== undefined ? rawBody : body === undefined ? undefined : JSON.stringify(body),
       });
-      if (bytes && response.ok) return (await bytesIn(response, DOWNLOAD_BYTES)) as Said;
-      if (text && response.ok) return (await wordsIn(response)) as Said;
-      const answered = (await response.json().catch((error) => {
-        if (response.ok && response.status !== 204 && method === "GET") throw error;
-        return {};
-      })) as Said & { error?: { message?: string; errors?: { reason?: string }[]; details?: { reason?: string }[] } };
       if (!response.ok) {
-        const reasons = [
-          ...(answered.error?.errors ?? []).map((e) => e.reason ?? ""),
-          ...(answered.error?.details ?? []).map((d) => d.reason ?? ""),
-        ].filter(Boolean);
-        throw new Told(`${name} refused that: ${answered.error?.message ?? response.statusText}`, response.status, reasons);
+        const error = await refusal(response, name, url);
+        if (connection === "drive") {
+          if (error instanceof DriveProblem) driveStatus(personId, kept, error.message);
+          if (response.status === 401) {
+            const key = tokenKey(personId, connection, kept.account);
+            if (tokens.get(key)?.token === held) tokens.delete(key);
+            const problem = "Google Drive rejected the sign-in. Retry or reconnect this account in Settings → Connections.";
+            driveStatus(personId, kept, problem);
+            throw new DriveProblem(problem);
+          }
+        }
+        throw error;
       }
+      if (connection === "drive" && url.startsWith(DRIVE) && current.problem) driveStatus(personId, kept);
+      if (bytes) return (await bytesIn(response, DOWNLOAD_BYTES)) as Said;
+      if (text) return (await wordsIn(response)) as Said;
+      const answered = (await response.json().catch((error) => {
+        if (response.status !== 204 && method === "GET") throw error;
+        return {};
+      })) as Said;
       return answered;
     };
   }
@@ -1199,6 +1241,21 @@ export function createConnections(
   }
 
   return {
+    async checkDrive(personId: string) {
+      await Promise.all(store.connectionAccounts(personId, "drive").map(async (kept) => {
+        const key = tokenKey(personId, "drive", kept.account);
+        if ((checkedDrive.get(key) ?? 0) > now()) return;
+        checkedDrive.set(key, now() + FRESH_MS);
+        try {
+          const access = await token(personId, "drive", kept.account);
+          await probeDrive(request, access);
+          driveStatus(personId, kept);
+        } catch (error) {
+          if (error instanceof DriveProblem) driveStatus(personId, kept, error.message);
+        }
+      }));
+    },
+
     list(personId: string): Connected[] {
       return [...(Object.keys(CONNECTIONS) as Connection[]), ...store.servers(personId).map(({ id }) => id)].map((connection) => listed(personId, connection));
     },
@@ -1251,12 +1308,16 @@ export function createConnections(
     async setLocal(personId: string, connection: Connection, enabled: boolean): Promise<Connected> {
       if (!isLocal(connection)) throw new Error(`${CONNECTIONS[connection].name} signs in with OAuth.`);
       const gen = bumpLocal(personId, connection);
+      let selected: Kept = { account: LOCAL_ACCOUNT, token: "local" };
       if (enabled) {
         if (!checkMac()) throw new Error(`${CONNECTIONS[connection].name} is only available on a Mac.`);
-        await probeLocalAccess(connection, runJxa, checkMac);
+        if (connection === "workbook") {
+          const path = await chooseWorkbook(runJxa);
+          selected = { account: basename(path), token: path, grant: randomUUID() };
+        } else await probeLocalAccess(connection, runJxa, checkMac);
         if (localGen.get(signInKey(personId, connection)) !== gen) return listed(personId, connection);
       }
-      store.setConnection(personId, connection, enabled ? { account: LOCAL_ACCOUNT, token: "local" } : null);
+      store.setConnection(personId, connection, enabled ? selected : null, undefined, true);
       return listed(personId, connection);
     },
 
@@ -1295,6 +1356,10 @@ export function createConnections(
         if (!code) throw new Error(`${name} didn't sign you in.`);
         granted = await grant(granter, { client_id: client, grant_type: "authorization_code", code, redirect_uri: pending.redirect, code_verifier: verifier });
         if (signIns.get(id) !== pending || pending.until <= now()) throw new Error(expired);
+        if (connection === "drive" && !("error" in granted) && granted.refresh_token && allowsAll(connection, granted, true)) {
+          await probeDrive(request, granted.access_token);
+          if (signIns.get(id) !== pending || pending.until <= now()) throw new Error(expired);
+        }
         if ("error" in granted) {
           forgetRejectedClient(personId, connection, client, granted.error, issuer);
           throw new Error(`${name} couldn't complete sign-in. Please try again.`);
@@ -1577,6 +1642,21 @@ export function createConnections(
     },
 
     async use(personId: string, toolName: string, input: unknown, context: ToolContext = {}): Promise<string> {
+      if (WORKBOOK_TOOLS.some((tool) => tool.name === toolName)) {
+        const kept = store.connection(personId, "workbook");
+        if (!checkMac() || !kept) return "Choose an Excel workbook on the Mac under Settings → Connections.";
+        const allowed = () => {
+          context.signal?.throwIfAborted();
+          const denied = context.checkAllowed?.();
+          if (denied || store.connection(personId, "workbook")?.grant !== kept.grant) throw new Error(denied ?? "The workbook selection changed. Read it again.");
+        };
+        try {
+          allowed();
+          return await useWorkbook(kept.token, toolName, input, allowed, context.ask);
+        } catch (error) {
+          return `Excel workbook: ${error instanceof Error ? error.message : String(error)}`;
+        }
+      }
       const appleTool = APPLE_TOOLS.find((each) => each.name === toolName);
       if (appleTool) {
         const meta = CONNECTIONS[appleTool.connection];
@@ -1595,10 +1675,21 @@ export function createConnections(
       const { name } = CONNECTIONS[entry.connection];
       const requestedAccount = input && typeof input === "object" && "account" in input && typeof (input as { account?: unknown }).account === "string" ? (input as { account: string }).account : undefined;
       try {
-        const call = await callFor(personId, entry.connection, context.signal, requestedAccount, context.checkAllowed);
-        return await entry.tool.run(input as never, call, { ...context, extractPdf: local.extractPdf ?? context.extractPdf });
+        const { account } = resolveAccount(personId, entry.connection, requestedAccount);
+        const call = await callFor(personId, entry.connection, context.signal, account, context.checkAllowed);
+        const given = toolName === "drive_edit_sheet" ? z.strictObject(entry.tool.input).parse(input) : input;
+        return await entry.tool.run(given as never, call, {
+          ...context, account,
+          canWriteDrive: tokens.get(tokenKey(personId, entry.connection, account))?.canWriteDrive,
+          extractPdf: local.extractPdf ?? context.extractPdf,
+        });
       } catch (error) {
-        return error instanceof Told ? error.message : `${name} couldn't be reached: ${error instanceof Error ? error.message : String(error)}`;
+        const words = error instanceof Told ? error.message : `${name} couldn't be reached: ${error instanceof Error ? error.message : String(error)}`;
+        if (entry.connection === "drive" && !context.signal?.aborted) {
+          if (error instanceof DriveProblem) context.notify?.(error.message);
+          else if (toolName === "drive_search") context.notify?.("Google Drive search failed. Results from other apps may be incomplete. Retry or check Settings → Connections.");
+        }
+        return words;
       }
     },
   };

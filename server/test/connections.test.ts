@@ -576,3 +576,101 @@ test("a check for mail with no answer finds the last mail of each thread the per
   let allowed = true;
   await assert.rejects(() => unanswered(3, first.check, () => ((allowed = !allowed) ? "Not allowed." : null)), /Not allowed/);
 });
+
+test("Drive probes a live files list before saving a grant, rejects disabled APIs and respects cancellation during the probe", async () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-drive-")));
+  const { id } = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
+  const account = "alex@example.com";
+  let status = "disabled";
+  const connections = createConnections(store, { google: "test.apps.googleusercontent.com" }, async (url, init) => {
+    if (String(url).endsWith("/token")) return Response.json({
+      access_token: "new", refresh_token: "new-lasting", scope: EVERYTHING,
+      id_token: `x.${Buffer.from(JSON.stringify({ email: account })).toString("base64url")}.x`,
+    });
+    assert.equal(new URL(String(url)).pathname, "/drive/v3/files");
+    assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer new");
+    if (status === "disabled") return Response.json({ error: { details: [{ reason: "SERVICE_DISABLED", metadata: { consumer: "projects/12345" } }] } }, { status: 403 });
+    if (status === "cancel") connections.remove(id, "drive");
+    return Response.json({ files: [] });
+  });
+  const signIn = () => {
+    const { url, redirect } = connections.signIn(id, "drive");
+    const page = new URL(url);
+    assert.equal(page.searchParams.get("scope"), "openid email https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file");
+    return connections.finish(id, "drive", `${redirect}?code=test&state=${page.searchParams.get("state")}`);
+  };
+  await assert.rejects(signIn(), /project 12345 to enable drive.googleapis.com/);
+  assert.equal(connections.account(id, "drive"), null);
+  store.setConnection(id, "drive", { account, token: "old" });
+  await assert.rejects(signIn(), /disabled/);
+  assert.equal(store.connection(id, "drive")?.token, "old");
+  status = "cancel";
+  await assert.rejects(signIn(), /run out/);
+  assert.equal(connections.account(id, "drive"), null);
+  status = "ready";
+  assert.equal((await signIn()).account, account);
+  assert.equal(store.connection(id, "drive")?.token, "new-lasting");
+});
+
+test("an existing disabled Drive grant is flagged per account, recovers on success and stays connected for file-specific errors", async () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-drive-")));
+  const { id } = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
+  for (const token of ["one", "two"]) store.setConnection(id, "drive", { account: token, token });
+  let reason = "accessNotConfigured";
+  const connections = createConnections(store, {}, async (url, init) => {
+    if (String(url).endsWith("/token")) return Response.json({ access_token: new URLSearchParams(String(init?.body)).get("refresh_token"), scope: EVERYTHING });
+    if (reason && new Headers(init?.headers).get("Authorization") === "Bearer one") return Response.json({ error: { errors: [{ reason }] } }, { status: 403 });
+    return Response.json({ files: [] });
+  });
+  const accounts = () => connections.list(id).find((c) => c.connection === "drive")!.accounts;
+  await connections.checkDrive(id);
+  assert.match(accounts()[0].problem!, /enable drive.googleapis.com/);
+  assert.equal(accounts()[1].problem, undefined);
+  reason = "";
+  assert.equal(await connections.use(id, "drive_search", {}), "No files match.");
+  assert.equal(accounts()[0].problem, undefined);
+  reason = "insufficientFilePermissions";
+  await connections.use(id, "drive_read", { id: "a" });
+  assert.equal(accounts()[0].problem, undefined);
+  assert.equal(accounts().length, 2);
+});
+
+test("native Sheets edits require app authorization, unchanged version and explicit approval, write only userEnteredValue and verify it", async () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-drive-")));
+  const { id } = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
+  store.setConnection(id, "drive", { account: "me", token: "lasting" });
+  const file = { id: "d1", name: "Budget", mimeType: "application/vnd.google-apps.spreadsheet", isAppAuthorized: false, capabilities: { canEdit: true }, version: "1" };
+  const input = { id: file.id, sheet: "Jan's", changes: [{ cell: "B3", expected: 12, value: "=literal" }] };
+  const writes: unknown[] = [];
+  let saved = false;
+  const connections = createConnections(store, {}, async (url, init) => {
+    if (String(url).endsWith("/token")) return Response.json({ access_token: "one", scope: EVERYTHING });
+    if (String(url).includes("/drive/v3/")) return Response.json(file);
+    if (init?.method === "POST") {
+      assert.equal(String(url), "https://sheets.googleapis.com/v4/spreadsheets/d1:batchUpdate");
+      writes.push(JSON.parse(String(init.body)));
+      return Response.json({});
+    }
+    assert.equal(new URL(String(url)).searchParams.get("ranges"), "'Jan''s'!B3");
+    const userEnteredValue = saved && writes.length > 1 ? { stringValue: "=literal" } : { numberValue: 12 };
+    return Response.json({ sheets: [{ properties: { title: input.sheet, sheetId: 0 }, data: [{ startRow: 2, startColumn: 1, rowData: [{ values: [{ userEnteredValue }] }] }] }] });
+  });
+  const yes = async () => ({ allowed: true } as const);
+  const edit = () => connections.use(id, "drive_edit_sheet", input, { ask: yes });
+  assert.match(await edit(), /already authorized/);
+  file.isAppAuthorized = true;
+  assert.match(await connections.use(id, "drive_edit_sheet", input), /Approval/);
+  assert.match(await connections.use(id, "drive_edit_sheet", input, { ask: async (question) => {
+    assert.deepEqual(question.facts.slice(0, 2), [["Account", "me"], ["File ID", "d1"]]);
+    file.version = "2";
+    return yes();
+  } }), /sheet changed/);
+  assert.equal(writes.length, 0);
+  assert.match(await edit(), /Could not confirm/);
+  saved = true;
+  assert.match(await edit(), /Saved and verified/);
+  assert.deepEqual(writes[1], { requests: [{ updateCells: { start: { sheetId: 0, rowIndex: 2, columnIndex: 1 }, rows: [{ values: [{ userEnteredValue: { stringValue: "=literal" } }] }], fields: "userEnteredValue" } }] });
+  const legacy = setup(undefined, EVERYTHING.replace(" https://www.googleapis.com/auth/drive.file", ""));
+  assert.match(await legacy.use("drive_edit_sheet", input), /Reconnect/);
+  assert.equal(legacy.sent.length, 0);
+});

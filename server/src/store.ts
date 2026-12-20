@@ -27,6 +27,7 @@ export type Kept = {
   token: string;
   client?: string;
   grant?: string;
+  problem?: string;
   /** Where the token is renewed and what it is for, for a server the person added. */
   auth?: { token: string; resource: string };
   /** There when the app gave no token that outlasts the one it is asked with: `token` is that one, good until this time, or until the app refuses it when null. */
@@ -833,7 +834,7 @@ export function openStore(home: string, key?: Key) {
       const all = connectionsFile.read();
       const theirs = { ...all[personId] };
       const existing = listKept(theirs[connection]);
-      const before = existing.map((each) => `${each.account}\0${each.grant ?? ""}`).join("\n");
+      const before = existing.map((each) => `${each.account}\0${each.grant ?? ""}\0${each.problem ?? ""}`).join("\n");
       let next: Kept[];
       if (kept === null) {
         next = account ? existing.filter((each) => each.account.toLowerCase() !== account.toLowerCase()) : [];
@@ -847,7 +848,7 @@ export function openStore(home: string, key?: Key) {
       else theirs[connection] = next.length === 1 ? next[0] : next;
       all[personId] = theirs;
       connectionsFile.write(all);
-      const after = next.map((each) => `${each.account}\0${each.grant ?? ""}`).join("\n");
+      const after = next.map((each) => `${each.account}\0${each.grant ?? ""}\0${each.problem ?? ""}`).join("\n");
       if (after !== before) changed({ person_id: personId, connections: true });
     },
 

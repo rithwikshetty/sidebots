@@ -94,7 +94,7 @@ export type Turn = {
   /** Asks the person to connect one of their apps, with a card that takes them through its sign-in, and waits for them. Answers in words the agent reads. */
   connect: (connection: Connection, options?: { addAccount?: boolean; reconnect?: boolean }) => Promise<string>;
   /** Uses a tool of one of the person's connections as them. Answers in words the agent reads. */
-  useConnection: (tool: string, input: unknown) => Promise<string>;
+  useConnection: (tool: string, input: unknown, withdrawn?: AbortSignal) => Promise<string>;
   /** The tool servers of the person's connections, each at the gateway on this computer with a pass that lasts the turn. A provider reads each server's tools and uses them itself. */
   servers: () => Promise<Servers>;
   /** Server-backed connections currently both connected and allowed for this agent, mapped to what changes with their sign-in (checked synchronously without token renewal). */
@@ -209,13 +209,15 @@ export function runtimeInstructions(
 ): string {
   const allowed = agent.allowed_connections ?? null;
   const visible = connected.filter((each) => (allowed === null || allowed.includes(each.connection)) && each.available !== false);
-  const label = (each: Connected) => (each.accounts.length > 1 ? `${each.name} (${each.accounts.map((a) => a.account).join(", ")})` : each.name);
-  const on = visible.filter((each) => each.account !== null).map(label);
+  const label = (each: Connected) => (each.accounts.length > 1 ? `${each.name} (${each.accounts.filter((a) => !a.problem).map((a) => a.account).join(", ")})` : each.name);
+  const on = visible.filter((each) => each.account !== null && each.accounts.some((a) => !a.problem)).map(label);
+  const problems = visible.flatMap((each) => each.accounts.flatMap((a) => a.problem ? [`${each.name} (${a.account}) failed. ${a.problem} Tell the person if this affects the task.`] : []));
   const offOAuth = visible.filter((each) => each.account === null && each.kind === "oauth").map((each) => each.name);
   const offLocal = visible.filter((each) => each.account === null && each.kind === "local").map((each) => each.name);
   const added = visible.filter((each) => each.kind === "server");
   const offServers = added.filter((each) => each.account === null).map((each) => each.name);
   const apps = [
+    ...problems,
     on.length ? `Connected apps: ${on.join(", ")}.` : "Connected apps: none yet.",
     offOAuth.length ? `Not connected yet: ${offOAuth.join(", ")}.` : "",
     offLocal.length ? `Available on this Mac (turn on in Settings → Connections): ${offLocal.join(", ")}.` : "",
@@ -447,7 +449,7 @@ export function toolsFor(turn: Turn): Tool[] {
       run: ({ app, add_account, reconnect }) => turn.connect(app, { addAccount: add_account, reconnect }),
     }),
     ...(turn.browser ? browserTools(turn.browser) : []),
-    ...CONNECTION_TOOLS.map(({ name, description, checked, input }) => define({ name, description, checked, input, run: (given) => turn.useConnection(name, given) })),
+    ...CONNECTION_TOOLS.map(({ name, description, checked, input }) => define({ name, description, checked, input, run: (given, withdrawn) => turn.useConnection(name, given, withdrawn) })),
     ...(sendUpdate
       ? [
           define({
@@ -1166,6 +1168,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           const parsed = new Date(/^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed}T09:00` : trimmed);
           return Number.isNaN(parsed.getTime()) ? null : parsed.getTime();
         };
+        const notices = new Set<string>();
         const served = connections.serve(person.id, () => (store.agent(agent.id) ?? agent).allowed_connections);
         const result = await driver.runTurn({
           prompt,
@@ -1408,18 +1411,26 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
               return already ? `${name} is already turned on.` : `${name} runs locally on this Mac. Ask ${person.name} to turn it on under Settings → Connections.`;
             }
             const already = connections.account(person.id, connection);
-            if (already && !options?.addAccount && !options?.reconnect) return `${name} is already connected, as ${already}.`;
+            if (already && !options?.addAccount && !options?.reconnect) {
+              const problem = store.connection(person.id, connection, already)?.problem;
+              return problem ?? `${name} is already connected, as ${already}.`;
+            }
             const title = options?.reconnect ? `Reconnect ${name}` : already && connections.isMultiAccount(connection) ? `Add ${name} account` : `Connect ${name}`;
             const answer = await ask({ kind: "connection", connection, title, what: allows, facts: [], detail: "" }, stop.signal);
             return answer.allowed ? `${name} is connected, as ${connections.accounts(person.id, connection).join(", ")}. You and ${person.name}'s other agents can use it from now on. If you have no tools of its yet, they reach you on your next turn: tell ${person.name} it is connected, and to ask again.` : answer.words;
           },
-          useConnection: async (tool, input) => {
+          useConnection: async (tool, input, withdrawn = stop.signal) => {
             const meta = CONNECTION_TOOLS.find((each) => each.name === tool);
             if (meta && !allowsCurrent(meta.connection)) return deniedMessage(meta.connection);
             const effective = meta && input && typeof input === "object" ? withPinnedAccount(meta.connection, input as Record<string, unknown>) : input;
             return connections.use(person.id, tool, effective, {
               agentHome: store.agentHome(agent.id),
-              signal: stop.signal,
+              signal: AbortSignal.any([stop.signal, withdrawn]),
+              ask: (question) => ask(question, withdrawn),
+              notify: (words) => {
+                if (!notices.has(words)) store.addMessage(agent.id, "sidebots", redact(words), "done");
+                notices.add(words);
+              },
               checkAllowed: meta ? () => (allowsCurrent(meta.connection) ? null : deniedMessage(meta.connection)) : undefined,
             });
           },

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Connected, Connection } from "../../server/src/contract.ts";
 import { removeConnectionConfirmation } from "../confirmations.ts";
-import { connectedAs, connectionGroups, startingAccess, takesAccounts, withAccess } from "../connections.ts";
+import { connectedAs, connectionGroups, connectionProblem, startingAccess, takesAccounts, withAccess } from "../connections.ts";
 
 const connected = (connection: Connection, account: string | null): Connected => ({ connection, name: connection, allows: "", logo: { path: "", color: null }, kind: "oauth", account, accounts: account ? [{ account }] : [] });
 
@@ -33,4 +33,11 @@ test("each account of an app is named, with the first as the default when there 
   assert.deepEqual(connectedAs(connected("gmail", null)), []);
   assert.deepEqual(connectedAs(connected("gmail", "me@example.com")), [{ account: "me@example.com", words: "Connected as me@example.com", remove: "Remove gmail" }]);
   assert.deepEqual(connectedAs({ ...connected("gmail", "a@example.com"), accounts: [{ account: "a@example.com" }, { account: "b@example.com" }] }).map((each) => [each.words, each.remove]), [["a@example.com · Default", "Remove a@example.com from gmail"], ["b@example.com", "Remove b@example.com from gmail"]]);
+});
+
+test("a failed Drive account shows how to fix access in both clients", () => {
+  const drive = connected("drive", "me@example.com");
+  drive.accounts[0].problem = "Enable drive.googleapis.com";
+  assert.equal(connectionProblem(drive), "me@example.com · Enable drive.googleapis.com");
+  assert.doesNotMatch(connectedAs(drive)[0].words, /Connected as/);
 });
