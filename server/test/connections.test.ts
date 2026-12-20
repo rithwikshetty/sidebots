@@ -674,3 +674,75 @@ test("native Sheets edits require app authorization, unchanged version and expli
   assert.match(await legacy.use("drive_edit_sheet", input), /Reconnect/);
   assert.equal(legacy.sent.length, 0);
 });
+
+test("a Drive probe flags a rejected token, renews on retry and ignores a late 401 for an older token", async () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-drive-")));
+  const { id } = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
+  store.setConnection(id, "drive", { account: "me", token: "refresh" });
+  const pending = Promise.withResolvers<Response>();
+  const probing = Promise.withResolvers<void>();
+  let now = 0;
+  let renewals = 0;
+  const connections = createConnections(store, {}, async (url, init) => {
+    if (String(url).endsWith("/token")) return Response.json({ access_token: String(++renewals), scope: EVERYTHING, expires_in: 3600 });
+    const auth = new Headers(init?.headers).get("Authorization");
+    if (auth === "Bearer 1") return new Response(null, { status: 401 });
+    if (auth === "Bearer 2" && new URL(String(url)).searchParams.get("pageSize") === "1") {
+      probing.resolve();
+      return pending.promise;
+    }
+    return Response.json({ files: [] });
+  }, () => now);
+  const issue = () => connections.list(id).find((c) => c.connection === "drive")!.accounts[0].problem;
+  await connections.checkDrive(id);
+  assert.match(issue()!, /reconnect this account/);
+  assert.equal(await connections.use(id, "drive_search", {}), "No files match.");
+  assert.equal(issue(), undefined);
+  now += 180_000;
+  const check = connections.checkDrive(id);
+  await probing.promise;
+  now += 3_600_000;
+  assert.equal(await connections.use(id, "drive_search", {}), "No files match.");
+  pending.resolve(new Response(null, { status: 401 }));
+  await check;
+  assert.equal(issue(), undefined);
+  assert.equal(await connections.use(id, "drive_search", {}), "No files match.");
+  assert.equal(renewals, 3);
+});
+
+test("Sheets refuses generated cells before approval and on recheck, and returns typed literals on a mismatch", async () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sidebots-drive-")));
+  const { id } = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
+  store.setConnection(id, "drive", { account: "me", token: "lasting" });
+  let cell: object = {};
+  let writes = 0;
+  let asks = 0;
+  const connections = createConnections(store, {}, async (url, init) => {
+    if (String(url).endsWith("/token")) return Response.json({ access_token: "one", scope: EVERYTHING });
+    if (String(url).includes("/drive/v3/")) return Response.json({ id: "test", mimeType: "application/vnd.google-apps.spreadsheet", isAppAuthorized: true, capabilities: { canEdit: true }, version: "1" });
+    if (init?.method === "POST") writes++;
+    const fields = new URL(String(url)).searchParams.get("fields")!;
+    for (const field of ["effectiveValue", "pivotTable", "dataSourceTable", "dataSourceFormula"]) assert.ok(fields.includes(field));
+    return Response.json({ sheets: [{ properties: { sheetId: 0, title: "Tab" }, data: [{ rowData: [{ values: [cell] }] }] }] });
+  });
+  const edit = (duringApproval?: object) => connections.use(id, "drive_edit_sheet", {
+    id: "test", sheet: "Tab", changes: [{ cell: "A1", expected: null, value: 1 }],
+  }, { ask: async () => {
+    asks++;
+    if (duringApproval) cell = duringApproval;
+    return { allowed: true };
+  } });
+  const unsupported = [{ effectiveValue: { numberValue: 0 } }, { pivotTable: {} }, { dataSourceTable: {} }, { dataSourceFormula: {} }, { userEnteredValue: { formulaValue: "=1" } }];
+  for (cell of unsupported) assert.match(await edit(), /Couldn't verify A1/);
+  for (const [key, raw] of [["numberValue", 12.345], ["stringValue", "12.345"], ["boolValue", false]] as const) {
+    cell = { userEnteredValue: { [key]: raw }, effectiveValue: { [key]: raw } };
+    assert.ok((await edit()).includes(`Current raw value: ${JSON.stringify(raw)}.`));
+  }
+  assert.equal(asks, 0);
+  for (const generated of unsupported) {
+    cell = {};
+    assert.match(await edit(generated), /Couldn't verify A1/);
+  }
+  assert.equal(asks, unsupported.length);
+  assert.equal(writes, 0);
+});

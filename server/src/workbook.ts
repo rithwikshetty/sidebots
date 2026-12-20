@@ -85,7 +85,8 @@ function workbook(data: Buffer) {
     if (/<!DOCTYPE/i.test(source)) throw new Error("Unsupported XML.");
     return new DOMParser({ onError: onWarningStopParsing }).parseFromString(source, "application/xml");
   }
-  const sheets = Array.from(xml("xl/workbook.xml").getElementsByTagName("sheet"));
+  const book = xml("xl/workbook.xml");
+  const sheets = Array.from(book.getElementsByTagName("sheet"));
   const tabs = sheets.map((s) => s.getAttribute("name"));
   if (!tabs.length || tabs.includes(null) || new Set(tabs).size !== tabs.length) throw new Error("Invalid workbook tabs.");
   function tab(sheet: string) {
@@ -108,15 +109,18 @@ function workbook(data: Buffer) {
       if (matches.length > 1) throw new Error("Duplicate cell address.");
       return matches[0];
     }
-    function current(a: string) {
+    function current(a: string, editing = false) {
       const c = find(a);
       if (!c) return null;
       const f = c.getElementsByTagName("f")[0];
       if (f) return { formula: f.textContent };
       const v = c.getElementsByTagName("v")[0]?.textContent;
       switch (c.getAttribute("t")) {
-        case "inlineStr": return c.getElementsByTagName("is")[0]?.textContent ?? null;
-        case "s": return strings[Number(v)]?.textContent ?? null;
+        case "inlineStr": case "s": {
+          const text = c.getAttribute("t") === "s" ? strings[Number(v)] : c.getElementsByTagName("is")[0];
+          if (editing && (!text || Array.from(text.children).some((e) => e.tagName !== "t"))) throw new Error(`${a} has rich text, phonetic formatting or unsupported text.`);
+          return text?.textContent ?? null;
+        }
         case "b": return v === "1";
         case "n": case null: return v ? Number(v) : null;
         default: return { type: c.getAttribute("t"), raw: v };
@@ -124,14 +128,17 @@ function workbook(data: Buffer) {
     }
     function update({ changes }: Edit) {
       if (doc.getElementsByTagName("sheetProtection").length) throw new Error("The sheet is protected.");
+      const dimension = doc.getElementsByTagName("dimension")[0]?.getAttribute("ref");
+      function contains(range: string, a: string) {
+        const [start, end = start] = range.split(":");
+        return row(start) <= row(a) && row(a) <= row(end) && column(start) <= column(a) && column(a) <= column(end);
+      }
       const ranges = [...Array.from(doc.getElementsByTagName("mergeCell")), ...Array.from(doc.getElementsByTagName("f"))].flatMap((e) => e.getAttribute("ref") ?? []);
       for (const { cell: a, expected, value } of changes) {
         if (typeof value === "string" && /_x[0-9a-f]{4}_/i.test(value)) throw new Error("Excel escape sequences are unsupported.");
-        if (current(a) !== expected) throw new Error(`${a} changed or contains a formula or unsupported value. Read it again.`);
-        if (ranges.some((range) => {
-          const [start, end = start] = range.split(":");
-          return row(start) <= row(a) && row(a) <= row(end) && column(start) <= column(a) && column(a) <= column(end);
-        })) throw new Error(`${a} is merged or part of a formula range.`);
+        if (current(a, true) !== expected) throw new Error(`${a} changed or contains a formula or unsupported value. Read it again.`);
+        if (dimension && !contains(dimension, a)) throw new Error(`${a} is outside the worksheet's declared dimensions.`);
+        if (ranges.some((range) => contains(range, a))) throw new Error(`${a} is merged or part of a formula range.`);
         const line = rows.get(row(a));
         if (!line) throw new Error(`${a} needs a new row. Only existing rows can be edited.`);
         const make = (name: string): Element => doc.createElementNS(root.namespaceURI, name);
@@ -153,6 +160,17 @@ function workbook(data: Buffer) {
           c.setAttribute("t", typeof value === "boolean" ? "b" : "n");
           c.appendChild(make("v")).textContent = String(Number(value));
         }
+      }
+      const workbookRoot = book.documentElement!;
+      let calc = book.getElementsByTagName("calcPr")[0];
+      if (!calc) {
+        calc = book.createElementNS(workbookRoot.namespaceURI, "calcPr");
+        const afterCalc = ["oleSize", "customWorkbookViews", "pivotCaches", "smartTagPr", "smartTagTypes", "webPublishing", "fileRecoveryPr", "webPublishObjects", "extLst"];
+        workbookRoot.insertBefore(calc, Array.from(workbookRoot.children).find((e) => afterCalc.includes(e.tagName)) ?? null);
+      }
+      if (!["1", "true"].includes(calc.getAttribute("fullCalcOnLoad") ?? "")) {
+        calc.setAttribute("fullCalcOnLoad", "1");
+        parts["xl/workbook.xml"] = Buffer.from(new XMLSerializer().serializeToString(book));
       }
       parts[part] = Buffer.from(new XMLSerializer().serializeToString(doc));
       return Buffer.from(zipSync(parts, { level: 3 }));
@@ -208,7 +226,7 @@ export async function useWorkbook(path: string, tool: string, input: unknown, al
     } catch {
       throw new Error("Replaced the local file but could not verify it. Check the workbook before retrying.");
     }
-    return `Saved and verified ${file}, ${request.sheet}: ${request.changes.map((c) => c.cell).join(", ")} on this Mac. Cloud sync is unverified.`;
+    return `Saved and verified ${file}, ${request.sheet}: ${request.changes.map((c) => c.cell).join(", ")} on this Mac. Recalculation requested on open. Formula results and cloud sync are unverified.`;
   } finally {
     if (pending) unlinkSync(temp);
   }

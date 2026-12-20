@@ -22,12 +22,12 @@ const original = zipSync({
 });
 const yes: Ask = async () => ({ allowed: true });
 
-async function setup() {
+async function setup(bytes = original) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "sidebots-workbook-")));
   const store = openStore(join(dir, "store"));
   const { id } = store.addPerson({ name: "Alex", provider: "claude", configDir: "/config/alex" });
   const path = join(dir, "Budget.xlsx");
-  writeFileSync(path, original);
+  writeFileSync(path, bytes);
   const connections = createConnections(store, {}, async () => { throw new Error("Unexpected network"); }, Date.now, {
     isMac: () => true, runJxa: async () => JSON.stringify(path),
   });
@@ -54,12 +54,13 @@ test("a selected Excel file is edited and read back in place preserving tab rela
     assert.match(q.detail, /B2 +12 → 42/);
     return { allowed: true };
   });
-  assert.match(answer, /Saved and verified/);
+  assert.match(answer, /Saved and verified.*Formula results and cloud sync are unverified/);
   const after = JSON.parse(await read());
   assert.notEqual(before.version, after.version);
   assert.deepEqual(after.values, { A2: "=A&B <pending>", B2: 42, C2: true, D2: { formula: "B2*2" } });
   const parts = unzipSync(readFileSync(path));
-  for (const [name, data] of Object.entries(unzipSync(original))) if (name !== part) assert.deepEqual(parts[name], data);
+  for (const [name, data] of Object.entries(unzipSync(original))) if (name !== part && name !== "xl/workbook.xml") assert.deepEqual(parts[name], data);
+  assert.match(Buffer.from(parts["xl/workbook.xml"]).toString(), /<calcPr fullCalcOnLoad="1"/);
   assert.match(Buffer.from(parts[part]).toString(), /r="B2" s="8".*<v>42<\/v>.*<mergeCell ref="E2:F2"/);
   assert.match(await edit({}, yes), /changed/);
 });
@@ -94,4 +95,41 @@ test("a sync change during approval or a symlink substitution cannot redirect an
   await assert.rejects(select(true), /without links/);
   assert.match(await edit({}, yes), /without links/);
   assert.deepEqual(new Uint8Array(readFileSync(other)), original);
+});
+
+test("shared and inline rich text or phonetics are never flattened by editing", async () => {
+  let asks = 0;
+  for (const text of ['<r><rPr><b/></rPr><t>Paid</t></r>', '<t>Paid</t><rPh sb="0" eb="4"><t>Read</t></rPh>', '<t>Paid</t><phoneticPr fontId="1"/>']) {
+    const parts = unzipSync(original);
+    parts["xl/sharedStrings.xml"] = Buffer.from(`<sst xmlns="${ns}"><si>${text}</si></sst>`);
+    parts[part] = Buffer.from(Buffer.from(parts[part]).toString().replace('<c r="D2">', `<c r="C2" t="inlineStr"><is>${text}</is></c><c r="D2">`));
+    const bytes = zipSync(parts);
+    const { edit, before, path } = await setup(bytes);
+    for (const cell of ["A2", "C2"]) {
+      assert.match(await edit({ changes: [{ cell, expected: before.values[cell], value: "Other" }] }, async () => {
+        asks++;
+        return { allowed: true };
+      }), /rich text/);
+    }
+    assert.deepEqual(new Uint8Array(readFileSync(path)), bytes);
+  }
+  assert.equal(asks, 0);
+});
+
+test("Excel keeps insertions within declared dimensions and requests a full recalculation without changing manual settings", async () => {
+  const parts = unzipSync(original);
+  parts[part] = Buffer.from(Buffer.from(parts[part]).toString().replace("<sheetData>", '<dimension ref="A2:D2"/><sheetData>'));
+  parts["xl/workbook.xml"] = Buffer.from(Buffer.from(parts["xl/workbook.xml"]).toString().replace("</workbook>", '<calcPr calcMode="manual" fullCalcOnLoad="0"/></workbook>'));
+  const { edit, path } = await setup(zipSync(parts));
+  let asks = 0;
+  const insert = (cell: string) => edit({ changes: [{ cell, expected: null, value: 1 }] }, async () => {
+    asks++;
+    return { allowed: true };
+  });
+  assert.match(await insert("G2"), /outside the worksheet/);
+  assert.equal(asks, 0);
+  assert.match(await insert("C2"), /Saved and verified/);
+  const saved = unzipSync(readFileSync(path));
+  assert.match(Buffer.from(saved[part]).toString(), /dimension ref="A2:D2"/);
+  assert.match(Buffer.from(saved["xl/workbook.xml"]).toString(), /calcMode="manual" fullCalcOnLoad="1"/);
 });

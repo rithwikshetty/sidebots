@@ -373,6 +373,10 @@ const DRIVE_PROBE = `${DRIVE}/files?pageSize=1&fields=files(id)`;
 class DriveProblem extends Told {}
 
 async function refusal(response: Response, name: string, url: string): Promise<Told> {
+  if (name === CONNECTIONS.drive.name && response.status === 401) {
+    await response.body?.cancel().catch(() => undefined);
+    return new DriveProblem("Google Drive rejected the sign-in. Retry or reconnect this account in Settings → Connections.", 401);
+  }
   const { error } = await response.json().catch(() => ({})) as { error?: { message?: string; errors?: { reason?: string }[]; details?: { reason?: string; metadata?: { consumer?: string } }[] } };
   const reasons = [...(error?.errors ?? []), ...(error?.details ?? [])].map((e) => e.reason ?? "").filter(Boolean);
   const message = error?.message ?? response.statusText;
@@ -869,10 +873,14 @@ const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scope
             throw new Told("Only editable native Google Sheets already authorized for Sidebots can be changed. Drive search access alone is read-only.");
           }
           const at = `https://sheets.googleapis.com/v4/spreadsheets/${id}`;
-          const query = new URLSearchParams({ fields: "sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values(userEnteredValue,textFormatRuns,chipRuns))))" });
+          const query = new URLSearchParams({ fields: "sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values(userEnteredValue,effectiveValue,pivotTable,dataSourceTable,dataSourceFormula,textFormatRuns,chipRuns))))" });
           const targets = changes.map(({ cell }) => ({ rowIndex: row(cell) - 1, columnIndex: column(cell) - 1 }));
           for (const { cell } of changes) query.append("ranges", `'${sheet.replaceAll("'", "''")}'!${cell}`);
-          type Cell = { userEnteredValue?: { stringValue?: string; numberValue?: number; boolValue?: boolean; formulaValue?: string }; textFormatRuns?: unknown[]; chipRuns?: unknown[] };
+          type Cell = {
+            userEnteredValue?: { stringValue?: string; numberValue?: number; boolValue?: boolean; formulaValue?: string };
+            effectiveValue?: object; pivotTable?: object; dataSourceTable?: object; dataSourceFormula?: object;
+            textFormatRuns?: unknown[]; chipRuns?: unknown[];
+          };
           type Grid = { startRow?: number; startColumn?: number; rowData?: { values?: Cell[] }[] };
           const inspect = async (field: "expected" | "value") => {
             const { sheets } = await call<{ sheets: { properties: { sheetId: number; title: string }; data: Grid[] }[] }>(`${at}?${query}`);
@@ -883,7 +891,10 @@ const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scope
               const c = data?.rowData?.[0]?.values?.[0];
               const v = c?.userEnteredValue;
               const literal = v ? v.stringValue ?? v.numberValue ?? v.boolValue : null;
-              if (!data || c?.textFormatRuns?.length || c?.chipRuns?.length || literal !== changes[i][field]) throw new Told(`Couldn't verify ${changes[i].cell}. Check its raw value, formulas and formatting.`);
+              if (!data || literal === undefined || (!v && c?.effectiveValue) || c?.pivotTable || c?.dataSourceTable || c?.dataSourceFormula || c?.textFormatRuns?.length || c?.chipRuns?.length) {
+                throw new Told(`Couldn't verify ${changes[i].cell} as a plain literal or blank cell. Check its formula, generated data and formatting.`);
+              }
+              if (literal !== changes[i][field]) throw new Told(`${changes[i].cell} doesn't match. Current raw value: ${JSON.stringify(literal)}.`);
             }
             return tab.properties.sheetId;
           };
@@ -1086,10 +1097,12 @@ export function createConnections(
   }
 
   const checkedDrive = new Map<string, number>();
-  function driveStatus(personId: string, kept: Kept, problem?: string) {
+  function driveStatus(personId: string, kept: Kept, access: string, problem?: DriveProblem) {
     const current = store.connection(personId, "drive", kept.account);
-    if (!current || current.grant !== kept.grant || (!kept.grant && current.token !== kept.token)) return;
-    if (current.problem !== problem) store.setConnection(personId, "drive", { ...current, problem });
+    const key = tokenKey(personId, "drive", kept.account);
+    if (!current || current.grant !== kept.grant || tokens.get(key)?.token !== access) return;
+    if (problem?.status === 401) tokens.delete(key);
+    if (current.problem !== problem?.message) store.setConnection(personId, "drive", { ...current, problem: problem?.message });
   }
 
   async function callFor(personId: string, connection: OAuthConnection, signal?: AbortSignal, account?: string, checkAllowed?: () => string | null): Promise<Call> {
@@ -1116,19 +1129,10 @@ export function createConnections(
       });
       if (!response.ok) {
         const error = await refusal(response, name, url);
-        if (connection === "drive") {
-          if (error instanceof DriveProblem) driveStatus(personId, kept, error.message);
-          if (response.status === 401) {
-            const key = tokenKey(personId, connection, kept.account);
-            if (tokens.get(key)?.token === held) tokens.delete(key);
-            const problem = "Google Drive rejected the sign-in. Retry or reconnect this account in Settings → Connections.";
-            driveStatus(personId, kept, problem);
-            throw new DriveProblem(problem);
-          }
-        }
+        if (error instanceof DriveProblem) driveStatus(personId, kept, held, error);
         throw error;
       }
-      if (connection === "drive" && url.startsWith(DRIVE) && current.problem) driveStatus(personId, kept);
+      if (connection === "drive" && url.startsWith(DRIVE) && current.problem) driveStatus(personId, kept, held);
       if (bytes) return (await bytesIn(response, DOWNLOAD_BYTES)) as Said;
       if (text) return (await wordsIn(response)) as Said;
       const answered = (await response.json().catch((error) => {
@@ -1246,12 +1250,13 @@ export function createConnections(
         const key = tokenKey(personId, "drive", kept.account);
         if ((checkedDrive.get(key) ?? 0) > now()) return;
         checkedDrive.set(key, now() + FRESH_MS);
+        const access = await token(personId, "drive", kept.account).catch(() => undefined);
+        if (!access) return;
         try {
-          const access = await token(personId, "drive", kept.account);
           await probeDrive(request, access);
-          driveStatus(personId, kept);
+          driveStatus(personId, kept, access);
         } catch (error) {
-          if (error instanceof DriveProblem) driveStatus(personId, kept, error.message);
+          if (error instanceof DriveProblem) driveStatus(personId, kept, access, error);
         }
       }));
     },
