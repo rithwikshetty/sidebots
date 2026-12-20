@@ -4,16 +4,16 @@ import type { spawn } from "node:child_process";
 import { createDecipheriv, createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StatementSync } from "node:sqlite";
 import { z } from "zod";
 import { makeZip } from "./zip.ts";
-import { openStore } from "../src/store.ts";
+import { googleSource, openStore } from "../src/store.ts";
 import { keepMacAwake } from "../src/awake.ts";
 import { createConnections } from "../src/connections.ts";
-import { addFirstAgent, createQueue, toolsFor, type Driver, type Turn, type TurnResult } from "../src/runner.ts";
+import { addFirstAgent, createQueue, runTool, toolsFor, type Driver, type Turn, type TurnResult } from "../src/runner.ts";
 import { claude } from "../src/claude.ts";
 import { codex } from "../src/codex.ts";
 import { createApi } from "../src/api.ts";
@@ -2190,6 +2190,57 @@ test("a calendar move asks with the event and both local times, and withdrawing 
   assert.deepEqual(requests, ["list_calendars", "get_event"]);
 });
 
+test("a calendar write keeps the approved calendar and checks for edits at both approval prompts", async () => {
+  const input = { id: "e1", calendar: "Work", start: "2026-12-23T10:15", guests: ["anna@example.com"] };
+  const { store, queue, say, call, web } = setup(async (turn) => {
+    const tool = toolsFor(turn).find((each) => each.name === "calendar_change_event")!;
+    return reply((await runTool(turn, tool, input, turn.stop.signal)).text);
+  });
+  const person = store.personByName(ME)!;
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  store.setConnection(person.id, "calendar", { account: "alex@example.com", token: "refresh" });
+  const event = { id: "e1", summary: "Call", start: { dateTime: "2026-12-23T10:00" }, end: { dateTime: "2026-12-23T11:00" }, attendees: [{ email: "anna@example.com" }] };
+  const writes: string[] = [];
+  let calendar = "work-id";
+  web.request = async (url, init) => {
+    if (url.endsWith("/token")) return Response.json({ access_token: "access", expires_in: 3600, scope: "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly" });
+    const { id, params } = JSON.parse(String(init?.body));
+    if (params.name === "list_calendars") return mcpReply(id, { calendars: [{ id: calendar, summary: "Work" }] });
+    assert.equal(params.arguments.calendarId, "work-id");
+    if (params.name === "get_event") return mcpReply(id, event);
+    assert.equal(params.name, "update_event");
+    assert.equal(params.arguments.endTime, "2026-12-23T11:00:00");
+    writes.push(params.inputResponses?.approval_choice.content.approval_choice ?? "preview");
+    if (params.requestState) return mcpReply(id, event);
+    const field = { title: "Update?", enum: ["ALLOW_ONCE", "DENY_ONCE"], enumNames: ["Allow", "Deny"] };
+    const form = { method: "elicitation/create", params: { mode: "form", message: "Preview", requestedSchema: { properties: { approval_choice: field } } } };
+    return Response.json({ jsonrpc: "2.0", id, result: { resultType: "input_required", requestState: "private", inputRequests: { approval_choice: form } } });
+  };
+  const approve = async (body: object) => {
+    const card = store.messages(agent.id).at(-1)!;
+    assert.equal(card.ask, "waiting");
+    assert.equal((await call(ME, "POST", `/agents/${agent.id}/asks/${card.id}`, body)).status, 200);
+  };
+  for (const change of ["end", "guests", "none"]) {
+    calendar = "work-id";
+    event.end.dateTime = "2026-12-23T11:00";
+    event.attendees.length = 1;
+    await say(ME, agent.id, "Move the call");
+    await pushed();
+    calendar = "replacement";
+    if (change === "end") event.end.dateTime = "2026-12-23T12:00";
+    await approve({ allow: true });
+    if (change !== "end") {
+      await pushed();
+      if (change === "guests") event.attendees.push({ email: "pat@example.com" });
+      await approve({ choice: "Allow" });
+    }
+    await queue.kick(agent.id);
+    if (change !== "none") assert.match(store.messages(agent.id).at(-1)!.body, /changed during approval/);
+  }
+  assert.deepEqual(writes, ["preview", "preview", "ALLOW_ONCE"]);
+});
+
 test("an ask closes unanswered when the person sends a message instead, takes too long, or the turn ends, and a restart closes the ones it left", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const answers: string[] = [];
@@ -3546,9 +3597,14 @@ function google(web: ReturnType<typeof setup>["web"], email: string, allows = GM
 test("an agent asks for a connection, the person makes it by signing in on their phone, and all their agents then use it", async () => {
   const told: string[] = [];
   const { home, queue, web, call, say } = setup(async (turn) => {
-    if (turn.prompt.text.includes("check my mail")) {
+    if (turn.prompt.text.endsWith("check my mail")) {
+      assert.equal(turn.keepSession, true);
       told.push(await turn.useConnection("gmail_search", { query: "is:unread" }));
       told.push(await turn.connect("gmail"));
+      told.push(await turn.useConnection("gmail_search", { query: "is:unread" }));
+    } else if (turn.prompt.text.endsWith("continue")) {
+      assert.equal(turn.keepSession, false);
+      assert.equal(turn.sessionId, null);
       told.push(await turn.useConnection("gmail_search", { query: "is:unread" }));
     } else told.push(await turn.useConnection("gmail_read", { id: "m1" }));
     return reply("Done.");
@@ -3603,7 +3659,14 @@ test("an agent asks for a connection, the person makes it by signing in on their
   assert.deepEqual([swap.get("code"), swap.get("client_id"), swap.get("redirect_uri")], ["one-time", "sidebots-test.apps.googleusercontent.com", signIn.redirect]);
   assert.equal(createHash("sha256").update(swap.get("code_verifier")!).digest("base64url"), page.searchParams.get("code_challenge"));
   await turn;
-  assert.deepEqual(told, [NOT_CONNECTED, "Gmail is connected, as alex@example.com. You and Alex's other agents can use it from now on. If you have no tools of its yet, they reach you on your next turn: tell Alex it is connected, and to ask again.", "id m1, unread\nFrom: Anna <anna@example.com>\nSubject: Friday\nSee you at 3"]);
+  assert.equal(told[0], NOT_CONNECTED);
+  assert.match(told[1], /^Gmail is connected.*temporary session/);
+  assert.doesNotMatch(told[1], /alex@example.com/);
+  assert.match(told[2], /temporary session/);
+  assert.ok(!asked.some(([request]) => request.includes("gmailmcp.googleapis.com")));
+  await say(ME, theo.id, "continue");
+  await queue.kick(theo.id);
+  assert.equal(told.at(-1), "id m1, unread\nFrom: Anna <anna@example.com>\nSubject: Friday\nSee you at 3");
   assert.equal(((await call(ME, "GET", `/agents/${theo.id}/messages`)).json as Message[]).find((message) => message.id === ask.id)!.ask, "allowed");
   // The code works once, and the token that lasts is in a file only this account can read.
   assert.equal((await call(ME, "PUT", "/connections/gmail", { url: back })).json.error, "That sign-in has run out. Start it again.");
@@ -4499,6 +4562,37 @@ test("Google's confirmation waits for an offered choice and replays only the sam
   assert.match(answers[3], /no longer connected/);
 });
 
+test("history from another agent waits for a temporary session when Google connects during a chat", async (t) => {
+  const turns: [boolean, string | null][] = [];
+  const { store, queue, say } = setup(async (turn) => {
+    turns.push([turn.keepSession, turn.sessionId]);
+    if (turns.length === 1) {
+      store.setConnection(person.id, "gmail", { account, token: "refresh" });
+      store.addMessage(other.id, "agent", "Confidential itinerary", "done", { google: new Set([googleSource(person.id, "gmail", account)]) });
+    }
+    return reply(await turn.searchHistory("itinerary"));
+  });
+  t.after(() => store.close());
+  const account = "alex@example.com";
+  const person = store.personByName(ME)!;
+  const other = store.createAgent(person, "Ruby", "cog", "claude");
+  store.addAccount(person.id, "codex", "/config/alex-codex");
+  const agent = store.createAgent(person, "Theo", "mochi", "codex");
+  store.updateAgent(agent, { allowed_connections: [] });
+  store.setSession(agent.id, "existing");
+  await say(ME, agent.id, "check history");
+  await queue.kick(agent.id);
+  assert.match(store.messages(agent.id).at(-1)!.body, /temporary session/);
+  await say(ME, agent.id, "continue");
+  await queue.kick(agent.id);
+  assert.deepEqual(turns, [[true, "existing"], [false, null]]);
+  const result = store.messages(agent.id).at(-1)!;
+  assert.match(result.body, /Confidential itinerary/);
+  assert.equal(result.google, true);
+  store.setConnection(person.id, "gmail", null);
+  assert.match(store.message(agent.id, result.id)!.body, /cleared/);
+});
+
 test("disconnecting Gmail clears only the chosen account's replies, previews and search results and keeps usage counts", async (t) => {
   let account = "personal@example.com";
   const { store, queue, web, say, call, phoneOf, open } = setup(async (turn) => {
@@ -4548,6 +4642,8 @@ test("disconnecting Gmail clears only the chosen account's replies, previews and
 
 test("Drive disconnect removes tracked downloads and message copies after a restart, keeping user edits", async () => {
   const { home, store, queue, web, say } = setup(async (turn) => {
+    if (turn.prompt.text.endsWith("resend")) return reply(turn.sendFiles([join(turn.cwd, "alias.txt")]));
+    if (turn.prompt.text.endsWith("send edit")) return reply(turn.sendFiles(["attachments/Garden-2.txt"]));
     const notice = await turn.useConnection("drive_download", { id: "one" });
     await turn.useConnection("drive_download", { id: "one" });
     turn.sendFiles(["attachments/Garden.txt"]);
@@ -4569,6 +4665,16 @@ test("Drive disconnect removes tracked downloads and message copies after a rest
   assert.equal(readFileSync(edited, "utf8"), "flowers");
   writeFileSync(edited, "a different file");
   assert.ok(existsSync(join(dir, file)));
+  symlinkSync("attachments/Garden.txt", join(dir, "alias.txt"));
+  await say(ME, agent.id, "resend");
+  await queue.kick(agent.id);
+  const resend = store.messages(agent.id).at(-1)!;
+  assert.equal(resend.google, true);
+  assert.equal(readFileSync(join(dir, resend.attachments[0]), "utf8"), "flowers");
+  await say(ME, agent.id, "send edit");
+  await queue.kick(agent.id);
+  const edit = store.messages(agent.id).at(-1)!;
+  assert.equal(edit.google, undefined);
   store.close();
   const reopened = openStore(home);
   try {
@@ -4576,10 +4682,54 @@ test("Drive disconnect removes tracked downloads and message copies after a rest
     assert.equal(existsSync(join(dir, file)), false);
     assert.equal(existsSync(join(dir, "attachments/Garden.txt")), false);
     assert.equal(readFileSync(edited, "utf8"), "a different file");
-    assert.doesNotMatch(JSON.stringify(reopened.messages(agent.id)), /Garden/);
+    assert.equal(existsSync(join(dir, resend.attachments[0])), false);
+    assert.match(reopened.message(agent.id, resend.id)!.body, /cleared/);
+    assert.deepEqual(reopened.message(agent.id, resend.id)!.attachments, []);
+    assert.equal(readFileSync(join(dir, edit.attachments[0]), "utf8"), "a different file");
+    assert.equal(reopened.message(agent.id, edit.id)!.body, edit.body);
+    assert.doesNotMatch(JSON.stringify(reopened.messages(agent.id).slice(0, -1)), /Garden/);
   } finally {
     reopened.close();
   }
+});
+
+test("handoffs and subscription packs inherit the account of a saved Drive receipt", async (t) => {
+  const { store, queue, say, mochi, cog } = await twoAgents(async (turn, cogs) => {
+    if (cogs) return reply("Checked the receipt.");
+    if (turn.prompt.text.endsWith("hand off")) return reply(turn.askAgent("Cog", "Check this receipt.", [file]));
+    if (turn.prompt.text.endsWith("pack")) return reply(turn.prepareSubscriptionPack!({
+      month: "2027-01",
+      entries: [{ vendor: "Studio", currency: "USD", date: "2027-01-04", kind: "payment", amount: "10", reference: "one", source: "Drive", evidence: "original", file }],
+    }));
+    return reply("Receipt checked.");
+  });
+  t.after(() => store.close());
+  const person = store.personByName(ME)!;
+  const account = "billing@example.com";
+  store.setConnection(person.id, "drive", { account, token: "refresh" });
+  const file = store.keepFile(mochi.id, { name: "receipt.pdf", bytes: Buffer.from("original") });
+  store.trackFile(mochi.id, file, new Set([googleSource(person.id, "drive", account)]));
+  await say(ME, mochi.id, "hand off");
+  await queue.kick(mochi.id);
+  await queue.kick(cog.id);
+  await queue.kick(mochi.id);
+  const handoff = store.messages(mochi.id).find((m) => m.peer_id === cog.id)!;
+  assert.equal(handoff.google, true);
+  assert.equal(store.messages(mochi.id).at(-1)!.google, true);
+  await say(ME, mochi.id, "pack");
+  await queue.kick(mochi.id);
+  const pack = store.messages(mochi.id).at(-1)!;
+  assert.equal(pack.google, true);
+  assert.equal(pack.attachments.length, 2);
+  const copies = [
+    join(store.agentHome(mochi.id), handoff.attachments[0]),
+    join(store.agentHome(cog.id), handoff.attachments[0]),
+    ...pack.attachments.map((path) => join(store.agentHome(mochi.id), path)),
+  ];
+  assert.ok(copies.every(existsSync));
+  store.setConnection(person.id, "drive", null);
+  assert.ok(!copies.some(existsSync));
+  for (const message of [handoff, pack]) assert.match(store.message(mochi.id, message.id)!.body, /cleared/);
 });
 
 test("repeated failed Drive searches surface once in chat even if the agent moves on", async () => {

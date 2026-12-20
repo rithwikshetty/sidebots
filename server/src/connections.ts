@@ -4,6 +4,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, extname, join, relative } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { DriveProblem, Told, refusal, workspace, type Call as WorkspaceCall, type Choose } from "./workspace.ts";
 import { chooseWorkbook, useWorkbook, WORKBOOK_TOOLS, type Ask, editCells, cellQuestion, row, column } from "./workbook.ts";
 import { z } from "zod";
@@ -254,7 +255,7 @@ async function searchMail(call: Call, query: string, most: number, view: "THREAD
     for (const { reason, omittedCount } of page.omittedContent?.omittedReasonCounts ?? []) omitted.push(`${omittedCount} ${reason.toLowerCase().replaceAll("_", " ")}`);
     pageToken = page.nextPageToken;
   } while (pageToken && threads.length < most);
-  return { threads, more: Boolean(pageToken), omitted };
+  return { threads, more: Boolean(pageToken), omitted: omitted.length ? `Gmail omitted conversations: ${omitted.join(", ")}.` : undefined };
 }
 
 async function unansweredIn(call: Call, threadId: string, account: string, since: number, until: number) {
@@ -402,6 +403,29 @@ async function eventOn(call: Call, on: Calendar, id: string) {
   const event = await call<Event>("get_event", { calendarId: calendarId(on), eventId: id });
   if (event.id !== id || event.status === "cancelled") throw new Told("Google Calendar couldn't find that event.");
   return event;
+}
+
+const calendarApproval = Symbol("calendarApproval");
+type CalendarInput = EventChanges & { id?: string; calendar?: string; account?: string; [calendarApproval]?: { on: Calendar; current?: Event } };
+
+function eventState({ summary, status, start, end, location, description, attendees, recurringEventId, iCalUID }: Event) {
+  const guests = (attendees ?? []).map(({ email, self, organizer }) => [email.toLowerCase(), !!self, !!organizer]).sort();
+  return { summary, status, start, end, location, description, guests, recurringEventId, iCalUID };
+}
+
+async function calendarWrite(call: Call, input: CalendarInput) {
+  const approved = input[calendarApproval];
+  const on = approved?.on ?? await calendarNamed(call, input.calendar);
+  const current = approved?.current;
+  const verify = async () => {
+    if (!current) return;
+    const latest = await eventOn(call, on, current.id);
+    if (!isDeepStrictEqual(eventState(current), eventState(latest))) {
+      throw new Told("The calendar event changed during approval. Review it and ask for approval again.");
+    }
+  };
+  await verify();
+  return { on, current, verify };
 }
 
 function eventTime(start?: Moment, end?: Moment) {
@@ -690,7 +714,7 @@ const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scope
           const { threads, more, omitted } = await searchMail(call, query, Math.min(Math.max(Math.trunc(most), 1), 25));
           const found = threads.flatMap(({ messages = [] }) => messages.map(mailPreview));
           if (more) found.push("More mail matches than this. Ask for more at once, up to 25, or search for less.");
-          if (omitted.length) found.push(`Gmail omitted conversations: ${omitted.join(", ")}.`);
+          if (omitted) found.push(omitted);
           return found.join("\n\n") || "No mail matches.";
         },
       }),
@@ -871,8 +895,8 @@ const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scope
           ...ON,
           ...EVENT_PARTS,
         },
-        run: async ({ calendar, account: _account, ...event }, call) => {
-          const on = await calendarNamed(call, calendar);
+        run: async (event, call) => {
+          const { on } = await calendarWrite(call, event);
           const added = await call<Event>("create_event", { calendarId: calendarId(on), ...eventOf(event) });
           return `Added, as event ${added.id}: ${added.htmlLink}`;
         },
@@ -890,11 +914,11 @@ const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scope
           ...EVENT_PARTS,
           guests: z.array(z.string()).optional().describe("Everyone who is invited from now on, each an email address. It takes the place of the whole list, so name those who stay too."),
         },
-        run: async ({ id, calendar, account: _account, ...changes }, call) => {
-          const on = await calendarNamed(call, calendar);
+        run: async (changes, call) => {
+          const { on, current, verify } = await calendarWrite(call, changes);
           const needsCurrent = changes.guests !== undefined || (changes.start === undefined) !== (changes.end === undefined);
-          const current = needsCurrent ? await eventOn(call, on, id) : undefined;
-          return eventLines(await call<Event>("update_event", { calendarId: calendarId(on), eventId: id, ...eventOf(changes, current) }), on);
+          const before = current ?? (needsCurrent ? await eventOn(call, on, changes.id) : undefined);
+          return eventLines(await call<Event>("update_event", { calendarId: calendarId(on), eventId: changes.id, ...eventOf(changes, before) }, verify), on);
         },
       }),
       define({
@@ -902,9 +926,9 @@ const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scope
         description: "Remove an event from the person's Google Calendar. Google mails its guests that it is off.",
         checked: "acts",
         input: { id: z.string().describe("The event's id, as calendar_events gives it"), ...ON },
-        run: async ({ id, calendar }, call) => {
-          const on = await calendarNamed(call, calendar);
-          await call("delete_event", { calendarId: calendarId(on), eventId: id, notificationLevel: "ALL" });
+        run: async (input, call) => {
+          const { on, verify } = await calendarWrite(call, input);
+          await call("delete_event", { calendarId: calendarId(on), eventId: input.id, notificationLevel: "ALL" }, verify);
           return "Removed.";
         },
       }),
@@ -1779,7 +1803,8 @@ export function createConnections(
     async matchingMail(personId: string, query: string, last: ConditionCheck | undefined, stop: AbortSignal, checkAllowed?: () => string | null): Promise<Checked> {
       const { account, before, at, call, settled } = await pinnedCheck(personId, "gmail", "Gmail search", last, stop, checkAllowed);
       const search = before ? `(${query}) after:${Math.floor(before.at! / 1000) - 60}` : query;
-      const { threads, more } = await searchMail(call, search, 500);
+      const { threads, more, omitted } = await searchMail(call, search, 500);
+      if (omitted) throw new Error(omitted);
       if (more) throw new Error("More than 500 Gmail conversations match. Narrow the search or check more often.");
       settled();
       const ids = threads.flatMap(({ messages = [] }) => messages.map(({ id }) => id));
@@ -1800,7 +1825,8 @@ export function createConnections(
       const fresh: string[] = [];
       if (since < until) {
         const query = `in:sent after:${Math.floor(since / 1000) - 1} before:${Math.ceil(until / 1000) + 1}`;
-        const { threads, more } = await searchMail(call, query, 500, "THREAD_VIEW_IDS_ONLY");
+        const { threads, more, omitted } = await searchMail(call, query, 500, "THREAD_VIEW_IDS_ONLY");
+        if (omitted) throw new Error(omitted);
         if (more) throw new Error("More than 500 sent conversations to look through. Check more often.");
         for (let from = 0; from < threads.length; from += THREADS_AT_ONCE) {
           const batch = threads.slice(from, from + THREADS_AT_ONCE);
@@ -1849,7 +1875,7 @@ export function createConnections(
       return { check: { account, at: Math.max(since, until), ids: [] }, fresh };
     },
 
-    async calendarQuestion(personId: string, tool: string, input: EventChanges & { id?: string; calendar?: string; account?: string }, signal: AbortSignal, checkAllowed?: () => string | null, choose?: Choose): Promise<{ question: Question; account: string }> {
+    async calendarQuestion(personId: string, tool: string, input: CalendarInput, signal: AbortSignal, checkAllowed?: () => string | null, choose?: Choose): Promise<{ question: Question; account: string; updatedInput: CalendarInput }> {
       const kept = resolveAccount(personId, "calendar", input.account);
       const call = await callFor(personId, "calendar", kept.account, { signal, checkAllowed, choose });
       const on = await calendarNamed(call, input.calendar);
@@ -1874,6 +1900,7 @@ export function createConnections(
       if (input.notes !== undefined) facts.push(["Notes", input.notes ? "See details" : "Remove notes"]);
       return {
         account: kept.account,
+        updatedInput: { ...input, account: kept.account, calendar: on.id, [calendarApproval]: { on, current } },
         question: { kind: "tool", title: CONNECTIONS.calendar.name, what: `${action} “${title || "(No title)"}”?`, facts, detail: JSON.stringify({ ...input, account: kept.account }, null, 2) },
       };
     },

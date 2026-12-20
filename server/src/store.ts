@@ -1449,14 +1449,14 @@ export function openStore(home: string, key?: Key) {
       return one(`select ${MESSAGE} from messages where agent_id = ? and send_id = ?`, agentId, sendId);
     },
 
-    forward(source: Message, recipients: string[], files: Upload[]): void {
+    forward(source: Message, recipients: string[], files: Upload[], google: ReadonlySet<string>): void {
       const written: string[] = [];
       const messages: Message[] = [];
       db.exec("begin immediate");
       try {
         const attachments = keepFiles([source.agent_id, ...recipients], files, written);
         for (const peerId of recipients) {
-          this.addMessage(source.agent_id, "agent", source.body, "queued", { peerId, requestId: source.id }, { attachments, messages });
+          this.addMessage(source.agent_id, "agent", source.body, "queued", { peerId, requestId: source.id, google }, { attachments, messages });
         }
         db.prepare("update messages set status = 'done', seen_at = ? where id = ?").run(Date.now(), source.id);
         db.exec("commit");
@@ -1539,7 +1539,7 @@ export function openStore(home: string, key?: Key) {
      * outside the agent's home folder. A file of more than `room` bytes is
      * sized and never read, and is answered as too big.
      */
-    fileToSend(agentId: string, path: string, room: number, own = false): Upload | "too big" | undefined {
+    fileToSend(agentId: string, path: string, room: number, google: Set<string>, own = false): Upload | "too big" | undefined {
       const full = resolve(agentHome(agentId), path);
       const file = statSync(full, { throwIfNoEntry: false });
       if (!file?.isFile()) return undefined;
@@ -1547,7 +1547,16 @@ export function openStore(home: string, key?: Key) {
       if (existsSync(privateFiles) && target.startsWith(realpathSync(privateFiles) + "/")) return undefined;
       const inside = own && relative(realpathSync(agentHome(agentId)), target);
       if (own && (!inside || inside.startsWith("..") || isAbsolute(inside))) return undefined;
-      return file.size > room ? "too big" : { name: basename(full), bytes: readFileSync(full) };
+      if (file.size > room) return "too big";
+      const managed = /^([^/]+)\/(attachments\/[^/]+)$/.exec(relative(join(realpathSync(home), "agents"), target));
+      if (managed) {
+        const [, owner, attachment] = managed;
+        const tracked = db.prepare("select stamp, sources from google_files where agent_id = ? and path = ?").get(owner, attachment);
+        if (tracked && tracked.stamp === fileStamp(owner, attachment)) {
+          for (const source of JSON.parse(String(tracked.sources))) google.add(source);
+        }
+      }
+      return { name: basename(full), bytes: readFileSync(target) };
     },
 
     /** The path of a file in the agent's `attachments/` folder, if it is there. */

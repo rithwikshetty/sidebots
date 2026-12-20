@@ -25,9 +25,11 @@ function setup(answer: (name: string, args: Record<string, any>) => unknown = ()
     const answered = answer(params.name, params.arguments);
     return answered instanceof Response ? answered : mcpReply(id, answered);
   });
+  const prepareCalendar = (tool: string, input: object) => connections.calendarQuestion(person.id, tool, input, new AbortController().signal);
   return {
     sent,
-    calendarQuestion: (tool: string, input: object) => connections.calendarQuestion(person.id, tool, input, new AbortController().signal).then((r) => r.question),
+    prepareCalendar,
+    calendarQuestion: (tool: string, input: object) => prepareCalendar(tool, input).then((r) => r.question),
     use: (tool: string, input: unknown, context?: { agentHome?: string }) => connections.use(person.id, tool, input, context),
     account: () => connections.account(person.id, "calendar"),
     meetings: (minutes: number, last?: ConditionCheck) => connections.approachingMeetings(person.id, minutes, last, new AbortController().signal),
@@ -294,6 +296,20 @@ test("calendar writes target only the requested calendar and fields, notify gues
   assert.deepEqual(sent, [["update_event", { eventId: "e1", summary: "Dinner", location: "", description: "", notificationLevel: "ALL" }]]);
   assert.equal(await use("calendar_remove_event", { id: "e1", calendar: "primary" }), "Removed.");
   assert.deepEqual(sent.at(-1), ["delete_event", { eventId: "e1", notificationLevel: "ALL" }]);
+});
+
+test("adding keeps the calendar id even if its name is reused, and removing stops after a rename of the event", async () => {
+  let calendar = "original";
+  const event = { id: "e1", summary: "Call" };
+  const { prepareCalendar, use, sent } = setup((name) => name === "list_calendars" ? { calendars: [{ id: calendar, summary: "Work" }] } : event);
+  const add = await prepareCalendar("calendar_add_event", { calendar: "Work", title: "Call", start: "2026-12-23", end: "2026-12-24" });
+  calendar = "replacement";
+  await use("calendar_add_event", add.updatedInput);
+  assert.deepEqual(sent.map(([name, args]) => [name, args.calendarId]), [["list_calendars", undefined], ["create_event", "original"]]);
+  const remove = await prepareCalendar("calendar_remove_event", { id: "e1" });
+  event.summary = "Another call";
+  assert.match(await use("calendar_remove_event", remove.updatedInput), /changed during approval/);
+  assert.ok(!sent.some(([name]) => name === "delete_event"));
 });
 
 test("Google Calendar checks all pages for duplicate names and reports skipped names alongside events", async () => {

@@ -353,6 +353,37 @@ test("a filter reads fields with plain and quoted values, and a schedule that st
   assert.match(scheduleProblem({ type: "webhook", filter: "paid" }, 0)!, /field=value/);
 });
 
+test("Gmail omissions fail both scheduled checks without advancing past the missing mail", async () => {
+  const { store, people, agents, ask, jobs, prompts, job, state, queue, idle } = setup();
+  const account = "alex@example.com";
+  store.setConnection(people[0].id, "gmail", { account, token: account });
+  const day = 86_400_000;
+  const mail = { id: "m1", date: new Date(Date.now() - 2.5 * day).toISOString(), labelIds: ["SENT"], toRecipients: ["anna@example.com"] };
+  for (const condition of [{ gmail_query: "in:sent" }, { unanswered_days: 2 }]) {
+    const { json: { id } } = await ask<Job>(0, "POST", jobs, { title: "Mail", what: "Read it.", schedule: { type: "every", minutes: 10 }, ...condition });
+    if (condition.unanswered_days) store.skipJob(id, null, null, { account, at: Date.now() - 3 * day, ids: [] });
+    const before = store.lastCheck(id)!;
+    const due = async () => {
+      store.skipJob(id, Date.now(), null);
+      await queue.kick(agents[0].id);
+      await idle();
+    };
+    const thread = { id: "t1", messages: [mail] };
+    state.google = () => ({
+      threads: [{ id: "visible", messages: [{ id: "m2" }] }],
+      omittedContent: { omittedReasonCounts: [{ omittedCount: 2, reason: "CONFIDENTIAL" }] },
+    });
+    await due();
+    assert.match(job(id).last_run_error!, /Gmail omitted conversations: 2 confidential/);
+    assert.deepEqual(store.lastCheck(id), before);
+    assert.equal(prompts.length, 0);
+    state.google = (name) => name === "get_thread" ? thread : { threads: [thread] };
+    await due();
+    assert.match(prompts.pop()!, /m1/);
+    assert.ok(store.lastCheck(id)!.at! > (before.at ?? 0));
+  }
+});
+
 test("a job follows up on meetings that ended and on mail with no answer, on the one account it was saved with, and starts afresh when it waits for something else", async () => {
   const made = setup();
   const { store, people, agents, ask, jobs, prompts, job, state, idle } = made;

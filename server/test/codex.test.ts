@@ -217,6 +217,13 @@ test("a child that finishes first cannot answer for its parent or change its tok
   assert.deepEqual(result, { sessionId: "thread-1", contextTokens: 22907, cost: 0.137068, tokens: 68534 });
 });
 
+test("Codex output citations for Google Docs are readable links in chat", async () => {
+  const { driver, turn, replies } = setup();
+  const url = "https://docs.google.com/document/d/demo/edit?usp=drivesdk";
+  await driver.runTurn(turn(`Saved :codex-file-citation{path="${url}" purpose="output"}`));
+  assert.deepEqual(replies, [[`Read: Saved ${url}`, ["first"]]]);
+});
+
 test("Codex can report a read, compaction and completion before it answers turn/start", async () => {
   const { driver, turn, seen, replies } = setup();
   let compacted = 0;

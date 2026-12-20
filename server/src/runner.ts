@@ -533,6 +533,8 @@ const SUGGESTIONS = 3;
 // How long what a provider said of a plan's limits stands before it is asked again, and how long it is given to answer.
 const LIMITS_FRESH_MS = 60_000;
 const LIMITS_WAIT_MS = 5_000;
+const GOOGLE_APPS: ConnectionId[] = ["gmail", "drive", "calendar"];
+const GOOGLE_NEXT_TURN = "Google data needs a temporary session. Ask the person to send another message to continue.";
 const MEETING_MINUTES = 24 * 60;
 const UNANSWERED_DAYS = 90;
 // The most files or calls one run of a job is given, and the most text of calls.
@@ -1100,7 +1102,8 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       if (!id) return;
       const started = now();
       const google = new Set<string>();
-      const googleAccess = (["gmail", "drive", "calendar"] as const).some((app) => allowsConnection(agent, app) && store.connection(person.id, app));
+      const googleConnected = () => GOOGLE_APPS.some((app) => store.connection(person.id, app));
+      let googleAccess = googleConnected();
       const chatSession = googleAccess ? null : agent.session_id;
       const inherit = (item: Message | undefined) => {
         if (item?.google) for (const source of store.googleSources(item.id)) google.add(source);
@@ -1110,7 +1113,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
       inherit(work);
       const quotedBy = (each: Message) => (each.reply_to ? inherit(store.message(agent.id, each.reply_to)) : undefined);
       const usingGoogle = (app: Connection | undefined, account: unknown) => {
-        if (app !== "gmail" && app !== "drive" && app !== "calendar") return;
+        if (!app || !GOOGLE_APPS.includes(app)) return;
         const kept = store.connection(person.id, app, typeof account === "string" && account.trim() ? account : undefined);
         if (!kept) return;
         const source = googleSource(person.id, app, kept.account);
@@ -1224,8 +1227,11 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           keep: (file) => store.keepFile(agent.id, file),
           signal: stop.signal,
         });
-        // Jobs and turns using Google run in sessions of their own.
-        const sessionId = rest.kind === "job" || google.size ? null : chatSession;
+        // Search history spans all the person's agents, regardless of their connection settings.
+        const connected = connections.list(person.id);
+        googleAccess ||= connected.some((app) => GOOGLE_APPS.includes(app.connection) && app.account !== null);
+        const keepSession = rest.kind !== "job" && !googleAccess && !google.size;
+        const sessionId = keepSession ? chatSession : null;
         const before = sessionId === null ? undefined : store.sessionUsed(agent.id, sessionId);
         const saved = rest.shares ? store.sharedMemory(person.id) : undefined;
         const memory = saved ?? "";
@@ -1240,8 +1246,11 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         ].join("");
         const prompt = { id: rest.id ?? randomUUID(), text: `${prefix}${text}` };
         stop.signal.throwIfAborted();
-        const allowsCurrent = (connection: Connection) => allowsConnection(store.agent(agent.id) ?? agent, connection);
-        const deniedMessage = (connection: Connection) => `This agent doesn't have access to ${CONNECTIONS[connection].name}. ${person.name} can allow it in this agent's settings.`;
+        const checkAllowed = (connection: Connection) => {
+          if (!allowsConnection(store.agent(agent.id) ?? agent, connection)) return `This agent doesn't have access to ${CONNECTIONS[connection].name}. ${person.name} can allow it in this agent's settings.`;
+          if (keepSession && GOOGLE_APPS.includes(connection) && store.connection(person.id, connection)) return GOOGLE_NEXT_TURN;
+          return null;
+        };
         const withPinnedAccount = <T extends Record<string, unknown>>(connection: Connection, raw: T): T => {
           const pinned = rest.pinnedAccounts?.[connection];
           if (!pinned || (typeof raw.account === "string" && raw.account.trim())) return raw;
@@ -1262,7 +1271,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           : [];
         const result = await driver.runTurn({
           prompt,
-          instructions: runtimeInstructions(store.agent(agent.id) ?? agent, person, connections.list(person.id), {
+          instructions: runtimeInstructions(store.agent(agent.id) ?? agent, person, connected, {
             facts: store.facts(person.id),
             commitments: store.commitments(person.id),
             pending: pending().filter((m) => !m.google || m.id === message?.reply_to),
@@ -1277,20 +1286,20 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           ask,
           askTool: async (name, input, withdrawn, why) => {
             const meta = CONNECTION_TOOLS.find((each) => each.name === name);
-            if (meta && !allowsCurrent(meta.connection)) {
-              return { allowed: false, words: deniedMessage(meta.connection) };
-            }
-            const effectiveInput = meta ? withPinnedAccount(meta.connection, input) : input;
+            const checkToolAllowed = meta ? () => checkAllowed(meta.connection) : undefined;
+            const denied = checkToolAllowed?.();
+            if (denied) return { allowed: false, words: denied };
+            let effectiveInput = meta ? withPinnedAccount(meta.connection, input) : input;
             usingGoogle(meta?.connection, effectiveInput.account);
             let question: Question;
             let boundAccount: string | undefined;
             const cancelled = AbortSignal.any([stop.signal, withdrawn]);
-            const checkToolAllowed = meta ? () => (allowsCurrent(meta.connection) ? null : deniedMessage(meta.connection)) : undefined;
             if (name === "calendar_add_event" || name === "calendar_change_event" || name === "calendar_remove_event") {
               try {
                 const resolved = await connections.calendarQuestion(person.id, name, effectiveInput, cancelled, checkToolAllowed, choose(cancelled));
                 question = resolved.question;
                 boundAccount = resolved.account;
+                effectiveInput = resolved.updatedInput;
               } catch (error) {
                 if (cancelled.aborted) return { allowed: false, words: "The request was cancelled." };
                 return { allowed: false, words: `Couldn't check the calendar event. ${error instanceof Error ? error.message : String(error)}` };
@@ -1322,9 +1331,8 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
               }
               if (cancelled.aborted) return { allowed: false, words: "The request was cancelled." };
             }
-            if (meta && !allowsCurrent(meta.connection)) {
-              return { allowed: false, words: deniedMessage(meta.connection) };
-            }
+            const refused = checkToolAllowed?.();
+            if (refused) return { allowed: false, words: refused };
             const decision = await ask(why ? { ...question, why } : question, withdrawn);
             if (decision.allowed && boundAccount) {
               return { ...decision, updatedInput: { ...effectiveInput, account: boundAccount } };
@@ -1347,11 +1355,15 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           model: on.model,
           effort: on.effort,
           fast,
-          keepSession: rest.kind !== "job" && !googleAccess && !google.size,
+          keepSession,
           stop,
           searchHistory: async (search) => {
             const report = (results: Found[]) => {
-              for (const hit of results) for (const source of store.googleSources(hit.id)) google.add(source);
+              for (const hit of results) {
+                const sources = store.googleSources(hit.id);
+                if (keepSession && sources.length) return GOOGLE_NEXT_TURN;
+                for (const source of sources) google.add(source);
+              }
               return found(results);
             };
             const messages = store.searchMessages(person.id, search);
@@ -1459,7 +1471,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             if (secrets.size && [...input.entries.flatMap(Object.values), ...(input.gaps ?? [])].some((value) => typeof value === "string" && redact(value) !== value)) {
               return "Keep private values out of subscription packs.";
             }
-            const pack = subscriptionPack(input, roomLeft(), (path, room) => store.fileToSend(agent.id, path, room, true));
+            const pack = subscriptionPack(input, roomLeft(), (path, room) => store.fileToSend(agent.id, path, room, google, true));
             if (typeof pack === "string") return pack;
             files.push(...pack.files);
             return `Added to your next chat reply for review.\n\n${pack.summary}`;
@@ -1516,7 +1528,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             const handed: Upload[] = [];
             let room = MESSAGE_BYTES;
             for (const path of paths) {
-              const file = store.fileToSend(agent.id, path, room, true);
+              const file = store.fileToSend(agent.id, path, room, google, true);
               if (!file) return `There is no file at ${path} in your home folder. Nothing was sent, so ask again with the right paths.`;
               if (file === "too big") return "A message carries up to 95 MB of files. Nothing was sent, so hand over fewer or smaller ones.";
               room -= file.bytes.byteLength;
@@ -1528,7 +1540,8 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           },
           connect: async (connection, options) => {
             const { name, allows, kind } = CONNECTIONS[connection];
-            if (!allowsCurrent(connection)) return deniedMessage(connection);
+            const denied = checkAllowed(connection);
+            if (denied) return denied;
             if (kind === "local") {
               const already = connections.account(person.id, connection);
               return already ? `${name} is already turned on.` : `${name} runs locally on this Mac. Ask ${person.name} to turn it on under Settings → Connections.`;
@@ -1542,17 +1555,21 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             }
             const title = options?.reconnect ? `Reconnect ${name}` : already && connections.isMultiAccount(connection) ? `Add ${name} account` : `Connect ${name}`;
             const answer = await ask({ kind: "connection", connection, title, what: allows, facts: [], detail: "" }, stop.signal);
-            if (answer.allowed) for (const account of connections.accounts(person.id, connection)) usingGoogle(connection, account);
-            return answer.allowed ? `${name} is connected, as ${connections.accounts(person.id, connection).join(", ")}. You and ${person.name}'s other agents can use it from now on. If you have no tools of its yet, they reach you on your next turn: tell ${person.name} it is connected, and to ask again.` : answer.words;
+            if (!answer.allowed) return answer.words;
+            const accounts = connections.accounts(person.id, connection);
+            for (const account of accounts) usingGoogle(connection, account);
+            if (keepSession && GOOGLE_APPS.includes(connection)) return `${name} is connected. ${GOOGLE_NEXT_TURN}`;
+            return `${name} is connected, as ${accounts.join(", ")}. You and ${person.name}'s other agents can use it from now on. If you have no tools of its yet, they reach you on your next turn: tell ${person.name} it is connected, and to ask again.`;
           },
           useConnection: async (tool, input, withdrawn) => {
             const signal = withdrawn ? AbortSignal.any([stop.signal, withdrawn]) : stop.signal;
             const meta = CONNECTION_TOOLS.find((each) => each.name === tool);
-            if (meta && !allowsCurrent(meta.connection)) return deniedMessage(meta.connection);
+            const denied = meta && checkAllowed(meta.connection);
+            if (denied) return denied;
             const effective = meta && input && typeof input === "object" ? withPinnedAccount(meta.connection, input as Record<string, unknown>) : input;
             const fields = effective as { account?: string; calendars?: { provider: string; account: string }[] } | undefined;
             const source = usingGoogle(meta?.connection, fields?.account);
-            if (tool === "apple_calendar_availability" && allowsCurrent("calendar") && Array.isArray(fields?.calendars)) {
+            if (tool === "apple_calendar_availability" && !checkAllowed("calendar") && Array.isArray(fields?.calendars)) {
               for (const selection of fields.calendars) if (selection?.provider === "google") usingGoogle("calendar", selection.account);
             }
             return connections.use(person.id, tool, effective, {
@@ -1565,7 +1582,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
                 if (!signal.aborted && !notices.has(words)) store.addMessage(agent.id, "sidebots", redact(words), "done", { google });
                 notices.add(words);
               },
-              checkAllowed: meta ? (connection = meta.connection) => (allowsCurrent(connection) ? null : deniedMessage(connection)) : undefined,
+              checkAllowed: meta ? (connection = meta.connection) => checkAllowed(connection) : undefined,
             });
           },
           servers: served.servers,
@@ -1580,7 +1597,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             const added: Upload[] = [];
             let room = roomLeft();
             for (const path of paths) {
-              const file = store.fileToSend(agent.id, path, room, !!owed);
+              const file = store.fileToSend(agent.id, path, room, google, !!owed);
               if (!file) return `There is no file at ${path}. Nothing was added, so give the paths again.`;
               if (file === "too big") return "A message carries up to 95 MB of files. Nothing was added, so send fewer or smaller ones.";
               room -= file.bytes.byteLength;
@@ -1619,13 +1636,14 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         const recipients = to.map(({ name }) => others().find((one) => one.name === name)!.id);
         try {
           let room = MESSAGE_BYTES;
+          const sources = new Set(store.googleSources(each.id));
           const handed = each.attachments.map((path) => {
-            const file = store.fileToSend(agent.id, path, room, true);
+            const file = store.fileToSend(agent.id, path, room, sources, true);
             if (!file || file === "too big") throw new Error("An attachment is missing or too large.");
             room -= file.bytes.byteLength;
             return { ...file, name: file.name.replace(/^[0-9a-f]{8}-/, "") };
           });
-          store.forward(each, recipients, handed);
+          store.forward(each, recipients, handed, sources);
         } catch (error) {
           store.setStatus(each.id, "failed");
           const why = error instanceof Error && "path" in error ? "An attachment couldn't be copied. Check the file and try again." : reason(error);
@@ -1800,6 +1818,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           const arrived = store.waitingFromPerson(agent.id, true).filter((each) => !sent.has(each.id) && !passOn(each));
           // The agent can't read a message while it waits on an ask, so a message is the person's answer to it.
           if (arrived.length) stopWaiting(agent.id, lane, `${person.name} sent a message instead of answering. Leave this undone and read their message.`);
+          if (arrived.length && !googleAccess && googleConnected()) return [];
           return arrived.map((each) => {
             sent.add(each.id);
             return { id: each.id, text: promptFor(each, person, { recent: [], quoted: quotedBy(each), fromRuns: [], names: namedIn(each).map(({ name }) => name) }) };
