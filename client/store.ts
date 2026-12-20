@@ -960,7 +960,8 @@ export function createStore<Picked>(platform: Platform<Picked>) {
   /**
    * Connects one of the person's apps for all their agents. The app's own
    * sign-in opens, and the computer makes the connection from the address the
-   * sign-in ends on. A person who closes the sign-in has connected nothing.
+   * sign-in ends on. A person who closes the sign-in, or declines it on
+   * its page, has connected nothing.
    */
   async function connect(connection: ConnectionId): Promise<void> {
     if (signingIn) throw new Error("Finish the open sign-in before starting another.");
@@ -989,7 +990,7 @@ export function createStore<Picked>(platform: Platform<Picked>) {
       const ended = await Promise.race([platform.signIn(page.url, page.redirect), returned]);
       clearTimeout(timer);
       if (cancelled || ended === null) return;
-      signInReply(ended, page.redirect, pending);
+      if (signInReply(ended, page.redirect, pending).get("error") === "access_denied") return;
       signing({ connection, status: "Finishing sign-in…" });
       pending = undefined;
       keepConnection(await request<Connected>(path, { method: "PUT", body: { url: ended } }));

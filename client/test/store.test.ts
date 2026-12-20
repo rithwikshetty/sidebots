@@ -1107,6 +1107,21 @@ test("Outlook signs in at Microsoft and returns on the shared app scheme", async
   assert.equal(store.useConnections()?.[0].account, "alex@example.com");
 });
 
+test("a declined sign-in ends as quietly as a closed one, and any other refusal still fails", async (t) => {
+  const { store, answers, heard, asked } = app(t, { connections: [gmail] });
+  answers["POST /connections/gmail/sign-in"] = () => googlePage;
+  answers["PUT /connections/gmail"] = () => {
+    throw new ApiError("Google didn't sign you in.", 400);
+  };
+  heard.signIn = `${redirect}?state=one&error=access_denied`;
+  await store.connect("gmail");
+  assert.deepEqual(asked(), ["POST /connections/gmail/sign-in", "DELETE /connections/gmail/sign-in"]);
+  assert.equal(store.useSignIn(), null);
+  assert.deepEqual(store.useConnections(), [gmail]);
+  heard.signIn = `${redirect}?state=one&error=server_error`;
+  await assert.rejects(store.connect("gmail"), /didn't sign you in/);
+});
+
 test("a tool server is listed once it is added, signed in to on its own page, and gone once it is removed", async (t) => {
   const { store, calls, answers, heard } = app(t, { connections: [gmail] });
   const server: Connected = { ...gmail, connection: "mcp-linear-1a2b3c", name: "Linear", kind: "server" };
