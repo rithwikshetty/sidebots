@@ -2083,3 +2083,133 @@ test("late fact and commitment saves cannot put another computer's data into a c
   assert.equal(store.useCommitments(), null);
   assert.equal(store.useFacts(), null);
 });
+
+test("Google replies and account details stay live, and only chats missing replies need to catch up after restart", async (t) => {
+  const ordinary = row("hello");
+  const reply = {
+    ...row("private body", {
+      id: "reply", order: 1, pinned: true, attachments: ["private.pdf"], ask: "allowed",
+      question: { kind: "work", title: "Suggestion", what: "private title", facts: [], detail: "private detail" },
+    }),
+    google: true as const,
+  };
+  const mochi = agent("mochi", { chat_changes: 2, latest: reply, attention: reply, result: reply, work: [reply] });
+  const cog = agent("cog", { chat_changes: 1 });
+  const connected = { ...gmail, account: "private@example.com", accounts: [{ account: "private@example.com" }, { account: "second@example.com" }] };
+  const first = app(t, { messages: { mochi: [], cog: [row("hi", { agent_id: "cog" })] }, caughtUp: { cog: 1 } });
+  const responses = {
+    "GET /connections": () => [connected],
+    "GET /agents": () => [mochi, cog],
+    "GET /agents/mochi/messages": () => [ordinary, reply],
+    "GET /agents/mochi/pinned": () => [reply, ordinary],
+    "GET /agents/mochi/about": () => ({ instructions: "", memories: [], jobs: [], work: [reply, ordinary] }),
+  };
+  Object.assign(first.answers, responses);
+  first.streams.push(() => stream().response);
+  first.store.startSync();
+  await settle();
+  await first.store.loadAbout("mochi");
+  await first.store.loadPinned("mochi");
+  first.store.updateDraft("mochi", { text: "My answer", replyTo: reply });
+  const saved = first.savedNow();
+  assert.doesNotMatch(JSON.stringify(saved), /private|second@example/);
+  assert.deepEqual(saved.caughtUp, { cog: 1 });
+  assert.deepEqual(saved.messages.mochi, [ordinary]);
+  assert.deepEqual(saved.pinned.mochi, [ordinary]);
+  assert.deepEqual(saved.about.mochi.work, [ordinary]);
+  assert.deepEqual(saved.agents[0], agent("mochi", { chat_changes: 2, attention: null, result: null }));
+  assert.deepEqual(first.store.useAgent("mochi"), mochi);
+  assert.deepEqual(first.store.useConnections(), [connected]);
+  assert.deepEqual(first.store.useAbout("mochi")?.work, [reply, ordinary]);
+  first.store.stopSync();
+
+  const second = first.restart();
+  assert.deepEqual(second.store.useMessages("mochi"), [ordinary]);
+  assert.equal(second.store.useDraft("mochi", "text"), "My answer");
+  assert.doesNotMatch(JSON.stringify(second.store.useDraft("mochi", "replyTo")), /private/);
+  assert.equal(second.store.useConnections(), null);
+  Object.assign(second.answers, responses);
+  const events = stream();
+  second.streams.push(() => events.response);
+  second.store.startSync();
+  await settle();
+  assert.deepEqual(second.asked().filter((path) => path.endsWith("/messages")), ["GET /agents/mochi/messages"]);
+  assert.deepEqual(second.store.useMessages("mochi"), [ordinary, reply]);
+  assert.deepEqual(second.store.usePinned("mochi"), [reply, ordinary]);
+  assert.deepEqual(second.store.useDraft("mochi", "replyTo"), reply);
+  assert.deepEqual(second.store.useConnections(), [connected]);
+  await second.store.loadAbout("mochi");
+
+  const removed = row("Reply removed", { id: reply.id, order: 1, pinned: true });
+  events.say({ agent: agent("mochi", { chat_changes: 3, latest: removed }), message: removed });
+  await settle();
+  assert.deepEqual(second.store.usePinned("mochi"), [removed, ordinary]);
+  assert.deepEqual(second.store.useMessages("mochi"), [ordinary, removed]);
+  assert.deepEqual(second.store.useAbout("mochi")?.work, [ordinary]);
+  assert.deepEqual(second.store.useDraft("mochi", "replyTo"), removed);
+  assert.equal(second.savedNow().caughtUp.mochi, 3);
+  second.store.stopSync();
+});
+
+test("an interrupted reply to Google content preserves the send and reply IDs without saving the quote", async (t) => {
+  const first = app(t);
+  const reply = { ...row("private reply", { id: "reply" }), google: true as const };
+  first.store.updateDraft("mochi", { text: "Thanks", replyTo: reply });
+  first.answers["POST /agents/mochi/messages"] = () => new Promise(() => {});
+  void first.store.send("mochi");
+  const second = first.restart();
+  assert.doesNotMatch(JSON.stringify(second.store.useDraft("mochi", "replyTo")), /private/);
+  second.answers["POST /agents/mochi/messages"] = () => row("Thanks");
+  await second.store.send("mochi");
+  assert.equal((second.calls[0].body as FormData).get("replyTo"), "reply");
+  assert.deepEqual([...(first.calls[0].body as FormData)], [...(second.calls[0].body as FormData)]);
+});
+
+test("late chat, work and pin requests cannot restore a Google reply after removal", async (t) => {
+  const { store, answers, streams } = app(t);
+  const reply = { ...row("private reply", { id: "reply", pinned: true }), google: true as const };
+  const removed = row("Removed", { id: reply.id, pinned: true });
+  const events = stream();
+  streams.push(() => events.response);
+  answers["GET /agents"] = () => [agent("mochi")];
+  store.startSync();
+  await settle();
+  const old = Promise.withResolvers<Message[]>();
+  answers["GET /agents/mochi/messages"] = () => old.promise;
+  answers["GET /agents/mochi/pinned"] = () => old.promise;
+  answers["GET /agents/mochi/about"] = async () => ({ instructions: "", jobs: [], memories: [], work: await old.promise });
+  const loads = [store.loadMessages("mochi"), store.loadPinned("mochi"), store.loadAbout("mochi")];
+  answers["GET /agents/mochi/pinned"] = () => [removed];
+  events.say({ agent: agent("mochi", { chat_changes: 1 }), message: removed });
+  await settle();
+  old.resolve([reply]);
+  await Promise.all(loads);
+  assert.deepEqual(store.useMessages("mochi"), [removed]);
+  assert.deepEqual(store.usePinned("mochi"), [removed]);
+  assert.deepEqual(store.useAbout("mochi")?.work, []);
+  store.stopSync();
+});
+
+test("a cache that contains connected Google accounts drops their details and rechecks unmarked messages", async (t) => {
+  const connected = { ...gmail, account: "me@example.com", accounts: [{ account: "me@example.com" }] };
+  const ordinary = row("hello");
+  const { store, savedNow, answers, streams } = app(t, { connections: [connected], messages: { mochi: [ordinary] }, caughtUp: { mochi: 1 } });
+  assert.equal(savedNow().connections, null);
+  assert.deepEqual(store.useMessages("mochi"), [ordinary]);
+  const reply = { ...row("private", { id: "reply", pinned: true }), google: true as const };
+  answers["GET /agents"] = () => [agent("mochi", { chat_changes: 1 })];
+  answers["GET /agents/mochi/messages"] = () => [ordinary, reply];
+  answers["GET /agents/mochi/pinned"] = () => [reply];
+  const events = stream();
+  streams.push(() => events.response);
+  store.startSync();
+  await settle();
+  await store.loadPinned("mochi");
+  assert.deepEqual(store.useMessages("mochi"), [ordinary, reply]);
+  const removed = row("Removed", { id: reply.id, pinned: true });
+  events.say({ agent: agent("mochi", { chat_changes: 1 }), message: removed });
+  await settle();
+  assert.deepEqual(store.usePinned("mochi"), [removed]);
+  assert.deepEqual(store.useMessages("mochi"), [ordinary, removed]);
+  store.stopSync();
+});

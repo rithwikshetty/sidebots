@@ -241,12 +241,12 @@ Repeat every few days, weeks, months or years. For weeks, choose the days. For m
 
 Open Jobs on an agent or ask in chat. For example, "Check Gmail every ten minutes for mail from billing@example.com and tell me when an invoice arrives." **Starts** in the editor says what sets a job off. Besides **On a schedule**, a job can check for one of these as often as you choose. Checks that find nothing use no model tokens, and Run now skips the check.
 
-- **New mail** takes a Gmail search such as `from:billing@example.com subject:invoice`. The first check includes existing mail, and after that Sidebots starts the agent only for new matches.
-- **No reply** takes a number of days. The job runs when the last mail in a conversation is one you sent someone that long ago. An automatic reply, such as an out-of-office, doesn't count as an answer. Each conversation comes up once, and the first check looks back one more week.
+- **New mail** takes a Gmail search such as `from:billing@example.com subject:invoice`. The first check includes existing matches. Sidebots tracks the latest message in each matching conversation.
+- **No reply** takes a number of days. The job runs when the last mail in a conversation is one you sent someone that long ago. Sidebots ignores automatic replies when Gmail provides their headers. Each conversation comes up once, and the first check looks back one more week.
 - **Before a meeting** takes a number of minutes, such as 15, for meeting prep. A meeting moved to a new time gets a run of its own. Check at least as often as the minutes ahead, or a meeting can start between two checks.
 - **After a meeting** takes a number of minutes, for notes and follow-ups once a meeting has ended. Meetings that were over before you saved the job are left alone.
 
-Meeting jobs look at your ticked Google calendars and leave out events that take the whole day and ones you declined. A job keeps to the Google account it was saved with. When no check ran for a while, No reply and After a meeting catch up on at most a week.
+Meeting jobs look at your primary Google calendar and leave out events that take the whole day and ones you declined. A job keeps to the Google account it was saved with. When no check ran for a while, No reply and After a meeting catch up on at most a week.
 
 A job can also start when something arrives, with no schedule to set.
 
@@ -282,9 +282,13 @@ Sidebots never sees your password. The app's maker gives it a token for acting a
 
 Google identifies the app by its OAuth client ID. For your own build, create an [iOS client for each Apple bundle identifier](https://developers.google.com/identity/sign-in/ios/start-integrating), including `app.sidebots.desktop` for Mac. Set `SIDEBOTS_GOOGLE_CLIENT` when building the phone app and starting the server. Set `SIDEBOTS_GOOGLE_MAC_CLIENT` on the server for Mac. The server defaults to the bundled Google client ID and uses the phone ID for both devices when no separate Mac ID is supplied. A refresh uses the client that opened the connection.
 
-Enable the Gmail, Google Calendar and Google Drive APIs. Add `gmail.modify`, `gmail.send`, `calendar.events`, `calendar.calendarlist.readonly`, `drive.readonly` and `drive.file` to the consent screen. If the project is in testing, add yourself as a test user. Public access to restricted Gmail and Drive data requires Google review.
+In the same project, enable the Gmail, Google Calendar and Google Drive APIs and [their Workspace MCP services](https://developers.google.com/workspace/guides/configure-mcp-servers). In Google Auth Platform → Clients, select **Use this client for an AI-powered agent** for each Sidebots client. Add `gmail.modify`, `calendar.events`, `calendar.calendarlist.readonly`, `drive.readonly` and `drive.file` to the consent screen. If the project is in testing, add yourself as a test user. Public access to restricted Gmail and Drive data requires Google review.
 
-In Gmail, agents can search, read, draft replies, archive/label/triage messages, send mail and download attachments to their folder. In Google Drive, agents search your files and shared drives, read Google Docs as Markdown, read any tab of a Google Sheet, read Google Slides, extract text from PDFs on a Mac, download files locally and create Docs, text or CSV files.
+Your Mac sends requests to Google's Workspace MCP servers. When Google asks for confirmation, choose an option in the chat. Scheduled checks see only results available without confirmation.
+
+When an agent has access to a connected Google app, Sidebots starts chats with recent conversation history and asks the provider to use a temporary session. To follow up on a Google result, reply directly to that message. Sidebots excludes linked replies and approval cards from offline chat caches and notification previews. Removing a Google account clears those replies and cards, including mixed results, and unchanged managed downloads for that account. Jobs wait for the same account to reconnect. Usage counts include no Google content or account details.
+
+In Gmail, agents can search conversations, read messages, draft replies, archive and label messages, and send mail. For attachments, open the link to the message in Gmail. In Google Drive, agents search your files and shared drives, read Google Docs as Markdown, read any tab of a Google Sheet, read Google Slides, extract text from PDFs on a Mac, download files locally and create Docs, text or CSV files.
 
 Notion's tools are Notion's own. Notion runs a server that gives them, as [MCP](https://modelcontextprotocol.io), and Sidebots connects Claude Code or Codex to that server under your sign-in, so your agents have whichever tools Notion offers that day. A sign-in to Notion names no client id that Notion handed out. It names the address of a file, [sidebots.app/oauth-client.json](https://sidebots.app/oauth-client.json), which says what Sidebots is and where a sign-in may come back to, and Notion reads the file. Your own build signs in with the same file.
 
@@ -309,7 +313,7 @@ Before moving the folder or running an older version, quit Sidebots and stop its
 Adding a connection of Sidebots' own takes:
 
 - An entry in `CONNECTIONS` in `server/src/contract.ts`, with the name the apps show, what connecting it lets the agents do, and its logo: the one shape and the colour [Simple Icons](https://simpleicons.org) has for the brand.
-- An entry in `APPS` in `server/src/connections.ts`, with whose app it is, what its sign-in asks for, and the address of the MCP server its maker runs, as Notion's has. An app whose maker runs none has its tools there in its place, as Gmail's are. Each tool has a name, what the agent is told it does, what it takes, and what it does. A tool that changes something in the app, or speaks as the person, is marked `checked: "acts"`. An app of a maker that Sidebots doesn't sign in with yet also takes an entry in `MAKERS` there, with the maker's pages for OAuth, and its client id in `server/src/main.ts`.
+- An entry in `APPS` in `server/src/connections.ts`, with whose app it is, what its sign-in asks for, and the address of the MCP server its maker runs, as Notion's has. For Google Workspace, the tools in that table call the maker's server through `server/src/workspace.ts` so Sidebots can check account access and present approvals. Each tool has a name, what the agent is told it does, what it takes, and what it does. A tool that changes something in the app, or speaks as the person, is marked `checked: "acts"`. An app of a maker that Sidebots doesn't sign in with yet also takes an entry in `MAKERS` there, with the maker's pages for OAuth, and its client id in `server/src/main.ts`.
 - For an app whose tools are written there, a table change in `server/src/store.ts` that gives Codex sessions a fresh start, as the one for Gmail and Google Calendar does, since a Codex chat keeps the tools it started with.
 
 The phone app and the desktop app list whatever connections the server has, so neither needs a change.

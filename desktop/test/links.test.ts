@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { isAt, isDocument, isPublicHost, isSecureWeb, isWeb } from "../src/main/links.ts";
+import { isPublicHost } from "../src/main/hosts.ts";
+import { isAt, isDocument, isSecureWeb, isWeb } from "../src/main/links.ts";
 
 test("only an http or https address goes to the system browser", () => {
   for (const address of ["https://sidebots.app", "http://example.com/a?b=c", "HTTPS://EXAMPLE.COM"]) expect(isWeb(address)).toBe(true);

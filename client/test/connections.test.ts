@@ -34,3 +34,15 @@ test("each account of an app is named, with the first as the default when there 
   assert.deepEqual(connectedAs(connected("gmail", "me@example.com")), [{ account: "me@example.com", words: "Connected as me@example.com", remove: "Remove gmail" }]);
   assert.deepEqual(connectedAs({ ...connected("gmail", "a@example.com"), accounts: [{ account: "a@example.com" }, { account: "b@example.com" }] }).map((each) => [each.words, each.remove]), [["a@example.com · Default", "Remove a@example.com from gmail"], ["b@example.com", "Remove b@example.com from gmail"]]);
 });
+
+test("removing a Google app or one account warns about related replies and managed downloads", () => {
+  for (const connection of ["gmail", "calendar", "drive"] as const) {
+    const app = connected(connection, "me@example.com");
+    const single = removeConnectionConfirmation(app, app.account!);
+    const multiple = removeConnectionConfirmation({ ...app, accounts: [...app.accounts, { account: "work@example.com" }] }, "work@example.com");
+    assert.equal(single.title, `Remove ${connection}?`);
+    assert.equal(multiple.title, "Remove work@example.com?");
+    for (const prompt of [single, multiple]) assert.match(prompt.message, /Sidebots will clear related replies and downloads it manages/);
+  }
+  assert.doesNotMatch(removeConnectionConfirmation(connected("notion", "workspace")).message, /replies|downloads/);
+});

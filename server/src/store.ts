@@ -37,7 +37,7 @@ export type McpServer = { id: ServerId; name: string; url: string; open: boolean
 /** A file as it arrives with a message. */
 export type Upload = { name: string; bytes: Uint8Array };
 /** What a message can carry besides its text: files, the message it answers, the job that sent it, when it is an ask, where the ask stands and what it asks, the other agent when it is between two, and the change it tells of when it is a notice of one. */
-export type Extras = { sendId?: string; requestId?: string; files?: Upload[]; replyTo?: string; jobId?: string; interim?: boolean; ask?: Ask; question?: Question; peerId?: string; switched?: Switched };
+export type Extras = { google?: ReadonlySet<string>; sendId?: string; requestId?: string; files?: Upload[]; replyTo?: string; jobId?: string; interim?: boolean; ask?: Ask; question?: Question; peerId?: string; switched?: Switched };
 /** What the person can change about an agent. */
 export type AgentChanges = Partial<Pick<Agent, "name" | "avatar_id" | "provider" | "model" | "effort" | "fast" | "muted" | "hidden" | "color" | "allowed_connections">>;
 /**
@@ -52,7 +52,7 @@ export type Change =
   | { agent: AgentWithLatest; deleted: false }
   | { agent: Agent; deleted: true }
   | { person_id: string; plan: Plan }
-  | { person_id: string; connections: true }
+  | { person_id: string; connections: true; removedSources?: string[] }
   | { person_id: string; shared_memory: string }
   | { person_id: string; agentId: string; instructions: string }
   | { person_id: string; job: Job }
@@ -163,6 +163,8 @@ alter table jobs rename column gmail_error to check_error;`,
   { table: "devices", column: "remote", change: "alter table devices add column remote integer not null default 0" },
   { table: "jobs", column: "webhook_hash", change: "alter table jobs add column webhook_hash text" },
   REFRESH_CODEX_TOOLS,
+  REFRESH_CODEX_TOOLS,
+  { table: "messages", column: "google_sources", change: "alter table messages add column google_sources text" },
 ];
 
 const SCHEMA = `
@@ -212,8 +214,16 @@ create table if not exists messages (
   switched    text,
   send_id     text,
   request_id  text,
+  google_sources text,
   pinned      integer not null default 0,
   created_at  integer not null
+);
+create table if not exists google_files (
+  agent_id text not null references agents(id) on delete cascade,
+  path text not null,
+  stamp text not null,
+  sources text not null,
+  primary key (agent_id, path)
 );
 create virtual table if not exists messages_fts using fts5(body, attachments, content='messages', content_rowid='rowid', tokenize='unicode61');
 create table if not exists commitments (
@@ -378,6 +388,7 @@ const PAIRING_MS = 10 * 60_000;
 const secret = () => randomBytes(32).toString("base64url");
 /** What the database keeps of a secret, so that nobody who reads the database can use it. */
 const hashOf = (value: string) => createHash("sha256").update(value).digest("hex");
+export const googleSource = (person: string, app: ConnectionId, account: string) => hashOf(JSON.stringify([person, app, account.trim().toLowerCase()]));
 
 // Which messages a query means, as conditions on a row. `?1` is an agent's id.
 // A message between the agent and the person, or an ask, which is the person's to answer whoever it was raised for.
@@ -409,9 +420,10 @@ const UNTOLD = `agent_id = ?1 and (job_id is not null and seen_at is null) and $
 // The place a new message takes: above every message there is, and above every one there has been. Left to itself SQLite gives a new row the place after the last one there is, which a deleted agent's message had when its messages were the last.
 const NEXT_ORDER = "(select max((select coalesce(max(rowid), 0) from messages), coalesce((select cast(value as integer) from settings where name = 'order'), 0)) + 1)";
 /** A message as SQLite holds it, with its attachments, its question and its change as JSON text and yes and no as 1 and 0. */
-type Row = Omit<Message, "attachments" | "interim" | "question" | "switched" | "pinned"> & { send_id: string | null; request_id: string | null; attachments: string; interim: number; question: string | null; switched: string | null; pinned: number };
-const toMessage = ({ send_id: _sendId, request_id: _requestId, pinned, ...row }: Row): Message => ({
+type Row = Omit<Message, "google" | "attachments" | "interim" | "question" | "switched" | "pinned"> & { google_sources: string | null; send_id: string | null; request_id: string | null; attachments: string; interim: number; question: string | null; switched: string | null; pinned: number };
+const toMessage = ({ send_id: _sendId, request_id: _requestId, google_sources, pinned, ...row }: Row): Message => ({
   ...row,
+  ...(google_sources && { google: true as const }),
   attachments: JSON.parse(row.attachments) as string[],
   interim: row.interim === 1,
   question: row.question === null ? null : (JSON.parse(row.question) as Question),
@@ -442,7 +454,7 @@ export function nextScheduledRun(job: Job, now: number, checkedAt = job.next_at)
  * to which every one sent or ended has been looked at. For a folder, it says
  * that the files already there have been noted.
  */
-export type ConditionCheck = { account: string; at?: number; ids: string[] };
+export type ConditionCheck = { disconnected?: string; account: string; at?: number; ids: string[] };
 /** Where the server answers on this computer. */
 export const PORT = Number(process.env.PORT ?? 4317);
 /** Something that arrived for a job: a file in its folder, by name, or the body of a call to its webhook. Its `key` tells a repeat of it. */
@@ -692,9 +704,47 @@ export function openStore(home: string, key?: Key) {
     changed({ message, agents: agents.filter((agent) => agent !== undefined), ...(pinOnly && { pinOnly }) });
   };
 
+  const fileStamp = (agentId: string, path: string) => {
+    if (path !== `attachments/${basename(path)}` || !ATTACHMENT_NAME.test(basename(path))) return;
+    const full = join(agentHome(agentId), path);
+    const info = lstatSync(full, { bigint: true, throwIfNoEntry: false });
+    if (!info?.isFile() || realpathSync(full) !== join(realpathSync(home), "agents", agentId, path)) return;
+    return [info.dev, info.ino, info.size, info.mtimeNs].join("/");
+  };
+  const trackFile = (agentId: string, path: string, sources: ReadonlySet<string>) => {
+    const stamp = sources.size && fileStamp(agentId, path);
+    if (stamp) db.prepare("insert or replace into google_files values (?, ?, ?, ?)").run(agentId, path, stamp, JSON.stringify([...sources]));
+  };
+  const clearGoogle = (person: string, app: ConnectionId, account: string) => {
+    const source = googleSource(person, app, account);
+    const files = db.prepare("select agent_id, path, stamp from google_files where ? in (select value from json_each(sources))").all(source);
+    for (const { agent_id, path, stamp } of files) {
+      if (fileStamp(String(agent_id), String(path)) === stamp) rmSync(join(agentHome(String(agent_id)), String(path)), { force: true });
+      db.prepare("delete from google_files where agent_id = ? and path = ?").run(agent_id, path);
+    }
+    const rows = db.prepare("select id from messages where google_sources is not null and ? in (select value from json_each(google_sources))").all(source);
+    const clear = db.prepare(`update messages set body = 'Google content cleared after disconnecting.', attachments = '[]',
+      question = null, ask = null, pinned = 0, google_sources = null, status = iif(status in ('queued','running'), 'failed', status)
+      where id = ? returning ${MESSAGE}`);
+    for (const row of rows) messageChanged(toMessage(clear.get(row.id) as Row), true);
+    if (app !== "drive") {
+      const kind = app === "gmail" ? "gmail_query is not null or unanswered_days is not null" : "meeting_minutes is not null or meeting_ended_minutes is not null";
+      const jobs = db.prepare(`update jobs set last_check = json_set(last_check, '$.account', '', '$.ids', json_array(), '$.disconnected', ?), check_error = null, last_run_error = null
+        where agent_id in (select id from agents where person_id = ?) and (${kind})
+        and lower(json_extract(last_check, '$.account')) = lower(?) returning *`).all(source, person, account);
+      for (const row of jobs) jobChanged(row as JobRow);
+    }
+    return source;
+  };
+
   return {
     home,
     agentHome,
+    trackFile,
+    googleSources(id: string): string[] {
+      const row = db.prepare("select google_sources from messages where id = ?").get(id);
+      return row?.google_sources ? JSON.parse(String(row.google_sources)) : [];
+    },
     /** Puts a file in an agent's `attachments/` folder, and answers with its path there. */
     keepFile: (agentId: string, file: Upload): string => keepFiles([agentId], [file])[0],
 
@@ -846,9 +896,20 @@ export function openStore(home: string, key?: Key) {
       if (next.length === 0) delete theirs[connection];
       else theirs[connection] = next.length === 1 ? next[0] : next;
       all[personId] = theirs;
+      const removedSources: string[] = [];
+      if (connection === "gmail" || connection === "calendar" || connection === "drive") {
+        for (const old of existing) {
+          if (!next.some((item) => item.account.toLowerCase() === old.account.toLowerCase())) removedSources.push(clearGoogle(personId, connection, old.account));
+        }
+        if (kept && connection !== "drive") {
+          const jobs = db.prepare("update jobs set last_check = json_set(json_remove(last_check, '$.disconnected'), '$.account', ?), check_error = null where json_extract(last_check, '$.disconnected') = ? returning *")
+            .all(kept.account, googleSource(personId, connection, kept.account));
+          for (const row of jobs) jobChanged(row as JobRow);
+        }
+      }
       connectionsFile.write(all);
       const after = next.map((each) => `${each.account}\0${each.grant ?? ""}`).join("\n");
-      if (after !== before) changed({ person_id: personId, connections: true });
+      if (after !== before) changed({ person_id: personId, connections: true, ...(removedSources.length && { removedSources }) });
     },
 
     /** All accounts Sidebots keeps for a connection the person made. */
@@ -1411,9 +1472,16 @@ export function openStore(home: string, key?: Key) {
      * muted. An update while the agent works doesn't, and neither does what it
      * says to another agent.
      */
-    addMessage(agentId: string, sender: Sender, body: string, status: Status, { sendId, requestId, files = [], replyTo, jobId, interim = false, ask, question, peerId, switched }: Extras = {}, batch?: { attachments: string[]; messages: Message[] }): Message {
+    addMessage(agentId: string, sender: Sender, body: string, status: Status, { google, sendId, requestId, files = [], replyTo, jobId, interim = false, ask, question, peerId, switched }: Extras = {}, batch?: { attachments: string[]; messages: Message[] }): Message {
       const attachments = batch?.attachments ?? keepFiles(peerId ? [agentId, peerId] : [agentId], files);
+      if (google?.size) {
+        for (const path of attachments) {
+          trackFile(agentId, path, google);
+          if (peerId) trackFile(peerId, path, google);
+        }
+      }
       const said: Omit<Message, "order"> = {
+        ...(google?.size && { google: true as const }),
         id: randomUUID(),
         agent_id: agentId,
         sender,
@@ -1431,7 +1499,7 @@ export function openStore(home: string, key?: Key) {
         pinned: false,
         created_at: Date.now(),
       };
-      const { lastInsertRowid } = db.prepare(`insert into messages (rowid, id, agent_id, sender, body, attachments, status, reply_to, job_id, interim, ask, question, peer_id, switched, created_at, send_id, request_id) values (${NEXT_ORDER}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      const { lastInsertRowid } = db.prepare(`insert into messages (rowid, id, agent_id, sender, body, attachments, status, reply_to, job_id, interim, ask, question, peer_id, switched, created_at, send_id, request_id, google_sources) values (${NEXT_ORDER}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         said.id,
         said.agent_id,
         said.sender,
@@ -1448,6 +1516,7 @@ export function openStore(home: string, key?: Key) {
         said.created_at,
         sendId ?? null,
         requestId ?? null,
+        google?.size ? JSON.stringify([...google]) : null,
       );
       const message: Message = { ...said, order: Number(lastInsertRowid) };
       if ((sender === "agent" && !interim && !betweenAgents(message)) || (sender === "sidebots" && status === "failed")) {
@@ -1784,10 +1853,11 @@ export function openStore(home: string, key?: Key) {
       for (const row of interrupted) {
         if (!offer || row.interim !== 1 || row.ask !== "allowed") continue;
         const work = this.message(String(row.agent_id), String(row.id));
-        if (work?.question?.kind !== "work") continue;
+        if (work?.question?.kind !== "work" || work.question.connection) continue;
         const progress = one(`select ${MESSAGE} from messages where request_id = ? and interim = 1 and ask is null order by rowid desc limit 1`, work.id);
         offer(work, progress);
       }
+      db.prepare(`update messages set ask = 'unanswered', status = 'done' where ${SUGGESTION} and (ask = 'waiting' or status = 'queued') and json_extract(question, '$.connection') is not null`).run();
       db.prepare(`update messages set ask = 'unanswered' where ask = 'waiting' and not ${SUGGESTION}`).run();
       for (const row of db.prepare("select * from jobs where last_run_status = 'running'").all() as JobRow[]) {
         const job = toJob(row);

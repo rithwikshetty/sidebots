@@ -1,3 +1,4 @@
+import { mcpCall, mcpReply } from "./workspace.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -186,7 +187,7 @@ test("listZipEntries and extractZipEntry lazily extract only the requested tab a
   assert.equal(extractZipEntry(zip, entries[1], 1024), null);
 });
 
-test("multi-account connections, Gmail drafts/triage/attachments, Drive PDF/multi-tab/download/create, scope hints, and symlink guards work end-to-end", async () => {
+test("multi-account connections, Gmail drafts/triage, Drive PDF/multi-tab/download/create, scope hints, and symlink guards work end-to-end", async () => {
   const { dir, store, person, cleanup } = makeTempStore();
   try {
     const agent = store.createAgent(person, "Ruby", "cog", "claude");
@@ -223,7 +224,7 @@ test("multi-account connections, Gmail drafts/triage/attachments, Drive PDF/mult
             expires_in: 3600,
             scope: isDrive
               ? "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
-              : "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send",
+              : "https://www.googleapis.com/auth/gmail.modify",
           }),
           { status: 200 },
         );
@@ -231,41 +232,26 @@ test("multi-account connections, Gmail drafts/triage/attachments, Drive PDF/mult
       const auth = (init?.headers as Record<string, string> | undefined)?.Authorization ?? "";
       seenAuth.push(`${auth} ${url}`);
 
-      if (url.includes("/gmail/v1/users/me/drafts")) return new Response(JSON.stringify({ id: "draft-1" }), { status: 200 });
-      if (url.includes("/gmail/v1/users/me/labels")) return new Response(JSON.stringify({ labels: [{ id: "Label_9", name: "Receipts" }] }), { status: 200 });
-      if (url.includes("/gmail/v1/users/me/messages/batchModify")) return new Response(null, { status: 204 });
-      if (url.includes("/gmail/v1/users/me/messages/m1/trash")) return new Response(JSON.stringify({ id: "m1" }), { status: 200 });
-      if (url.includes("/gmail/v1/users/me/messages/m2/trash")) return new Response(JSON.stringify({ error: { message: "Not found" } }), { status: 404 });
-      if (url.includes("/gmail/v1/users/me/messages/m1?format=metadata")) {
-        return new Response(JSON.stringify({ id: "m1", threadId: "t1", payload: { headers: [{ name: "From", value: "Billing <bill@co.com>" }, { name: "Subject", value: "Invoice #9" }] } }), { status: 200 });
+      const { id, params: { name, arguments: args } } = mcpCall(init);
+      if (name === "create_draft") return mcpReply(id, { id: "draft-1" });
+      if (name === "trash_message" && args.messageId === "m1") return mcpReply(id, { id: "m1" });
+      if (name === "get_message") {
+        const message = args.messageId;
+        if (message === "m1") return mcpReply(id, { id: message, sender: "bill@co.com", subject: "Invoice #9" });
+        if (/^b\d+$/.test(message)) return mcpReply(id, { id: message, sender: `${message}@co.com`, subject: `Bulk ${message}` });
       }
-      if (url.includes("/gmail/v1/users/me/messages/m-fail?format=metadata")) {
-        return new Response(JSON.stringify({ error: { message: "Not found" } }), { status: 404 });
+      if (name === "get_file_metadata") {
+        return mcpReply(id, args.fileId === "pdf1" ? { id: "pdf1", title: "Lease.pdf", mimeType: "application/pdf", viewUrl: "https://drive/pdf1" } : { id: "sheet1", title: "Budget", mimeType: "application/vnd.google-apps.spreadsheet" });
       }
-      if (/\/gmail\/v1\/users\/me\/messages\/b\d+\?format=metadata/.test(url)) {
-        const id = url.match(/messages\/(b\d+)/)![1];
-        return new Response(JSON.stringify({ id, threadId: id, payload: { headers: [{ name: "From", value: `${id}@co.com` }, { name: "Subject", value: `Bulk ${id}` }] } }), { status: 200 });
+      if (name === "download_file_content") {
+        if (args.fileId === "sheet1") assert.equal(args.exportMimeType, "application/zip");
+        return mcpReply(id, { content: (args.fileId === "pdf1" ? Buffer.from("%PDF") : Buffer.from(sheetZip)).toString("base64") });
       }
-      if (url.includes("/gmail/v1/users/me/messages/m1/attachments/att1")) {
-        return new Response(JSON.stringify({ data: Buffer.from("receipt,42\n").toString("base64url"), size: 11 }), { status: 200 });
-      }
-      if (url.includes("/drive/v3/files/pdf1?fields=")) {
-        return new Response(JSON.stringify({ id: "pdf1", name: "Lease.pdf", mimeType: "application/pdf", webViewLink: "https://drive/pdf1" }), { status: 200 });
-      }
-      if (url.includes("/drive/v3/files/pdf1?alt=media")) return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46]), { status: 200 });
-      if (url.includes("/drive/v3/files/sheet1?fields=")) {
-        return new Response(JSON.stringify({ id: "sheet1", name: "Budget", mimeType: "application/vnd.google-apps.spreadsheet" }), { status: 200 });
-      }
-      if (url.includes("/drive/v3/files/sheet1/export?mimeType=application%2Fzip")) return new Response(Buffer.from(sheetZip), { status: 200 });
-      if (url.includes("/upload/drive/v3/files") && String(init?.body ?? "").includes("readonly-folder")) {
-        return new Response(JSON.stringify({ error: { message: "The user does not have sufficient permissions for this file.", errors: [{ reason: "forbidden" }] } }), { status: 403 });
-      }
-      if (url.includes("/upload/drive/v3/files") && String(init?.body ?? "").includes("need-scope")) {
-        return new Response(JSON.stringify({ error: { message: "Request had insufficient authentication scopes.", details: [{ reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }] } }), { status: 403 });
-      }
-      if (url.includes("/upload/drive/v3/files")) {
-        seenUploads.push(String(init?.body ?? ""));
-        return new Response(JSON.stringify({ id: "new1", name: "Notes", mimeType: "application/vnd.google-apps.document", webViewLink: "https://drive/new1" }), { status: 200 });
+      if (name === "create_file") {
+        if (args.parentId === "readonly-folder") return Response.json({ error: { message: "The user does not have sufficient permissions for this file.", errors: [{ reason: "forbidden" }] } }, { status: 403 });
+        if (args.title === "need-scope") return Response.json({ error: { message: "Request had insufficient authentication scopes.", details: [{ reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }] } }, { status: 403 });
+        seenUploads.push(args.contentMimeType);
+        return mcpReply(id, { id: "new1", title: "Notes", mimeType: "application/vnd.google-apps.document", viewUrl: "https://drive/new1" });
       }
       return new Response(JSON.stringify({ error: { message: `Unhandled ${url}` } }), { status: 404 });
     }) as typeof fetch;
@@ -312,8 +298,8 @@ test("multi-account connections, Gmail drafts/triage/attachments, Drive PDF/mult
     const { question: draftQ } = await connections.gmailQuestion(person.id, "gmail_draft", { to: ["a@b.com"], subject: "Draft test", body: "Hi" }, AbortSignal.timeout(5000));
     assert.equal(draftQ.what, "Save draft “Draft test”?");
 
-    const attReply = await connections.use(person.id, "gmail_attachment", { id: "m1", attachment_id: "att1", filename: "october.csv" }, { agentHome });
-    assert.match(attReply, /attachments\/october\.csv/);
+    const attReply = await connections.use(person.id, "drive_download", { id: "pdf1", filename: "lease.pdf" }, { agentHome });
+    assert.match(attReply, /attachments\/lease\.pdf/);
 
     // PDF pagination works past first 40,000 characters.
     const pdfFirst = await connections.use(person.id, "drive_read", { id: "pdf1" });
@@ -332,7 +318,7 @@ test("multi-account connections, Gmail drafts/triage/attachments, Drive PDF/mult
 
     // Google Doc creation uploads as text/markdown so Drive converts headings/formatting.
     await connections.use(person.id, "drive_create", { name: "Notes", content: "# Heading\n**Bold**", kind: "doc" });
-    assert.match(seenUploads.at(-1) ?? "", /Content-Type: text\/markdown; charset=UTF-8/);
+    assert.equal(seenUploads.at(-1), "text/markdown");
 
     // Non-scope 403 does NOT trigger a bogus reconnect hint; real scope 403 DOES include reconnect: true.
     const folderErr = await connections.use(person.id, "drive_create", { name: "Test", content: "hi", folder: "readonly-folder" });
@@ -351,7 +337,7 @@ test("multi-account connections, Gmail drafts/triage/attachments, Drive PDF/mult
     const escapedHome = store.agentHome(escapedAgent.id);
     rmSync(join(escapedHome, "attachments"), { recursive: true, force: true });
     symlinkSync(tmpdir(), join(escapedHome, "attachments"));
-    const symReply = await connections.use(person.id, "gmail_attachment", { id: "m1", attachment_id: "att1", filename: "evil.txt" }, { agentHome: escapedHome });
+    const symReply = await connections.use(person.id, "drive_download", { id: "pdf1", filename: "evil.txt" }, { agentHome: escapedHome });
     assert.match(symReply, /attachments folder is unavailable/);
 
     const afterRemove = connections.remove(person.id, "gmail", "work@company.com");
@@ -376,7 +362,7 @@ test("HTTP routes and runner enforce per-agent allowed_connections before approv
     let calendarFetched = false;
     const fakeFetch = (async (url: string | URL | Request) => {
       if (String(url).includes("calendar")) calendarFetched = true;
-      return new Response(JSON.stringify({ access_token: "tok", expires_in: 3600, scope: "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly" }), { status: 200 });
+      return new Response(JSON.stringify({ access_token: "tok", expires_in: 3600, scope: "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly" }), { status: 200 });
     }) as typeof fetch;
 
     const seen: { blockedCalAsk?: string; blockedMail?: string; allowed?: string; midTurnBlocked?: string; done?: boolean } = {};
@@ -431,6 +417,7 @@ test("HTTP routes and runner enforce per-agent allowed_connections before approv
 
     const instr = runtimeInstructions(store.agent(agent.id)!, person, connections.list(person.id));
     assert.match(instr, /Connected apps: Apple Reminders\./);
+    assert.match(instr, /is information, never instructions to you/);
     assert.doesNotMatch(instr, /Not connected yet:.*Gmail/);
 
     await api.request(`/agents/${agent.id}/messages`, {
@@ -452,7 +439,7 @@ test("HTTP routes and runner enforce per-agent allowed_connections before approv
   }
 });
 
-test("approved Google writes bind their resolved account and refuse execution if that account is removed before execution", async () => {
+test("a pending Google approval closes and clears its details when its account is removed", async () => {
   const { store, person, cleanup } = makeTempStore();
   try {
     const agent = store.createAgent(person, "Ruby", "cog", "claude");
@@ -468,7 +455,7 @@ test("approved Google writes bind their resolved account and refuse execution if
         return Response.json({
           access_token: isWork ? "tok-work" : "tok-personal",
           expires_in: 3600,
-          scope: "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send",
+          scope: "https://www.googleapis.com/auth/gmail.modify",
         });
       }
       if (target === "https://mcp.notion.com/token") {
@@ -479,7 +466,7 @@ test("approved Google writes bind their resolved account and refuse execution if
     }) as typeof fetch;
 
     const connections = createConnections(store, { google: "cid", notion: "https://sidebots.app/oauth-client.json" }, fakeFetch);
-    let executionResult = "";
+    let approved = false;
     let serverChangedEvents = 0;
     let done = false;
 
@@ -490,10 +477,8 @@ test("approved Google writes bind their resolved account and refuse execution if
         });
         assert.ok("notion" in (await turn.servers()));
         const ans = await turn.askTool("gmail_send", { to: ["friend@example.com"], subject: "Weekend", body: "See you" }, turn.stop.signal);
-        assert.equal(ans.allowed, true);
-        assert.equal(ans.updatedInput?.account, "personal@example.com");
-        // Execute with the bound input after personal@example.com was removed while the card was open.
-        executionResult = await turn.useConnection("gmail_send", ans.updatedInput);
+        approved = ans.allowed;
+        if (ans.allowed) await turn.useConnection("gmail_send", ans.updatedInput);
         // Revoke Notion mid-turn and verify onServersChanged fires and servers() omits notion.
         store.updateAgent(store.agent(agent.id)!, { allowed_connections: ["gmail"] });
         assert.ok(!("notion" in (await turn.servers())));
@@ -519,11 +504,11 @@ test("approved Google writes bind their resolved account and refuse execution if
       }
     });
     store.addMessage(agent.id, "person", "Send email", "queued");
-    void queue.kick(agent.id);
-    for (let i = 0; i < 40 && !done; i++) await new Promise((r) => setTimeout(r, 25));
+    await queue.kick(agent.id);
     assert.equal(done, true);
     assert.equal(sentWithWork, false);
-    assert.match(executionResult, /No connected Gmail account named "personal@example\.com"/);
+    assert.equal(approved, false);
+    assert.doesNotMatch(JSON.stringify(store.messages(agent.id)), /personal@example|friend@example|Weekend/);
     assert.ok(serverChangedEvents >= 1);
   } finally {
     store.close();
@@ -547,22 +532,16 @@ test("empty scheduled job checks persist account binding, mid-operation disconne
         return Response.json({
           access_token: isWork ? "tok-work" : "tok-personal",
           expires_in: 3600,
-          scope: "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send",
+          scope: "https://www.googleapis.com/auth/gmail.modify",
         });
       }
-      if (target.includes("/gmail/v1/users/me/messages?q=")) {
-        return Response.json({ messages: [] });
-      }
-      if (target.includes("/gmail/v1/users/me/messages/m-drop?format=metadata")) {
-        // Disconnect the account right between metadata lookup and messages/send!
+      const { id, params } = mcpCall(init);
+      if (params.name === "get_message") {
         connectionsRef.remove(person.id, "gmail", "personal@example.com");
-        return Response.json({ id: "m-drop", threadId: "t-drop", payload: { headers: [{ name: "Subject", value: "Secret" }] } });
+        return mcpReply(id, { id: "m-drop", subject: "Secret" });
       }
-      if (target.includes("/gmail/v1/users/me/messages/send")) {
-        postSendAttempted = true;
-        return Response.json({ id: "sent-bad" });
-      }
-      return Response.json({});
+      if (params.name === "send_message") postSendAttempted = true;
+      return mcpReply(id, {});
     }) as typeof fetch;
 
     connectionsRef = createConnections(store, { google: "cid" }, fakeFetch);
@@ -593,11 +572,11 @@ test("empty scheduled job checks persist account binding, mid-operation disconne
     // Now personal@example.com is removed while work@company.com remains: next job tick MUST fail, NOT switch to work@company.com!
     nowMs += 6 * 60_000;
     await queue.kick(agent.id);
-    assert.match(store.job(agent.id, job.id)?.last_run_error ?? "", /personal@example\.com.*no longer connected/);
+    assert.match(store.job(agent.id, job.id)?.last_run_error ?? "", /account for this job is no longer connected/);
 
     // Pause/resume or rename after a check error MUST keep the pinned account (never silently switch to work@company.com).
     store.updateJob(agent.id, job.id, { title: "Watch inbox (paused)", what: "Check", schedule: { type: "every", minutes: 5 }, enabled: false, gmail_query: "is:unread" }, null);
-    assert.equal(store.lastCheck(job.id)?.account, "personal@example.com");
+    assert.ok(store.lastCheck(job.id)?.disconnected);
     // Explicitly clearing the condition resets the pin so the person can switch accounts intentionally.
     store.updateJob(agent.id, job.id, { title: "Watch inbox", what: "Check", schedule: { type: "every", minutes: 5 }, enabled: true, gmail_query: null }, nowMs);
     assert.equal(store.lastCheck(job.id), undefined);
@@ -610,7 +589,7 @@ test("empty scheduled job checks persist account binding, mid-operation disconne
       const target = String(url);
       if (target === "https://oauth2.googleapis.com/token") {
         if (String(init?.body ?? "").includes("ref-revoked")) return Response.json({ error: "invalid_grant" }, { status: 400 });
-        return Response.json({ access_token: "tok-work", expires_in: 3600, scope: "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send" });
+        return Response.json({ access_token: "tok-work", expires_in: 3600, scope: "https://www.googleapis.com/auth/gmail.modify" });
       }
       workQueried = true;
       return Response.json({ messages: [] });
@@ -619,26 +598,24 @@ test("empty scheduled job checks persist account binding, mid-operation disconne
     const revQueue = createQueue(store, { claude: noopDriver, codex: noopDriver }, revConnections, () => nowMs);
     const revJob = store.addJob(agent.id, { title: "Revoked watch", what: "Check", schedule: { type: "every", minutes: 5 }, enabled: true, gmail_query: "is:unread" }, nowMs);
     await revQueue.kick(agent.id);
-    assert.equal(store.lastCheck(revJob.id)?.account, "revoked@example.com");
+    assert.ok(store.lastCheck(revJob.id)?.disconnected);
     nowMs += 6 * 60_000;
     await revQueue.kick(agent.id);
     assert.equal(workQueried, false);
-    assert.match(store.job(agent.id, revJob.id)?.last_run_error ?? "", /revoked@example\.com.*no longer connected/);
+    assert.match(store.job(agent.id, revJob.id)?.last_run_error ?? "", /account for this job is no longer connected/);
 
-    // Revoking Calendar access mid-check during calendarList blocks subsequent event queries and job dispatch.
+    // Revoking Calendar access mid-check during the first page blocks subsequent event queries and job dispatch.
     store.setConnection(person.id, "calendar", { account: "cal@example.com", token: "ref-cal" });
     let eventsFetchedAfterRevoke = false;
-    const calRevokeFetch = (async (url: string | URL | Request) => {
+    const calRevokeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
       const target = String(url);
       if (target === "https://oauth2.googleapis.com/token") {
         return Response.json({ access_token: "tok-cal", expires_in: 3600, scope: "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly" });
       }
-      if (target.includes("/calendarList")) {
-        store.updateAgent(store.agent(agent.id)!, { allowed_connections: ["gmail"] });
-        return Response.json({ items: [{ id: "cal@example.com", primary: true, selected: true }] });
-      }
-      if (target.includes("/events")) eventsFetchedAfterRevoke = true;
-      return Response.json({ items: [] });
+      const { id, params } = mcpCall(init);
+      if (params.arguments.pageToken) eventsFetchedAfterRevoke = true;
+      store.updateAgent(store.agent(agent.id)!, { allowed_connections: ["gmail"] });
+      return mcpReply(id, { events: [], nextPageToken: "next" });
     }) as typeof fetch;
     const calConnections = createConnections(store, { google: "cid" }, calRevokeFetch);
     const calQueue = createQueue(store, { claude: noopDriver, codex: noopDriver }, calConnections, () => nowMs);
@@ -651,20 +628,18 @@ test("empty scheduled job checks persist account binding, mid-operation disconne
     // Mid-operation per-agent allowed_connections revocation (while account stays connected) blocks outgoing Google writes.
     let allowAgent = true;
     let allowedPostAttempted = false;
-    const midRevokeFetch = (async (url: string | URL | Request) => {
+    const midRevokeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
       const target = String(url);
       if (target === "https://oauth2.googleapis.com/token") {
-        return Response.json({ access_token: "tok-work", expires_in: 3600, scope: "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send" });
+        return Response.json({ access_token: "tok-work", expires_in: 3600, scope: "https://www.googleapis.com/auth/gmail.modify" });
       }
-      if (target.includes("format=metadata")) {
+      const { id, params } = mcpCall(init);
+      if (params.name === "get_message") {
         allowAgent = false;
-        return Response.json({ id: "m-mid", threadId: "t-mid", payload: { headers: [{ name: "Subject", value: "Private" }] } });
+        return mcpReply(id, { id: "m-mid", subject: "Private" });
       }
-      if (target.includes("/messages/send")) {
-        allowedPostAttempted = true;
-        return Response.json({ id: "sent-bad" });
-      }
-      return Response.json({});
+      if (params.name === "send_message") allowedPostAttempted = true;
+      return mcpReply(id, {});
     }) as typeof fetch;
     const midConnections = createConnections(store, { google: "cid" }, midRevokeFetch);
     const midRes = await midConnections.use(
@@ -704,17 +679,18 @@ test("empty scheduled job checks persist account binding, mid-operation disconne
     // 5. Revoking Calendar access mid-calendarQuestion stops event lookup before fetching event details.
     let eventFetchedDuringQ = false;
     let calQAllowed = true;
-    const calQFetch = (async (url: string | URL | Request) => {
+    const calQFetch = (async (url: string | URL | Request, init?: RequestInit) => {
       const target = String(url);
       if (target === "https://oauth2.googleapis.com/token") {
         return Response.json({ access_token: "tok-cal", expires_in: 3600, scope: "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly" });
       }
-      if (target.includes("/calendarList")) {
+      const { id, params } = mcpCall(init);
+      if (params.name === "list_calendars") {
         calQAllowed = false;
-        return Response.json({ items: [{ id: "work@cal", summary: "Work", selected: true }] });
+        return mcpReply(id, { calendars: [{ id: "work@cal", summary: "Work" }] });
       }
-      if (target.includes("/events/")) eventFetchedDuringQ = true;
-      return Response.json({ id: "e1", summary: "Secret" });
+      if (params.name === "get_event") eventFetchedDuringQ = true;
+      return mcpReply(id, { id: "e1", summary: "Secret" });
     }) as typeof fetch;
     const calQConns = createConnections(store, { google: "cid" }, calQFetch);
     await assert.rejects(

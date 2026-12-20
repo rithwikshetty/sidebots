@@ -1,3 +1,4 @@
+import { mcpCall, mcpReply } from "./workspace.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -12,7 +13,7 @@ import { createQueue, type Turn, type TurnResult } from "../src/runner.ts";
 import { openStore } from "../src/store.ts";
 import { CALL_BYTES, folderFiles, readDropped, senderKey } from "../src/triggers.ts";
 
-const GOOGLE = ["gmail.modify", "gmail.send", "calendar.events", "calendar.calendarlist.readonly"].map((scope) => `https://www.googleapis.com/auth/${scope}`).join(" ");
+const GOOGLE = ["gmail.modify", "calendar.events", "calendar.calendarlist.readonly"].map((scope) => `https://www.googleapis.com/auth/${scope}`).join(" ");
 
 /** A Sidebots with two people, whose runs `answer` takes the place of a provider for. Each run's prompt is kept, and `fail` has the next ones fail. */
 function setup(address?: string) {
@@ -32,8 +33,11 @@ function setup(address?: string) {
     return { sessionId: "session", contextTokens: 0, cost: 0, tokens: 0 };
   };
   const provider = { runTurn, models: async () => [], limits: async () => [] };
-  const connections = createConnections(store, { google: "sidebots-test.apps.googleusercontent.com" }, async (url, init) =>
-    Response.json(String(url).endsWith("/token") ? { access_token: new URLSearchParams(String(init?.body)).get("refresh_token"), expires_in: 3600, scope: GOOGLE } : state.google(String(url), new Headers(init?.headers).get("Authorization")!)));
+  const connections = createConnections(store, { google: "sidebots-test.apps.googleusercontent.com" }, async (url, init) => {
+    if (String(url).endsWith("/token")) return Response.json({ access_token: new URLSearchParams(String(init?.body)).get("refresh_token"), expires_in: 3600, scope: GOOGLE });
+    const { id, params } = mcpCall(init);
+    return mcpReply(id, state.google(params.name, new Headers(init?.headers).get("Authorization")!));
+  });
   const queue = createQueue(store, { claude: { ...claude, ...provider }, codex: { ...codex, ...provider, forget: () => undefined } }, connections);
   const app = createApi(store, queue, connections, "Test computer", false);
   const devices = people.map((person) => `Bearer ${store.pair(store.addPairing(person.id).code, "Phone", "phone")!.key}`);
@@ -355,11 +359,12 @@ test("a job follows up on meetings that ended and on mail with no answer, on the
   const me = people[0].id;
   for (const account of ["alex@example.com", "work@example.com"]) for (const app of ["gmail", "calendar"] as const) store.setConnection(me, app, { account, token: account });
   const ended = new Date(Date.now() - 5 * 60_000).toISOString();
-  state.google = (url) => {
-    if (url.includes("/calendarList")) return { items: [{ id: "alex@example.com", primary: true, selected: true }] };
-    if (url.includes("/events")) return { items: [{ id: "standup", start: { dateTime: ended }, end: { dateTime: ended } }] };
-    if (url.includes("/threads/")) return { messages: [{ id: "m1", internalDate: String(Date.now() - 2.5 * 24 * 60 * 60_000), labelIds: ["SENT"], payload: { headers: [{ name: "To", value: "anna@example.com" }] } }] };
-    return { messages: [{ id: "m1", threadId: "t1" }] };
+  state.google = (name) => {
+    const event = { id: "standup", start: { dateTime: ended }, end: { dateTime: ended } };
+    if (name === "list_events") return { events: [event] };
+    if (name === "get_event") return event;
+    if (name === "get_thread") return { id: "t1", messages: [{ id: "m1", date: new Date(Date.now() - 2.5 * 24 * 60 * 60_000).toISOString(), labelIds: ["SENT"], toRecipients: ["anna@example.com"] }] };
+    return { threads: [{ id: "t1" }] };
   };
   const save = (body: object) => ask<Job & { error: string }>(0, "POST", jobs, { title: "Follow up", what: "Draft it.", schedule: { type: "every", minutes: 10 }, ...body });
   for (const [body, why] of [
@@ -406,6 +411,6 @@ test("a job follows up on meetings that ended and on mail with no answer, on the
   assert.equal(prompts.length, 2);
   store.setConnection(me, "gmail", null, "alex@example.com");
   await due();
-  assert.match(job(id).last_run_error!, /^Couldn't check Gmail\. This job checks Gmail for alex@example\.com, which is no longer connected/);
+  assert.match(job(id).last_run_error!, /^Couldn't check Gmail\. The Google account for this job is no longer connected/);
   assert.equal(prompts.length, 2);
 });

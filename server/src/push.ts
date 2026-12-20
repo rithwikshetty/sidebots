@@ -59,7 +59,7 @@ export function startPush(store: Store, send: SendPush, holdMs = NOTIFY_AFTER_MS
     // A muted agent's unread replies show on its own row, and never on the app's icon.
     const badge = store.agentsFor(agent.person_id).reduce((total, each) => total + (each.muted ? 0 : each.unread), 0);
     const ask = askInFull(message, BODY_CHARS);
-    const notice: Notice = { title: agent.name, body: ask ?? oneLine(message).slice(0, BODY_CHARS), badge, agentId: agent.id, messageId: message.id, ...(ask ? { answerable: true } : {}) };
+    const notice: Notice = { title: agent.name, body: message.google ? "Open Sidebots to see this Google update." : ask ?? oneLine(message).slice(0, BODY_CHARS), badge, agentId: agent.id, messageId: message.id, ...(ask ? { answerable: true } : {}) };
     for (const { notificationKey, ...to } of store.pushTargetsFor(agent.person_id)) {
       void send(to, { sealed: seal(notice, notificationKey), messageId: message.id }).then((result) => {
         if (result === "gone") store.clearPushToken(to.token);
