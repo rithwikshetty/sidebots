@@ -295,9 +295,11 @@ Notion's tools are Notion's own. Notion runs a server that gives them, as [MCP](
 Outlook connects directly to Microsoft Graph for work or school accounts with Exchange Online. Agents can search and read mail, save file attachments up to 25 MB in their own folder and read events on the default calendar. For example, ask “Find the latest invoice from our travel agent and save the PDF.” The connection is read-only in Microsoft 365.
 
 1. In Microsoft Entra, [register a desktop app](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration) for **Accounts in any organizational directory**. Sidebots uses Microsoft's `organizations` endpoint.
-2. Under **Authentication → Add a platform → Mobile and desktop applications**, add the custom redirect URI `app.sidebots:/oauth2redirect` exactly as written. Both apps use this public client with authorization code and PKCE. Leave client secrets unset.
+2. Under **Authentication → Add a platform → Mobile and desktop applications**, add the custom redirect URI `app.sidebots://oauth2redirect` exactly as written. Both apps use this public client with authorization code and PKCE. Leave client secrets unset.
 3. Under **API permissions**, use Microsoft Graph **delegated** permissions `Mail.Read` and `Calendars.ReadBasic`. Sign-in also requests `openid`, `profile`, `email` and `offline_access` to identify the account and refresh access. Your organization may require administrator approval.
 4. Set `SIDEBOTS_MICROSOFT_CLIENT` to the **Application (client) ID** in the environment of the Sidebots server or the Mac app that launches it. Restart it, then choose **Settings → Connections → Microsoft 365 Outlook**. In an existing Codex chat without the Outlook tools, choose **Fresh start** from the chat menu to load them. This clears the session context and keeps the chat history and memory.
+
+If your work address changes, sign in again. Sidebots updates the address in place and keeps the same default account. It rejects a different Microsoft account using an address already connected.
 
 For [shared free/busy](https://learn.microsoft.com/en-us/graph/api/calendar-getschedule?view=graph-rest-1.0), give the email addresses to check, including your own if needed. Sidebots returns 15-minute availability for up to 20 addresses and seven days per request. It leaves out meeting details. Tentative and out-of-office time count as busy. Graph groups working elsewhere with free time. Missing, inaccessible or incomplete schedules are marked unknown.
 

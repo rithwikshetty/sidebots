@@ -12,6 +12,10 @@ const TOKEN = "https://login.microsoftonline.com/organizations/oauth2/v2.0/token
 const GRAPH = "https://graph.microsoft.com/v1.0/me";
 const SCOPE = "Mail.Read Calendars.ReadBasic";
 const account = "alex@example.com";
+const tid = "11111111-1111-1111-1111-111111111111";
+const oid = "22222222-2222-2222-2222-222222222222";
+const otherId = "33333333-3333-3333-3333-333333333333";
+const idToken = (claims: object) => `head.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.signature`;
 const window = { from: "2026-12-20T14:30+05:30", to: "2026-12-20T15:30+05:30" };
 
 function setup(t: TestContext, request: typeof fetch) {
@@ -35,8 +39,7 @@ test("Outlook binds the Microsoft code to the device, identity and original clie
       const fields = new URLSearchParams(String(init?.body));
       grants.push(fields);
       if (fields.has("code")) {
-        const claims = Buffer.from(JSON.stringify({ preferred_username: account })).toString("base64url");
-        return Response.json({ access_token: "brief", expires_in: 5, refresh_token: "first", id_token: `head.${claims}.signature`, scope: "https://graph.microsoft.com/mail.read Calendars.ReadBasic" });
+        return Response.json({ access_token: "brief", expires_in: 5, refresh_token: "first", id_token: idToken({ tid, oid, preferred_username: account }), scope: "https://graph.microsoft.com/mail.read Calendars.ReadBasic" });
       }
       if (fields.get("refresh_token") === "other") return Response.json({ error: "invalid_grant" }, { status: 400 });
       return Response.json({ access_token: "renewed", expires_in: 3600, refresh_token: "second", scope: SCOPE });
@@ -47,7 +50,11 @@ test("Outlook binds the Microsoft code to the device, identity and original clie
   const page = connections.signIn(id, "outlook", { kind: "desktop", id: "mac" });
   const url = new URL(page.url);
   assert.equal(url.origin + url.pathname, "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize");
-  assert.equal(page.redirect, "app.sidebots:/oauth2redirect");
+  assert.equal(page.redirect, "app.sidebots://oauth2redirect");
+  const wrong = "app.sidebots:/oauth2redirect";
+  const wrongPage = new URL(page.url);
+  wrongPage.searchParams.set("redirect_uri", wrong);
+  assert.throws(() => signInState({ url: wrongPage.href, redirect: wrong }, "outlook"), /verify/);
   assert.equal(url.searchParams.get("scope"), `openid profile email offline_access ${SCOPE}`);
   assert.equal(url.searchParams.get("prompt"), "select_account");
   assert.equal(signInState(page), signInState(page, "outlook"));
@@ -55,6 +62,7 @@ test("Outlook binds the Microsoft code to the device, identity and original clie
   assert.throws(() => signInState(page, "gmail"), /verify/);
   const reply = `${page.redirect}?code=once&state=${signInState(page)}`;
   await assert.rejects(connections.finish(id, "outlook", reply, "phone"), /run out/);
+  await assert.rejects(connections.finish(id, "outlook", reply.replace(page.redirect, wrong), "mac"), /doesn't match/);
   const connected = await connections.finish(id, "outlook", reply, "mac");
   assert.equal(connected.account, account);
   assert.equal(connections.isMultiAccount("outlook"), true);
@@ -72,13 +80,15 @@ test("Outlook binds the Microsoft code to the device, identity and original clie
   assert.equal(grants.at(-1)?.get("client_id"), "work-client");
   assert.equal(grants.at(-1)?.get("refresh_token"), "first");
   assert.equal(store.connection(id, "outlook", account)?.token, "second");
+  assert.equal(store.connection(id, "outlook", account)?.identity, `${tid}:${oid}`);
   assert.deepEqual(used, ["Bearer renewed"]);
   assert.equal(connections.remove(id, "outlook", account).account, null);
 });
 
 test("Outlook refuses partial permissions, missing identities and unscoped renewals", async (t) => {
   let scope = "Mail.Read";
-  const { store, id, connections } = setup(t, async () => Response.json({ access_token: "brief", refresh_token: "lasting", scope }));
+  let user: object = {};
+  const { store, id, connections } = setup(t, async () => Response.json({ access_token: "brief", refresh_token: "lasting", scope, id_token: idToken(user) }));
   const connect = () => {
     const page = connections.signIn(id, "outlook", { kind: "phone", id: "phone" });
     return connections.finish(id, "outlook", `${page.redirect}?code=once&state=${signInState(page)}`, "phone");
@@ -86,11 +96,58 @@ test("Outlook refuses partial permissions, missing identities and unscoped renew
   await assert.rejects(connect(), /didn't allow/);
   scope = SCOPE;
   await assert.rejects(connect(), /identify/);
+  for (user of [{ email: account, oid }, { email: account, tid }]) await assert.rejects(connect(), /identify/);
   assert.equal(connections.account(id, "outlook"), null);
   store.setConnection(id, "outlook", { account, token: "old" });
   scope = "Calendars.ReadBasic";
   assert.match(await connections.use(id, "outlook_search", { query: "" }), /no longer connected/);
   assert.equal(connections.account(id, "outlook"), null);
+});
+
+test("Outlook keeps the same default through renames and rejects email collisions across users or tenants", async (t) => {
+  const used: string[] = [];
+  let user = { tid, oid, email: account };
+  let token = "first";
+  const { store, id, connections } = setup(t, async (url, init) => {
+    if (url === TOKEN) return Response.json({ access_token: token, refresh_token: `refresh-${token}`, scope: SCOPE, id_token: idToken(user) });
+    used.push(new Headers(init?.headers).get("Authorization")!);
+    return Response.json({ value: [] });
+  });
+  const connect = (claims: typeof user, access: string) => {
+    user = claims;
+    token = access;
+    const page = connections.signIn(id, "outlook");
+    return connections.finish(id, "outlook", `${page.redirect}?code=once&state=${signInState(page)}`);
+  };
+  await connect(user, "first");
+  const other = "other@example.com";
+  await connect({ tid, oid: otherId, email: other }, "other");
+  await assert.rejects(connect({ tid: otherId, oid, email: account.toUpperCase() }, "collision"), /different account/);
+  await assert.rejects(connect({ tid, oid: otherId, email: account }, "collision"), /different account/);
+  assert.equal(store.connection(id, "outlook", account)?.token, "refresh-first");
+  await connections.use(id, "outlook_search", { query: "" });
+  const renamed = "new@example.com";
+  const result = await connect({ tid, oid, email: renamed }, "renamed");
+  assert.equal(result.account, renamed);
+  assert.deepEqual(result.accounts, [{ account: renamed }, { account: other }]);
+  assert.equal(store.connection(id, "outlook", renamed)?.token, "refresh-renamed");
+  assert.match(await connections.use(id, "outlook_search", { query: "", account }), /No connected.*new@example.com/);
+  await connections.use(id, "outlook_search", { query: "" });
+  await connections.use(id, "outlook_search", { query: "", account: other });
+  assert.deepEqual(used, ["Bearer first", "Bearer renamed", "Bearer other"]);
+  assert.equal(connections.remove(id, "outlook", renamed).account, other);
+});
+
+test("Outlook refuses a refresh that names another user without replacing credentials or reading mail", async (t) => {
+  const calls: string[] = [];
+  const { store, id, connections } = setup(t, async (url) => {
+    calls.push(String(url));
+    return Response.json({ access_token: "other", refresh_token: "wrong", scope: SCOPE, id_token: idToken({ tid, oid: otherId }) });
+  });
+  store.setConnection(id, "outlook", { account, identity: `${tid}:${oid}`, token: "original" });
+  assert.match(await connections.use(id, "outlook_search", { query: "" }), /different account/);
+  assert.deepEqual(calls, [TOKEN]);
+  assert.equal(store.connection(id, "outlook", account)?.token, "original");
 });
 
 function graph(t: TestContext, answer: (url: URL, init: RequestInit) => unknown) {
@@ -139,6 +196,20 @@ test("Outlook search, read and bounded file download keep an invoice in the agen
   assert.equal(await use("outlook_read", { id: message.id }, () => sent.length === 7 ? "Revoked" : null), "Revoked");
   assert.equal(sent.length, 7);
   assert.ok(CONNECTION_TOOLS.filter(({ connection }) => connection === "outlook").every((tool) => !tool.checked));
+});
+
+test("Outlook lists and downloads an inline-only receipt when hasAttachments is false", async (t) => {
+  const file = { "@odata.type": "#microsoft.graph.fileAttachment", id: "screenshot", name: "receipt.png", contentType: "image/png", size: 3 };
+  const { use, home } = graph(t, (url) => {
+    if (url.pathname.endsWith("/messages/receipt")) return { id: "receipt", hasAttachments: false, body: { content: "See receipt below." } };
+    if (url.pathname.endsWith("/attachments")) return { value: [{ ...file, isInline: true }] };
+    if (url.pathname.endsWith("/attachments/screenshot")) return file;
+    if (url.pathname.endsWith("/attachments/screenshot/$value")) return new Response("PNG");
+    throw new Error(url.href);
+  });
+  assert.match(await use("outlook_read", { id: "receipt" }), /receipt.png.*attachment_id screenshot/);
+  assert.match(await use("outlook_attachment", { id: "receipt", attachment_id: "screenshot" }), /attachments\/receipt.png/);
+  assert.equal(readFileSync(join(home, "attachments/receipt.png"), "utf8"), "PNG");
 });
 
 test("Outlook calendarView requests instants, reports omitted events and rejects reversed windows", async (t) => {

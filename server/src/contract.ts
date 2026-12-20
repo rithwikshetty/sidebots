@@ -296,7 +296,7 @@ export const SIGN_IN = {
   microsoft: {
     name: "Microsoft",
     authorize: "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize",
-    redirect: () => SIGN_IN_REDIRECT,
+    redirect: () => "app.sidebots://oauth2redirect",
     issuer: "https://login.microsoftonline.com/organizations/v2.0",
   },
   notion: {

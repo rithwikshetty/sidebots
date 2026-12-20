@@ -47,12 +47,20 @@ type SignInWith = {
   token: string;
   scopes: string[];
   resource?: string;
-  account(granted: Granted): string | undefined;
+  account(granted: Granted): { account?: string; identity?: string };
   redirect(client: string): string;
 };
 
-function identity(granted: Granted): { email?: string; preferred_username?: string } {
+function claims(granted: Granted): { email?: string; preferred_username?: string; tid?: string; oid?: string } {
   return JSON.parse(Buffer.from(granted.id_token?.split(".")[1] ?? "", "base64url").toString() || "{}");
+}
+
+const MICROSOFT_ID = z.object({ tid: z.guid(), oid: z.guid() });
+
+function microsoftIdentity(user: ReturnType<typeof claims>): string {
+  const parsed = MICROSOFT_ID.safeParse(user);
+  if (!parsed.success) throw new Error("Microsoft didn't identify the tenant and user. Sign in with a work account.");
+  return `${parsed.data.tid}:${parsed.data.oid}`.toLowerCase();
 }
 
 const MAKERS: Record<keyof typeof SIGN_IN, SignInWith> = {
@@ -63,7 +71,7 @@ const MAKERS: Record<keyof typeof SIGN_IN, SignInWith> = {
     token: "https://oauth2.googleapis.com/token",
     scopes: ["openid", "email"],
     // The id token names the account. It comes straight from Google, so there is no signature to check.
-    account: (granted) => identity(granted).email,
+    account: (granted) => ({ account: claims(granted).email }),
   },
   microsoft: {
     ...SIGN_IN.microsoft,
@@ -71,10 +79,10 @@ const MAKERS: Record<keyof typeof SIGN_IN, SignInWith> = {
     token: "https://login.microsoftonline.com/organizations/oauth2/v2.0/token",
     scopes: ["openid", "profile", "email", "offline_access"],
     account: (granted) => {
-      const { email, preferred_username } = identity(granted);
-      const account = email?.trim() || preferred_username?.trim();
+      const user = claims(granted);
+      const account = user.email?.trim() || user.preferred_username?.trim();
       if (!account) throw new Error("Microsoft didn't identify the account. Sign in with a work account.");
-      return account;
+      return { account, identity: microsoftIdentity(user) };
     },
   },
   notion: {
@@ -84,7 +92,7 @@ const MAKERS: Record<keyof typeof SIGN_IN, SignInWith> = {
     scopes: ["default"],
     resource: NOTION,
     // Notion names the workspace the person signed in to, and not the person.
-    account: (granted) => granted.workspace_name,
+    account: (granted) => ({ account: granted.workspace_name }),
   },
 };
 type Maker = keyof typeof MAKERS;
@@ -1027,14 +1035,12 @@ const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scope
           const url = `${GRAPH}/messages/${outlookId(id)}`;
           const mail = await call<OutlookMessage>(`${url}?$select=${MAIL_FIELDS},ccRecipients,body`, { headers: { Prefer: 'outlook.body-content-type="text"' } });
           const lines = outlookHeaders(mail);
-          if (mail.hasAttachments) {
-            const files = await call<GraphPage<OutlookFile>>(`${url}/attachments?$select=id,name,contentType,size&$top=100`);
-            for (const file of files.value) {
-              const key = file["@odata.type"] === "#microsoft.graph.fileAttachment" ? `attachment_id ${file.id}` : "not a downloadable file";
-              lines.push(`File: ${file.name} (${file.contentType}, ${file.size} bytes, ${key})`);
-            }
-            if (files["@odata.nextLink"]) lines.push("More attachments were omitted.");
+          const files = await call<GraphPage<OutlookFile>>(`${url}/attachments?$select=id,name,contentType,size&$top=100`);
+          for (const file of files.value) {
+            const key = file["@odata.type"] === "#microsoft.graph.fileAttachment" ? `attachment_id ${file.id}` : "not a downloadable file";
+            lines.push(`File: ${file.name} (${file.contentType}, ${file.size} bytes, ${key})`);
           }
+          if (files["@odata.nextLink"]) lines.push("More attachments were omitted.");
           const body = mail.body?.content ?? "";
           return [...lines, "", limitedMail(mail.body?.contentType?.toLowerCase() === "html" ? wordsOn(body) : body)].join("\n");
         },
@@ -1140,7 +1146,7 @@ export function createConnections(
     localGen.set(key, next);
     return next;
   };
-  const tokenKey = (personId: string, connection: ConnectionId, account: string) => `${personId} ${connection} ${account.toLowerCase()}`;
+  const tokenKey = (personId: string, connection: ConnectionId, kept: Kept) => `${personId} ${connection} ${kept.identity ?? kept.account.toLowerCase()}`;
   const checkMac = local.isMac ?? isMac;
   const runJxa = local.runJxa ?? runOsascript;
 
@@ -1194,13 +1200,13 @@ export function createConnections(
     };
   };
 
-  const hold = (personId: string, connection: ConnectionId, account: string, granted: Granted) => {
-    tokens.set(tokenKey(personId, connection, account), { token: granted.access_token, until: now() + (granted.expires_in ?? Infinity) * 1000 - FRESH_MS });
+  const hold = (personId: string, connection: ConnectionId, kept: Kept, granted: Granted) => {
+    tokens.set(tokenKey(personId, connection, kept), { token: granted.access_token, until: now() + (granted.expires_in ?? Infinity) * 1000 - FRESH_MS });
     return granted.access_token;
   };
 
-  const inHand = (personId: string, connection: ConnectionId, account: string) => {
-    const held = tokens.get(tokenKey(personId, connection, account));
+  const inHand = (personId: string, connection: ConnectionId, kept: Kept) => {
+    const held = tokens.get(tokenKey(personId, connection, kept));
     return held && held.until > now() ? held.token : undefined;
   };
 
@@ -1239,17 +1245,18 @@ export function createConnections(
     });
     // If the person re-signed this exact account while renewal was in flight, use its replacement token.
     const latest = store.connection(personId, connection, kept.account);
-    if (latest && (latest.token !== kept.token || (latest.grant ?? "") !== (kept.grant ?? ""))) return inHand(personId, connection, latest.account) ?? renewed(personId, connection, latest);
-    if (!latest) throw new Told(`${name} (${kept.account}) was removed. ${connect}`);
+    if (!latest || latest.identity !== kept.identity) throw new Told(`${name} (${kept.account}) was removed. ${connect}`);
+    if (latest.token !== kept.token || (latest.grant ?? "") !== (kept.grant ?? "")) return inHand(personId, connection, latest) ?? renewed(personId, connection, latest);
     if (!("error" in granted) && (isServer(connection) || allowsAll(connection, granted, false))) {
+      if (connection === "outlook" && granted.id_token && microsoftIdentity(claims(granted)) !== kept.identity) throw new Told("Microsoft returned a different account. Reconnect Outlook.");
       if (granted.refresh_token && granted.refresh_token !== kept.token) store.setConnection(personId, connection, { ...kept, token: granted.refresh_token });
-      return hold(personId, connection, kept.account, granted);
+      return hold(personId, connection, kept, granted);
     }
     // What a server the person added says in its own words stays out of the chat, since anyone can run one.
     if ("error" in granted && granted.error !== "invalid_grant" && !forgetRejectedClient(personId, connection, kept.client, granted.error)) throw new Told(`${granter.name} wouldn't renew the sign-in${isServer(connection) || connection === "outlook" ? "." : ` to ${name}: ${granted.error_description ?? granted.error}`}`);
     const hadMultiple = store.connectionAccounts(personId, connection).length > 1;
     store.setConnection(personId, connection, null, kept.account);
-    tokens.delete(tokenKey(personId, connection, kept.account));
+    tokens.delete(tokenKey(personId, connection, kept));
     throw new Told(`${name}${hadMultiple ? ` (${kept.account})` : ""} is no longer connected. ${connect}`);
   }
 
@@ -1260,9 +1267,9 @@ export function createConnections(
       store.setConnection(personId, connection, null, kept.account);
       throw new Told(`${nameOfConnection(personId, connection)} is no longer connected. ${howToConnect(connection)}`);
     }
-    const held = inHand(personId, connection, kept.account);
+    const held = inHand(personId, connection, kept);
     if (held) return held;
-    const key = tokenKey(personId, connection, kept.account);
+    const key = tokenKey(personId, connection, kept);
     const renewal = renewals.get(key) ?? renewed(personId, connection, kept).finally(() => renewals.delete(key));
     renewals.set(key, renewal);
     return renewal;
@@ -1275,7 +1282,8 @@ export function createConnections(
     return async <Said>(url: string, { method = "GET", body, rawBody, headers: extraHeaders, text, bytes }: CallRequest = {}) => {
       const denied = checkAllowed?.();
       if (denied) throw new Told(denied);
-      if (!store.connectionAccounts(personId, connection).some((each) => each.account.toLowerCase() === kept.account.toLowerCase())) {
+      const current = store.connection(personId, connection, kept.account);
+      if (!current || current.identity !== kept.identity) {
         throw new Told(`${name} is no longer connected as ${kept.account}.`);
       }
       const response = await request(url, {
@@ -1361,7 +1369,7 @@ export function createConnections(
     await answer.body?.cancel();
     const kept = store.connection(turn.personId, connection);
     if (held && kept && kept.expires === undefined) {
-      const key = tokenKey(turn.personId, connection, kept.account);
+      const key = tokenKey(turn.personId, connection, kept);
       if (tokens.get(key)?.token === held) tokens.delete(key);
       return send(await token(turn.personId, connection, kept.account));
     }
@@ -1536,44 +1544,42 @@ export function createConnections(
         const server = serverOf(personId, connection);
         if (!server) throw new Error(expired);
         const { host } = new URL(server.url);
-        tokens.delete(tokenKey(personId, connection, host));
         const lasting = granted.refresh_token ? { token: granted.refresh_token } : { token: granted.access_token, expires: granted.expires_in === undefined ? null : now() + granted.expires_in * 1000 };
-        store.setConnection(personId, connection, { account: host, ...lasting, grant: randomUUID(), client, auth: { token: granter.token, resource: granter.resource! } }, undefined, true);
-        if (granted.refresh_token) hold(personId, connection, host, granted);
+        const kept = { account: host, ...lasting, grant: randomUUID(), client, auth: { token: granter.token, resource: granter.resource! } };
+        tokens.delete(tokenKey(personId, connection, kept));
+        store.setConnection(personId, connection, kept, undefined, true);
+        if (granted.refresh_token) hold(personId, connection, kept, granted);
         return listed(personId, connection);
       }
       const { maker } = APPS[connection];
       if (!granted.refresh_token || !allowsAll(connection, granted, true)) {
         throw new Error(`${name} didn't allow everything ${CONNECTIONS[connection].name} needs. Connect it again, and allow all it asks for.`);
       }
-      const account = MAKERS[maker].account(granted)?.trim() || name;
+      const { account: label, identity } = MAKERS[maker].account(granted);
+      const account = label?.trim() || name;
       if (!multiAccount) {
-        for (const old of store.connectionAccounts(personId, connection)) tokens.delete(tokenKey(personId, connection, old.account));
+        for (const old of store.connectionAccounts(personId, connection)) tokens.delete(tokenKey(personId, connection, old));
       }
-      store.setConnection(personId, connection, { account, token: granted.refresh_token, grant: randomUUID(), ...((maker === "google" || maker === "microsoft") && { client }) }, undefined, !multiAccount);
-      hold(personId, connection, account, granted);
+      const kept = { account, identity, token: granted.refresh_token, grant: randomUUID(), ...((maker === "google" || maker === "microsoft") && { client }) };
+      store.setConnection(personId, connection, kept, undefined, !multiAccount);
+      hold(personId, connection, kept, granted);
       return listed(personId, connection);
     },
 
     remove(personId: string, connection: Connection, account?: string): Connected {
       signIns.delete(signInKey(personId, connection));
       bumpLocal(personId, connection);
-      if (account) {
-        store.setConnection(personId, connection, null, account);
-        tokens.delete(tokenKey(personId, connection, account));
-      } else {
-        for (const each of store.connectionAccounts(personId, connection)) {
-          tokens.delete(tokenKey(personId, connection, each.account));
-        }
-        store.setConnection(personId, connection, null);
+      for (const each of store.connectionAccounts(personId, connection)) {
+        if (!account || each.account.toLowerCase() === account.toLowerCase()) tokens.delete(tokenKey(personId, connection, each));
       }
+      store.setConnection(personId, connection, null, account);
       return listed(personId, connection);
     },
 
     /** Forgets a server the person added, with its sign-in and every agent's access to it. */
     removeServer(personId: string, id: ServerId): void {
       signIns.delete(signInKey(personId, id));
-      for (const { account } of store.connectionAccounts(personId, id)) tokens.delete(tokenKey(personId, id, account));
+      for (const each of store.connectionAccounts(personId, id)) tokens.delete(tokenKey(personId, id, each));
       store.removeServer(personId, id);
     },
 
