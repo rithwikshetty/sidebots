@@ -172,6 +172,16 @@ export type Tool<Input extends z.ZodRawShape = z.ZodRawShape> = {
 };
 const define = <Input extends z.ZodRawShape>(tool: Tool<Input>): Tool => tool as Tool;
 
+export async function runTool(turn: Turn, tool: Tool, input: Record<string, unknown>, signal: AbortSignal) {
+  if (tool.checked === "acts") {
+    const answer = await turn.askTool(tool.name, input, signal);
+    if (!answer.allowed) return { ok: false, text: answer.words };
+    if (turn.stop.signal.aborted || signal.aborted) return { ok: false, text: "The turn was stopped." };
+    input = answer.updatedInput ?? input;
+  }
+  return { ok: true, text: await tool.run(input, signal) };
+}
+
 // The most facts a tool's ask lists from what it was given, and the longest a value among them can be.
 const FACTS = 4;
 const FACT_CHARS = 80;
@@ -484,6 +494,7 @@ const FIRST_UPDATE_MS = 60_000;
 const UPDATE_GAP_MS = 3 * 60_000;
 // How long an ask waits for the person.
 const ASK_WAIT_MS = 30 * 60_000;
+export const REMOTE_TOOL_MS = ASK_WAIT_MS + 60_000;
 // The most an agent suggests in one turn.
 const SUGGESTIONS = 3;
 // How long what a provider said of a plan's limits stands before it is asked again, and how long it is given to answer.
@@ -1098,7 +1109,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
               store.answerAsk(message.id, answer, question.kind === "choice" ? value : undefined);
               resolve(answer === "allowed" ? { allowed: true, value } : { allowed: false, words });
             };
-            const late = () => settle("unanswered", stop.signal.aborted ? "The turn ended." : `${person.name} didn't answer in time. Skip it, finish the rest, and say in your reply what you couldn't do.`);
+            const late = () => settle("unanswered", stop.signal.aborted ? "The turn ended." : `${person.name} didn't answer in time. Don't try another way. Skip it, finish the rest, and say in your reply what you couldn't do.`);
             const timer = setTimeout(late, ASK_WAIT_MS);
             withdrawn.addEventListener("abort", late);
             asks.set(message.id, {
@@ -1166,7 +1177,10 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           const parsed = new Date(/^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed}T09:00` : trimmed);
           return Number.isNaN(parsed.getTime()) ? null : parsed.getTime();
         };
-        const served = connections.serve(person.id, () => (store.agent(agent.id) ?? agent).allowed_connections);
+        const served = connections.serve(person.id, () => (store.agent(agent.id) ?? agent).allowed_connections, async (server, name, input, signal) => {
+          const answer = await ask(toolQuestion(server, name, input), signal);
+          return answer.allowed ? null : answer.words;
+        });
         const result = await driver.runTurn({
           prompt,
           instructions: runtimeInstructions(store.agent(agent.id) ?? agent, person, connections.list(person.id), {
