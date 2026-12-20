@@ -3431,7 +3431,7 @@ test("an agent asks for a connection, the person makes it by signing in on their
       [{ connection: "notion", name: "Notion", allows: CONNECTIONS.notion.allows, kind: "oauth", account: null, accounts: [] }, null, true],
     ],
   );
-  assert.deepEqual(listed.slice(4).map((c) => [c.connection, c.kind]), [["reminders", "local"], ["notes", "local"], ["contacts", "local"]]);
+  assert.deepEqual(listed.slice(4).map((c) => [c.connection, c.kind]), [["apple_calendar", "local"], ["reminders", "local"], ["notes", "local"], ["contacts", "local"]]);
 
   // The phone opens Google's page, which is asked for what Gmail needs and comes back to the app.
   const signIn = (await call(ME, "POST", "/connections/gmail/sign-in")).json as { url: string; redirect: string };

@@ -525,7 +525,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     }
   });
 
-  /** Enables or disables a local macOS connection (Apple Reminders, Notes or Contacts). */
+  /** Enables or disables a local macOS connection. */
   app.put("/connections/:id/local", async (c) => {
     const connection = connectionNamed(c.var.person, c.req.param("id"));
     if (!connection || isServer(connection)) return c.json({ error: "No such connection." }, 404);

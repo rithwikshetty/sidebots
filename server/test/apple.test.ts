@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { deflateRawSync } from "node:zlib";
 import { createApi } from "../src/api.ts";
 import { appleQuestion, extractPdfText } from "../src/apple.ts";
-import { createConnections, extractZipEntry, listZipEntries } from "../src/connections.ts";
+import { CONNECTION_TOOLS, createConnections, extractZipEntry, listZipEntries } from "../src/connections.ts";
 import { CONTRACT_HEADER, CONTRACT_VERSION } from "../src/contract.ts";
 import { createQueue, runtimeInstructions, type Drivers, type Turn } from "../src/runner.ts";
 import { openStore } from "../src/store.ts";
@@ -388,9 +388,18 @@ test("HTTP routes and runner enforce per-agent allowed_connections before approv
         seen.blockedCalAsk = calAns.words;
         seen.blockedMail = await turn.useConnection("gmail_search", { query: "is:unread" });
         seen.allowed = await turn.useConnection("reminders_lists", {});
+        const denied = await turn.askTool("apple_calendar_remove_event", {}, turn.stop.signal);
+        assert.equal(denied.allowed, false);
+        assert.match(denied.words, /access to Apple Calendar/);
+        store.updateAgent(store.agent(agent.id)!, { allowed_connections: ["apple_calendar"] });
+        const coverage = await turn.useConnection("apple_calendar_availability", {
+          from: "2026-12-20", to: "2026-12-21", calendars: [{ provider: "google", account: "alex@example.com", calendar: "primary" }],
+        });
+        assert.deepEqual(JSON.parse(coverage).missingSelections, [1]);
         // Revoke Reminders mid-turn and verify live enforcement!
         store.updateAgent(store.agent(agent.id)!, { allowed_connections: [] });
         seen.midTurnBlocked = await turn.useConnection("reminders_lists", {});
+        assert.match(await turn.useConnection("apple_calendar_list", {}), /access to Apple Calendar/);
         turn.replied("Done", [turn.prompt.id]);
         seen.done = true;
         return { sessionId: "s1", contextTokens: 100, cost: 0, tokens: 100 };
@@ -403,6 +412,10 @@ test("HTTP routes and runner enforce per-agent allowed_connections before approv
     const drivers: Drivers = { claude: driver, codex: driver };
     const connections = createConnections(store, { google: "cid" }, fakeFetch, Date.now, {
       isMac: () => true,
+      runCalendar: async ({ action }) => {
+        assert.equal(action, "probe");
+        return {};
+      },
       runJxa: async (script) => {
         if (script.includes(".lists.length")) return "1";
         return JSON.stringify([{ id: "l1", name: "Work", incomplete: 1 }]);
@@ -415,6 +428,10 @@ test("HTTP routes and runner enforce per-agent allowed_connections before approv
     const blankDel = await api.request("/connections/gmail?account=", { method: "DELETE", headers: auth });
     assert.equal(blankDel.status, 400);
 
+    const apple = await api.request("/connections/apple_calendar/local", {
+      method: "PUT", headers: auth, body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(apple.status, 200);
     const toggleRes = await api.request("/connections/reminders/local", {
       method: "PUT",
       headers: { ...auth, "Content-Type": "application/json" },
@@ -748,4 +765,124 @@ test("empty scheduled job checks persist account binding, mid-operation disconne
     store.close();
     cleanup();
   }
+});
+
+test("Apple Calendar requires full access and exact IDs, previews single writes and keeps the same revision through execution", async (t) => {
+  const { store, person, cleanup } = makeTempStore();
+  t.after(() => { store.close(); cleanup(); });
+  const cloud = { provider: "apple", account: "s1", calendar: "c1", accountName: "iCloud", name: "Home" };
+  const other = { ...cloud, account: "s2", calendar: "c2", accountName: "Work" };
+  const ids = { account: cloud.account, calendar: cloud.calendar };
+  const event = { id: "e1", revision: "v1", title: "Practice", allDay: false, start: Date.parse("2026-12-01T10:00Z"), end: Date.parse("2026-12-01T11:00Z") };
+  const existing = { ...ids, id: event.id, revision: event.revision };
+  const when = { start: "2026-12-02", end: "2026-12-03" };
+  const requests: Record<string, unknown>[] = [];
+  let granted = false;
+  const connections = createConnections(store, {}, async () => { throw new Error("Unexpected network"); }, Date.now, {
+    isMac: () => true,
+    runCalendar: async (input) => {
+      requests.push(input);
+      if (!granted) throw new Error("Allow full Calendar access.");
+      if (input.action === "probe") return {};
+      if (input.action === "list") return { sources: [cloud, other] };
+      if (input.calendar !== "c1" || input.account !== "s1") throw new Error("No unique calendar");
+      if (input.action === "events") return { ...cloud, events: [event], more: true };
+      if (input.action === "event") return { ...cloud, event };
+      if (input.action === "add") return { ...cloud, id: "new" };
+      if (input.revision !== event.revision) throw new Error("The event changed");
+      return { ...cloud, event };
+    },
+  });
+  const use = (tool: string, input = {}) => connections.use(person.id, "apple_calendar_" + tool, input);
+  const ask = (tool: string, input: Record<string, unknown>) => connections.appleQuestion(person.id, "apple_calendar_" + tool, input, AbortSignal.timeout(1000));
+  const linux = createConnections(store, {}, undefined, Date.now, { isMac: () => false });
+  await assert.rejects(linux.setLocal(person.id, "apple_calendar", true), /only available on a Mac/);
+  await assert.rejects(connections.setLocal(person.id, "apple_calendar", true), /full Calendar access/);
+  assert.match(await use("list"), /isn't turned on/);
+  granted = true;
+  await connections.setLocal(person.id, "apple_calendar", true);
+  const list = JSON.parse(await use("list"));
+  assert.deepEqual(list.sources, [cloud, other]);
+  assert.match(list.coverage, /shared calendar/);
+  const events = JSON.parse(await use("events", { ...ids, from: "2026-12-01", to: "2026-12-02" }));
+  assert.equal(events.more, true);
+  assert.equal(events.events[0].start, "2026-12-01T10:00:00.000Z");
+  assert.equal(JSON.parse(await use("event", existing)).event.revision, "v1");
+  assert.deepEqual(CONNECTION_TOOLS.filter((tool) => tool.connection === "apple_calendar" && tool.checked).map((tool) => tool.name),
+    ["apple_calendar_add_event", "apple_calendar_move_event", "apple_calendar_remove_event"]);
+  await assert.rejects(ask("remove_event", { ...existing, calendar: "Home" }), /No unique calendar/);
+  await assert.rejects(ask("remove_event", { ...existing, account: "s2" }), /No unique calendar/);
+  const add = { ...ids, ...when, title: "Busy" };
+  const added = await ask("add_event", add);
+  assert.match(added!.what, /Add “Busy”/);
+  assert.match(added!.facts[2][1], /all day/);
+  assert.deepEqual(JSON.parse(await use("add_event", add)), { action: "add", ...cloud, id: "new" });
+  assert.equal(requests.at(-1)!.start, new Date("2026-12-02T00:00").getTime());
+  const move = { ...existing, start: "2026-12-02T10:00+05:30", end: "2026-12-02T11:00+05:30" };
+  const question = await ask("move_event", move);
+  assert.equal(question?.what, "Move “Practice”?");
+  assert.deepEqual(question?.facts.slice(0, 2), [["Calendar", "Home"], ["Account", "iCloud"]]);
+  assert.deepEqual(question?.facts.slice(2).map(([label]) => label), ["From", "To"]);
+  assert.equal(requests.at(-1)?.preview, true);
+  assert.equal(JSON.parse(await use("move_event", move)).action, "move");
+  assert.deepEqual(requests.at(-1), { ...existing, action: "move", start: Date.parse(move.start), end: Date.parse(move.end), allDay: false });
+  assert.equal((await ask("remove_event", existing))?.what, "Remove “Practice”?");
+  event.revision = "v2";
+  assert.match(await use("remove_event", existing), /event changed/);
+  assert.equal(JSON.parse(await use("remove_event", { ...existing, revision: "v2" })).action, "remove");
+  const before = requests.length;
+  await assert.rejects(ask("add_event", { ...add, start: when.end }), /after the start/);
+  await assert.rejects(ask("move_event", { ...move, end: when.end }), /two dates or two times/);
+  await assert.rejects(ask("add_event", { ...add, start: "2026-02-30" }));
+  await connections.setLocal(person.id, "apple_calendar", false);
+  await assert.rejects(ask("remove_event", existing), /Turn on Apple Calendar/);
+  assert.match(await use("add_event", add), /isn't turned on/);
+  assert.equal(requests.length, before);
+});
+
+test("availability combines only selected calendars, clips and merges busy times, and reports missing coverage without details", async (t) => {
+  const { store, person, cleanup } = makeTempStore();
+  t.after(() => { store.close(); cleanup(); });
+  const google = { provider: "google", account: "test@example.com", calendar: "hidden" };
+  const apple = { provider: "apple", account: "s1", calendar: "c1" };
+  store.setConnection(person.id, "calendar", { account: google.account, token: "test", expires: null });
+  const at = (hour: number) => Date.UTC(2026, 11, 2, hour);
+  const iso = (hour: number) => new Date(at(hour)).toISOString();
+  const urls: URL[] = [];
+  let partial = false;
+  const connections = createConnections(store, {}, async (url) => {
+    const request = new URL(String(url));
+    urls.push(request);
+    if (request.pathname.endsWith("/calendarList")) return Response.json({ items: [{ id: "hidden", summary: "Home", selected: false }, { id: "ignored", summary: "Home", selected: true }] });
+    return Response.json({ nextPageToken: partial ? "more" : undefined, items: [
+      { summary: "Confidential", start: { dateTime: iso(10) }, end: { dateTime: iso(13) } },
+      { transparency: "transparent", start: { dateTime: iso(14) }, end: { dateTime: iso(15) } },
+      { attendees: [{ self: true, responseStatus: "declined" }], start: { dateTime: iso(16) }, end: { dateTime: iso(17) } },
+    ] });
+  }, Date.now, {
+    isMac: () => true,
+    runCalendar: async ({ action, calendar }) => {
+      if (action === "probe") return {};
+      if (calendar !== "c1") throw new Error("Confidential failure");
+      return { busy: [{ start: at(7), end: at(11) }, { start: at(17), end: at(20) }], name: "Confidential" };
+    },
+  });
+  await connections.setLocal(person.id, "apple_calendar", true);
+  const check = (calendars: typeof apple[]) => connections.use(person.id, "apple_calendar_availability", { from: iso(9), to: iso(18), calendars });
+  assert.match(await check([]), /failed/);
+  const complete = JSON.parse(await check([apple]));
+  assert.equal(complete.checked, 1);
+  assert.deepEqual(complete.missingSelections, []);
+  assert.deepEqual(complete.busy, [{ start: iso(9), end: iso(11) }, { start: iso(17), end: iso(18) }]);
+  assert.equal(urls.length, 0);
+  const result = await check([apple, google, { ...apple, calendar: "gone" }, { ...google, account: "absent@example.com" }]);
+  assert.doesNotMatch(result, /Confidential|example.com|hidden|c1|s1/);
+  assert.deepEqual(JSON.parse(result).busy, [{ start: iso(9), end: iso(13) }, { start: iso(17), end: iso(18) }]);
+  assert.deepEqual(JSON.parse(result).missingSelections, [3, 4]);
+  assert.match(result, /Do not infer free time/);
+  assert.equal(urls.length, 2);
+  assert.match(urls[1].pathname, /hidden\/events$/);
+  assert.doesNotMatch(urls[1].searchParams.get("fields")!, /summary|email|description/);
+  partial = true;
+  assert.deepEqual(JSON.parse(await check([google])).missingSelections, [1]);
 });

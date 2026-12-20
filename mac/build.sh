@@ -95,6 +95,7 @@ tar -xzf "$cloudflared" -C "$resources/bin"
 echo "Adding the server"
 cp "$root/server/package.json" "$root/server/pnpm-lock.yaml" "$resources/server/"
 cp -R "$root/server/src" "$resources/server/src"
+swiftc -O -target arm64-apple-macosx26.0 "$root/server/src/apple-calendar.swift" -o "$resources/bin/apple-calendar"
 cp -R "$root/avatars" "$resources/avatars"
 # A flat node_modules, with no links.
 (cd "$resources/server" && pnpm install --prod --frozen-lockfile --ignore-scripts --config.node-linker=hoisted --reporter=silent)
@@ -118,7 +119,8 @@ echo "Signing with $identity"
 # JavaScript as it runs, which the runtime entitlements allow.
 source "$mac/sign.sh"
 sign --entitlements "$mac/runtime.entitlements" "$resources/bin/node"
-find "$resources" -type f ! -path "$resources/bin/node" -print0 |
+sign --entitlements "$mac/calendar.entitlements" "$resources/bin/apple-calendar"
+find "$resources" -type f ! -path "$resources/bin/node" ! -path "$resources/bin/apple-calendar" -print0 |
   while IFS= read -r -d '' file; do
     if file -b "$file" | grep -q Mach-O; then sign "$file"; fi
   done
