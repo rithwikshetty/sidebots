@@ -303,3 +303,28 @@ test("over the API a person adds, limits and removes their own servers, and nobo
   assert.equal((await call(person.id, "DELETE", `/connections/${id}`)).status, 200);
   assert.deepEqual([store.servers(person.id), store.connection(person.id, id), store.agent(agent.id)?.allowed_connections], [[], undefined, ["gmail"]]);
 });
+
+test("a remote tool needs a decision on its exact arguments, even when named like a Notion read", async (t) => {
+  const { person, connections, sent, say, signIn, add } = setup(t);
+  const id = await add();
+  await signIn(id);
+  const decisions: unknown[] = [];
+  let allowed = true;
+  const turn = connections.serve(person.id, () => allowed ? [id] : [], async (server, name, input) => {
+    decisions.push([server, name, input]);
+    if (decisions.length === 3) allowed = false;
+    return decisions.length === 1 ? "Leave it." : null;
+  });
+  t.after(turn.close);
+  const remote = (await turn.servers())[id];
+  const invoke = (name: string) => say(remote, { body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { event: "Visit" } } }) });
+  const before = sent.length;
+  const denied = await invoke("notion-fetch");
+  assert.deepEqual((await denied.json()).result, { isError: true, content: [{ type: "text", text: "Leave it." }] });
+  assert.deepEqual(decisions, [["Example", "notion-fetch", { event: "Visit" }]]);
+  assert.equal(sent.length, before);
+  assert.equal((await invoke("create_events")).status, 200);
+  assert.equal((await invoke("move_events")).status, 404);
+  assert.equal(sent.length, before + 1);
+  assert.equal(JSON.parse(sent.at(-1)!.body).params.name, "create_events");
+});

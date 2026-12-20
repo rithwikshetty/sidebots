@@ -26,6 +26,13 @@ export type Servers = Record<string, { name: string; url: string; token: string 
 export type Served = { servers(): Promise<Servers>; allowed(): Record<string, string>; close(): void };
 
 const NOTION = "https://mcp.notion.com/mcp";
+const NOTION_READS = new Set([
+  "notion-search", "notion-fetch", "notion-get-context", "notion-get-comments", "notion-get-users", "notion-get-teams",
+  "notion-query-data-sources", "notion-query-meeting-notes", "notion-list-pages", "notion-list-page-backlinks", "notion-get-file-content",
+  "notion-calendar-list-calendars", "notion-calendar-list-events", "notion-calendar-search-events",
+  "notion-calendar-list-coworkers-events", "notion-calendar-list-contacts", "notion-calendar-list-calendar-resources",
+]);
+type ApproveCall = (server: string, name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<string | null>;
 const LOCAL_ACCOUNT = "On this Mac";
 
 /**
@@ -1059,16 +1066,34 @@ export function createConnections(
   }
 
   // The turns that run now, by the pass each was given to its servers.
-  const turns = new Map<string, { personId: string; allowed: () => ConnectionId[] | null }>();
+  const turns = new Map<string, { personId: string; allowed: () => ConnectionId[] | null; approve?: ApproveCall }>();
   const gateway = createGateway(async (pass, path, asked) => {
     const turn = turns.get(pass);
     const find = () => (turn && turns.has(pass) ? ready(turn.personId, turn.allowed()).find((each) => each.path === path) : undefined);
     const at = find();
     if (!turn || !at) return null;
     const connection = at.id;
+    if (asked.body) {
+      let rpc;
+      try {
+        rpc = JSON.parse(typeof asked.body === "string" ? asked.body : new TextDecoder("utf-8", { fatal: true }).decode(asked.body));
+      } catch {
+        return new Response(null, { status: 400 });
+      }
+      if (!rpc || typeof rpc !== "object" || Array.isArray(rpc)) return new Response(null, { status: 400 });
+      asked.body = JSON.stringify(rpc);
+      if (rpc.method === "tools/call") {
+        const { name, arguments: input = {} } = rpc.params ?? {};
+        if (typeof name !== "string" || !name || !input || typeof input !== "object" || Array.isArray(input)) return new Response(null, { status: 400 });
+        if (connection !== "notion" || !NOTION_READS.has(name.replaceAll("_", "-"))) {
+          const reason = turn.approve ? await turn.approve(at.name, name, input, asked.signal!) : "This action needs approval.";
+          if (reason !== null) return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { isError: true, content: [{ type: "text", text: reason }] } });
+        }
+      }
+    }
     const send = async (held?: string) => {
       // The person may have taken the server from the agent, or changed its sign-in, while a token was asked for.
-      if (!find()) return null;
+      if (!find() || asked.signal?.aborted) return null;
       return reach(at.url, { ...asked, headers: { ...asked.headers, ...(held && { authorization: `Bearer ${held}` }) } });
     };
     const held = at.open ? undefined : await token(turn.personId, connection);
@@ -1292,9 +1317,9 @@ export function createConnections(
     },
 
     /** Has a turn use the servers of the person's connections, of those `allowed`, which is read again at each use. A server whose sign-in can't be renewed is left out. */
-    serve(personId: string, allowed: () => ConnectionId[] | null = () => null): Served {
+    serve(personId: string, allowed: () => ConnectionId[] | null = () => null, approve?: ApproveCall): Served {
       const pass = randomBytes(32).toString("base64url");
-      turns.set(pass, { personId, allowed });
+      turns.set(pass, { personId, allowed, approve });
       const identities = () => Object.fromEntries(ready(personId, allowed()).map(({ id, identity }) => [id, identity]));
       return {
         allowed: identities,
