@@ -31,8 +31,8 @@ let opened: OpenChat | null = null;
 const opening = new Set<() => void>();
 // The buttons on a notification of an ask, which the extension in targets/notifications puts on it and modules/quick-actions answers with.
 const ASK_ACTIONS: Notifications.NotificationAction[] = [
-  { identifier: "allow", buttonTitle: "Allow", options: { opensAppToForeground: false, isAuthenticationRequired: true } },
-  { identifier: "refuse", buttonTitle: "Don't allow", options: { opensAppToForeground: false, isDestructive: true } },
+  { identifier: "allow", buttonTitle: "Allow once", options: { opensAppToForeground: false, isAuthenticationRequired: true } },
+  { identifier: "refuse", buttonTitle: "Deny", options: { opensAppToForeground: false, isDestructive: true } },
 ];
 const SILENT = { shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false, shouldSetBadge: false };
 
@@ -234,8 +234,9 @@ export function usePush(): void {
     const open = (response: Notifications.NotificationResponse | null) => {
       const agentId = response && agentOf(response.notification);
       if (!agentId || response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
+      const messageId = response.notification.request.content.data?.message_id;
       Notifications.clearLastNotificationResponse();
-      openChat(agentId);
+      openChat(agentId, typeof messageId === "string" ? messageId : undefined);
     };
     // The tap that opened the app, then every tap after.
     open(Notifications.getLastNotificationResponse());

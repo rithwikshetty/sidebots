@@ -105,7 +105,7 @@ afterEach(() => {
 let count = 0;
 let rejectPost = false;
 /** Sends the app an agent's action as the server does. */
-const tell = (action: BrowserAction, sites = ["example.com"]): string => {
+const tell = (action: BrowserAction, sites = ["https://example.com"]): string => {
   const id = `action-${++count}`;
   stream.enqueue(new TextEncoder().encode(`event: action\ndata: ${JSON.stringify({ id, agent_id: "nova", sites, action })}\n\n`));
   return id;
@@ -173,7 +173,9 @@ test("no request goes to this computer or its network, by address or by a name t
 test("an agent's page stays on the sites the person allowed, and says where it would have gone", async () => {
   const { result } = await act({ do: "open", url: "https://example.com/" });
   expect(result).toEqual({ outcome: "done", page: { revision: 0, url: "https://example.com/", title: "A page", text: "Hello", elements: [] } });
-  expect(moves("https://www.example.com/next")).toBe(true);
+  expect(moves("https://example.com/next")).toBe(true);
+  expect(moves("https://www.example.com/next")).toBe(false);
+  expect(moves("http://example.com/next")).toBe(false);
   expect(moves("https://other.example/")).toBe(false);
   expect((await act({ do: "read" })).result).toEqual({ outcome: "beyond", url: "https://other.example/" });
   expect(moves("https://other.example/", "will-redirect")).toBe(false);

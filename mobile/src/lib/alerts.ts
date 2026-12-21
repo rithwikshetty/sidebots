@@ -9,6 +9,13 @@ export function problem(title: string, failure: unknown): void {
   Alert.alert(title, failure instanceof Error ? failure.message : "Something went wrong.");
 }
 
+export function confirmFullAccess(agent: Agent, apply: () => void): void {
+  Alert.alert(`Give ${agent.name} full access?`, "Sidebots will skip routine confirmations for this bot and its jobs, including sending messages and deleting files. You’ll still need to take over the browser for sensitive steps.", [
+    { text: "Cancel", style: "cancel" },
+    { text: "Give full access", style: "destructive", onPress: apply },
+  ]);
+}
+
 /** Asks before deleting an agent, since nothing of it can be brought back. Its chat closes once it is gone. */
 export function confirmDelete(agent: Agent): void {
   const { title, message, action, failed } = deleteConfirmation(agent);

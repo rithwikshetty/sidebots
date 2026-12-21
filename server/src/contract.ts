@@ -8,7 +8,7 @@
  * its own. The app sends its own in the same header, and the server refuses
  * to pair an app on another version.
  */
-export const CONTRACT_VERSION = 14;
+export const CONTRACT_VERSION = 15;
 export const CONTRACT_HEADER = "Sidebots-Contract";
 export const KEY_TIMEOUT_MS = 30_000;
 
@@ -26,7 +26,14 @@ export type Status = "queued" | "running" | "done" | "failed";
  * place.
  */
 export type Ask = "waiting" | "allowed" | "refused" | "unanswered";
-export type AskReply = boolean | { choice: string } | { secret: string };
+export const APPROVAL_MODES = {
+  supervised: { name: "Supervised", description: "Ask for each browser step and app change. Ignore saved permissions." },
+  auto: { name: "Auto", description: "Browse approved sites and prepare drafts. Ask before changes unless you’ve given permission." },
+  full: { name: "Full access", description: "Use the browser and connected tools without asking, including sending and deleting in scheduled jobs." },
+} as const;
+export type ApprovalMode = keyof typeof APPROVAL_MODES;
+export type Approval = { key: string; label: string; connection?: ConnectionId; account?: string };
+export type AskReply = boolean | { remember: true } | { choice: string } | { secret: string };
 /**
  * What an agent asks to do, in the parts a person reads to decide. `kind` is
  * what sort of thing it is, and `title` says that in words, as "Run a
@@ -60,6 +67,7 @@ export type Question = {
   recovery?: boolean;
   connection?: Connection;
   takeover?: boolean;
+  remember?: string;
 };
 
 /** Text as a markdown code block. The fence is longer than any run of backticks inside it, so nothing in the text can close it. */
@@ -386,6 +394,8 @@ export type Agent = {
   hidden: boolean;
   color: string | null;
   allowed_connections: ConnectionId[] | null;
+  approval_mode?: ApprovalMode;
+  approvals?: Approval[];
   session_id: string | null;
   read_at: number;
   chat_changes: number;
@@ -748,7 +758,12 @@ export type BrowserResult =
   | { outcome: "beyond"; url: string }
   | { outcome: "download"; id: string; name: string }
   | { outcome: "failed"; words: string };
-/** The site an address is on, as the person allows one: its host, with no `www.`. Nothing for an address that isn't a web page's. */
+export function browserOrigin(address: string): string | undefined {
+  const url = URL.parse(address);
+  return url && (url.protocol === "https:" || url.protocol === "http:") ? url.origin : undefined;
+}
+
+/** The site as shown in a short label: its host, with no `www.`. Nothing for an address that isn't a web page's. */
 export function siteOf(address: string): string | undefined {
   const url = URL.canParse(address) ? new URL(address) : undefined;
   return url && (url.protocol === "https:" || url.protocol === "http:") ? url.host.replace(/^www\./, "") : undefined;

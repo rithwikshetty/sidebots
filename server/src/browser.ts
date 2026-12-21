@@ -1,13 +1,12 @@
 // The browser the agents share with their person. It runs in the desktop app,
 // which takes each action from here and answers with the page as it then
 // stands. What an agent may do in it is decided here: one agent's turn uses it
-// at a time, on sites the person allowed for that turn, and every press of a
-// button, filled form and download is asked about first.
+// at a time, on sites allowed under the agent's approval mode.
 
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { fenced, siteOf, type BrowserAction, type BrowserCommand, type BrowserElement, type BrowserPage, type BrowserResult, type Question } from "./contract.ts";
-import type { Answer, Tool } from "./runner.ts";
+import { browserOrigin, fenced, siteOf, type Agent, type BrowserAction, type BrowserCommand, type BrowserElement, type BrowserPage, type BrowserResult, type Question } from "./contract.ts";
+import type { Answer, Permission, Tool } from "./runner.ts";
 import type { Upload } from "./store.ts";
 
 /** A turn's hands on the shared browser. Each answers in words the agent reads. */
@@ -25,7 +24,8 @@ type Borrower = {
   person: string;
   agentId: string;
   agent: string;
-  ask: (question: Question) => Promise<Answer>;
+  ask: (question: Question, permission?: Permission) => Promise<Answer>;
+  permissions?: () => Agent | undefined;
   keep: (file: Upload) => string;
   signal: AbortSignal;
 };
@@ -76,14 +76,21 @@ export function createBrowser() {
     },
 
     /** Lends a turn the browser. It holds it from its first action until `release`. */
-    lend({ personId, person, agentId, agent, ask, keep, signal }: Borrower): BrowserHands & { release: () => void } {
+    lend({ personId, person, agentId, agent, ask, permissions, keep, signal }: Borrower): BrowserHands & { release: () => void } {
       const me = { agent };
       const sites = new Set<string>();
+      let previous = permissions?.();
+      const refresh = () => {
+        const current = permissions?.();
+        if (previous?.approval_mode !== current?.approval_mode || previous?.approvals?.some(({ key }) => sites.has(key) && !current?.approvals?.some((item) => item.key === key))) sites.clear();
+        previous = current;
+      };
       let desk: Desk | undefined;
       let page: BrowserPage | undefined;
 
       const send = (action: BrowserAction): Promise<Answered> => {
         if (signal.aborted) return Promise.resolve(failed("Stopped."));
+        refresh();
         const at = desks.get(personId);
         if (!at || (desk && desk !== at)) return Promise.resolve(failed(CLOSED));
         if (at.user !== me) {
@@ -109,10 +116,11 @@ export function createBrowser() {
       const question = (title: string, what: string, facts: Question["facts"], detail: string): Question => ({ kind: "page", title, what, facts, detail });
       /** Asks for a site the turn hasn't been allowed yet. Answers with what to tell the agent when it may not go there. */
       const allow = async (url: string, why?: string): Promise<string | undefined> => {
-        const site = siteOf(url);
+        refresh();
+        const site = browserOrigin(url);
         if (!site) return "Give the full address of a web page, such as https://example.com.";
         if (sites.has(site)) return undefined;
-        const answer = await ask(question("Use the shared browser", site, why ? [["To", why]] : [], url));
+        const answer = await ask(question("Use the shared browser", site, why ? [["To", why]] : [], url), { grant: { key: site, label: `Browse ${site}` } });
         if (!answer.allowed) return answer.words;
         sites.add(site);
         return undefined;
@@ -132,7 +140,7 @@ export function createBrowser() {
           return saved + (await settle(next, await send(next)));
         }
         if (result.outcome === "download") {
-          const answer = await ask(question("Download a file", result.name, page ? [["From", siteOf(page.url) ?? page.url]] : [], page?.url ?? ""));
+          const answer = await ask(question("Download a file", result.name, page ? [["From", siteOf(page.url) ?? page.url]] : [], page?.url ?? ""), {});
           const next: BrowserAction = { do: "keep", id: result.id, allowed: answer.allowed };
           const done = await settle(next, await send(next));
           return answer.allowed ? done : `${answer.words}\n\n${done}`;
@@ -156,9 +164,10 @@ export function createBrowser() {
         async open(url, why) {
           desk ??= desks.get(personId);
           if (!desk || desk !== desks.get(personId)) return CLOSED;
-          const host = siteOf(url);
+          refresh();
+          const host = browserOrigin(url);
           if (host && sites.has(host)) {
-            const answer = await ask(question("Open a page", url, [["To", why]], url));
+            const answer = await ask(question("Open a page", url, [["To", why]], url), { routine: true });
             if (!answer.allowed) return answer.words;
             return run({ do: "open", url });
           }
@@ -173,7 +182,7 @@ export function createBrowser() {
           const { revision, title, url } = page!;
           const answer = await ask(element.role === "link"
             ? question(`Follow a link on ${site()}`, element.name || "Link", [["To", element.to ?? ""]], url)
-            : question(`Press a button on ${site()}`, element.name || "A button with no name", [["Page", title]], url));
+            : question(`Press a button on ${site()}`, element.name || "A button with no name", [["Page", title]], url), { routine: element.role === "link" });
           if (!answer.allowed) return answer.words;
           return run({ do: "press", revision, element });
         },
@@ -189,7 +198,7 @@ export function createBrowser() {
             fields.push({ element, value });
           }
           const facts = fields.map(({ element, value }): [string, string] => [element.name || "A field with no name", value || "(empty)"]);
-          const answer = await ask(question(submit ? `Fill in and send on ${site()}` : `Fill in a form on ${site()}`, page!.title, facts, page!.url));
+          const answer = await ask(question(submit ? `Fill in and send on ${site()}` : `Fill in a form on ${site()}`, page!.title, facts, page!.url), {});
           return answer.allowed ? run({ do: "fill", revision, fields, submit }) : answer.words;
         },
         async handOver(reason) {
@@ -215,14 +224,14 @@ export type Browser = ReturnType<typeof createBrowser>;
 
 const REF = z.string().describe("The element's ref, as the page's list gives it, such as e12");
 
-/** The agent's tools for the shared browser. None is `checked`: each asks the person itself, so no provider's own check can answer for them. */
+/** The browser checks each step against the agent’s permissions. */
 export function browserTools(hands: BrowserHands): Tool[] {
   const define = <Input extends z.ZodRawShape>(tool: Tool<Input>): Tool => tool as Tool;
   return [
     define({
       name: "browser_open",
       description:
-        "Open a web page in the browser you share with the person, which keeps their sign-ins to the sites they have signed in to there. It is in Sidebots on their Mac, where they watch what you do and can take over at any time. Use it for a site that needs their sign-in, a form or a download, and your own web tools for public pages you only read. The person approves each page you open. The answer is the page's text, with a ref for each part you can use.",
+        "Open a web page in the browser you share with the person, which keeps their sign-ins. Always hand over payments, sign-ins and private codes to the person. It is in Sidebots on their Mac, where they watch what you do and can take over at any time. Use it for a site that needs their sign-in, a form or a download, and your own web tools for public pages you only read. The answer is the page's text, with a ref for each part you can use.",
       input: { url: z.string().describe("The page's full address"), why: z.string().trim().min(1).max(160).describe("In a few words the person reads, what you will do there") },
       run: ({ url, why }) => hands.open(url, why),
     }),
@@ -234,13 +243,13 @@ export function browserTools(hands: BrowserHands): Tool[] {
     }),
     define({
       name: "browser_press",
-      description: "Follow a link or press a button on the page in the shared browser. The person is asked before a link is followed or a button is pressed and before a file is downloaded, which then goes into your home folder.",
+      description: "Follow a link or press a button on the page in the shared browser. Downloads go into your home folder.",
       input: { ref: REF },
       run: ({ ref }) => hands.press(ref),
     }),
     define({
       name: "browser_fill",
-      description: "Fill in fields on the page in the shared browser. Give every field of a form at once, so the person is asked once. Passwords, codes, card details and files are theirs to enter: use `browser_hand_over`.",
+      description: "Fill in fields on the page in the shared browser. Give every field of a form at once. Passwords, codes, card details and files are theirs to enter: use `browser_hand_over`.",
       input: {
         fields: z.array(z.object({ ref: REF, value: z.string().max(5000).describe("The text, the option to pick as the list words it, or on or off for a switch") })).min(1).max(30),
         submit: z.boolean().optional().describe("Also send the form, as Enter does. Leave out when the form has a button to press."),

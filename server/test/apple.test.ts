@@ -734,6 +734,37 @@ test("empty scheduled job checks persist account binding, mid-operation disconne
   }
 });
 
+test("remembered Apple Calendar actions stay with the verified source and unresolved accounts only allow once", async (t) => {
+  const { store, person, cleanup } = makeTempStore();
+  t.after(() => { store.close(); cleanup(); });
+  const connections = createConnections(store, {}, undefined, Date.now, {
+    isMac: () => true,
+    runCalendar: async () => ({ accountName: "iCloud", name: "Home" }),
+  });
+  await connections.setLocal(person.id, "apple_calendar", true);
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  const runTurn = async (turn: Turn) => {
+    turn.seen([turn.prompt.id]);
+    for (const account of ["s1", "s1", "s2"]) {
+      await turn.askTool("apple_calendar_add_event", { account, calendar: "home", title: "Trip", start: "2026-12-02", end: "2026-12-03" }, turn.stop.signal);
+    }
+    await turn.askTool("reminders_add", { title: "Call" }, turn.stop.signal);
+    turn.replied("Done.", [turn.prompt.id]);
+    return { sessionId: "test", contextTokens: 0, cost: 0, tokens: 0 };
+  };
+  const driver = { runTurn, failure: String, forget: () => {}, models: async () => [], limits: async () => null };
+  const queue = createQueue(store, { claude: driver, codex: driver }, connections);
+  const cards: (string | undefined)[] = [];
+  store.onChange((change) => {
+    if (!("message" in change) || change.message.ask !== "waiting") return;
+    cards.push(change.message.question!.remember);
+    queueMicrotask(() => queue.answer(agent.id, change.message.id, cards.length === 1 ? { remember: true } : false));
+  });
+  store.addMessage(agent.id, "person", "Add", "queued");
+  await queue.kick(agent.id);
+  assert.deepEqual(cards, ["Apple calendar add event · s1", "Apple calendar add event · s2", undefined]);
+});
+
 test("Apple Calendar requires full access and exact IDs, previews single writes and keeps the same revision through execution", async (t) => {
   const { store, person, cleanup } = makeTempStore();
   t.after(() => { store.close(); cleanup(); });

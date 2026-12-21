@@ -9,7 +9,7 @@ import { createApi } from "../src/api.ts";
 import { createConnections } from "../src/connections.ts";
 import { signInState, type Connected, type ConnectionId, type ServerId, type SignIn } from "../src/contract.ts";
 import { isPublic, publicAddress, publicLookup, type Reach } from "../src/mcp.ts";
-import { createQueue, runtimeInstructions } from "../src/runner.ts";
+import { createQueue, runtimeInstructions, type Turn } from "../src/runner.ts";
 import { openStore } from "../src/store.ts";
 
 const SERVER = "https://mcp.example.com/mcp";
@@ -327,4 +327,45 @@ test("a remote tool needs a decision on its exact arguments, even when named lik
   assert.equal((await invoke("move_events")).status, 404);
   assert.equal(sent.length, before + 1);
   assert.equal(JSON.parse(sent.at(-1)!.body).params.name, "create_events");
+});
+
+test("Auto remembers a custom tool across calls, while Supervised asks again and Full respects access", async (t) => {
+  const { store, person, connections, signIn, add, say } = setup(t);
+  const id = await add();
+  await signIn(id);
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  const cards: string[] = [];
+  const results: number[] = [];
+  const runTurn = async (turn: Turn) => {
+    turn.seen([turn.prompt.id]);
+    const remote = (await turn.servers())[id];
+    const invoke = async (name: string) => {
+      const response = await say(remote, { body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name } }) });
+      results.push(response.status);
+    };
+    await invoke("lookup");
+    await invoke("lookup");
+    await invoke("update");
+    store.updateAgent(store.agent(agent.id)!, { approval_mode: "supervised" });
+    await invoke("lookup");
+    store.updateAgent(store.agent(agent.id)!, { approval_mode: "full" });
+    await invoke("update");
+    store.updateAgent(store.agent(agent.id)!, { allowed_connections: [] });
+    await invoke("lookup");
+    turn.replied("Done.", [turn.prompt.id]);
+    return { sessionId: "mcp", contextTokens: 0, cost: 0, tokens: 0 };
+  };
+  const driver = { runTurn, failure: String, forget: () => {}, models: async () => [], limits: async () => null };
+  const queue = createQueue(store, { claude: driver, codex: driver }, connections);
+  store.onChange((change) => {
+    if (!("message" in change) || change.message.ask !== "waiting") return;
+    cards.push(change.message.question!.what);
+    queueMicrotask(() => queue.answer(agent.id, change.message.id, cards.length === 1 ? { remember: true } : true));
+  });
+  store.addMessage(agent.id, "person", "look up", "queued");
+  await queue.kick(agent.id);
+  assert.deepEqual(cards, ["Lookup", "Update", "Lookup"]);
+  assert.deepEqual(results, [200, 200, 200, 200, 200, 404]);
+  store.removeServer(person.id, id);
+  assert.deepEqual(store.agent(agent.id)!.approvals, []);
 });

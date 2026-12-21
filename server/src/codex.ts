@@ -422,7 +422,7 @@ const runTurn = (start: () => Promise<Start>): RunTurn => async (turn) => {
     threadId = thread.id;
     const previous = thread.turns?.at(-1)?.id;
 
-    // A tool that reads runs as it is called, since Codex's sandbox lets an agent read any file on the machine. Codex's reviewer judges only what an agent runs there, so the person is asked before a tool acts as them outside it.
+    // Sidebots checks connected actions separately from Codex's command reviewer.
     codex.serve<{ tool: string; arguments: unknown }>("item/tool/call", async ({ tool, arguments: input }, withdrawn) => {
       const called = tools.find((each) => each.name === tool);
       const given = called && z.object(called.input).safeParse(input);

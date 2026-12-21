@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { type BrowserWindow, type DownloadItem, WebContentsView, session } from "electron";
 import type { BrowserMove, BrowserState, Place } from "../bridge.ts";
 import { MAX_BYTES } from "../../../client/files.ts";
-import { CONTRACT_HEADER, CONTRACT_VERSION, siteOf, type BrowserAction, type BrowserCommand, type BrowserResult } from "../../../server/src/contract.ts";
+import { CONTRACT_HEADER, CONTRACT_VERSION, browserOrigin, type BrowserAction, type BrowserCommand, type BrowserResult } from "../../../server/src/contract.ts";
 import { type Did, type Doing, hands } from "./hands.ts";
 import { isWeb } from "./links.ts";
 import { isPublicHost } from "./publicHost.ts";
@@ -165,7 +165,7 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
   /** Whether the page may go to an address: a web page's, and while an agent drives, one on a site it was allowed. */
   const mayGo = (url: string): boolean => {
     if (!isWeb(url)) return false;
-    if (!driving() || sites.includes(siteOf(url)!)) return true;
+    if (!driving() || sites.includes(browserOrigin(url)!)) return true;
     beyond = url;
     return false;
   };
@@ -242,7 +242,7 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
     const url = address();
     if (failed) return refused(failed);
     if (!url) return refused(NO_PAGE);
-    if (!sites.includes(siteOf(url)!)) return { outcome: "beyond", url };
+    if (!sites.includes(browserOrigin(url)!)) return { outcome: "beyond", url };
     const did = await ask({ do: "read", from });
     if (observed < takeover) return look(outcome, from);
     if (observed !== revision || !agentId) return refused("The page changed. Read it again.");
@@ -296,7 +296,7 @@ export function createBrowser({ window, port, key, fetch, userData, changed }: {
       if (!mayGo(url)) return { result: await look() };
       void page().webContents.loadURL(url).catch(() => undefined);
     } else {
-      if (!address() || !sites.includes(siteOf(address())!)) return { result: await look() };
+      if (!address() || !sites.includes(browserOrigin(address())!)) return { result: await look() };
       const did = await ask(action);
       if (!did) return { result: refused("The page isn't answering. It may be showing a message only the person can close, so hand it over.") };
       if (did.outcome !== "done") return { result: await look(did.outcome) };

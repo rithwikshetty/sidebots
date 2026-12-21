@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { CONNECTIONS, FACT_CATEGORIES, JOB_RUN, MESSAGE_BYTES, PROVIDERS, commitmentStatus, fenced, isSuggestion, isVoiceNote, mentions, nextRun, sameSelection, scheduleProblem, scheduleWords, selectionOf, selectionWords, startsOnEvent } from "./contract.ts";
-import type { Agent, Ask, AskReply, Catalog, Catalogs, Commitment, CommitmentOwner, CommitmentStatus, Connected, Connection, ConnectionId, CustomSchedule, Diagnostics, Effort, Fact, FactCategory, Found, Job, JobFields, Limit, Message, Model, Provider, Question, Schedule, Selection, Switched, TurnKind } from "./contract.ts";
+import type { Agent, Approval, Ask, AskReply, Catalog, Catalogs, Commitment, CommitmentOwner, CommitmentStatus, Connected, Connection, ConnectionId, CustomSchedule, Diagnostics, Effort, Fact, FactCategory, Found, Job, JobFields, Limit, Message, Model, Provider, Question, Schedule, Selection, Switched, TurnKind } from "./contract.ts";
 import { CONNECTION_TOOLS, type Checked, type Connections, type Servers } from "./connections.ts";
 import { relatedWords } from "./apple.ts";
 import { browserTools, createBrowser, type BrowserHands } from "./browser.ts";
@@ -203,6 +203,13 @@ export function toolQuestion(from: string | undefined, name: string, input: Reco
     return text && text.length <= FACT_CHARS && !text.includes("\n") ? [[words(key), text]] : [];
   });
   return { kind: "tool", title: from ? `Use ${from}` : "Use a tool", what: words(name), facts: facts.slice(0, FACTS), detail: JSON.stringify(input, null, 2) };
+}
+
+export type Permission = { routine?: boolean; grant?: Approval };
+
+function toolPermission(connection: ConnectionId, name: string, label: string, account?: string, target?: string): Permission {
+  const key = createHash("sha256").update(JSON.stringify([connection, name, account, target])).digest("hex");
+  return { routine: connection === "gmail" && name === "gmail_draft", grant: { key, connection, account, label: [label, account].filter(Boolean).join(" · ") } };
 }
 
 const SHOW =
@@ -1169,11 +1176,21 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
         const clearFiles = () => {
           for (const file of privateFiles.splice(0)) file.remove();
         };
-        const ask = (question: Question, signal: AbortSignal) =>
+        const ask = (question: Question, signal: AbortSignal, permission?: Permission) =>
           new Promise<Answer>((resolve) => {
             const withdrawn = AbortSignal.any([signal, stop.signal]);
             if (withdrawn.aborted) return resolve({ allowed: false, words: "The request was cancelled." });
             if (secrets.size && [asking(question), ...(question.options ?? [])].some((text) => redact(text) !== text)) return resolve({ allowed: false, words: "Keep private values out of requests. Use the file as input." });
+            const grant = permission?.grant;
+            if (permission) {
+              const current = store.agent(agent.id);
+              if (!current) return resolve({ allowed: false, words: "The agent was removed." });
+              if (current.approval_mode === "full") return resolve({ allowed: true });
+              if (current.approval_mode === "auto") {
+                if (permission.routine || (grant && current.approvals?.some((item) => item.key === grant.key))) return resolve({ allowed: true });
+                if (grant) question = { ...question, remember: grant.label };
+              }
+            }
             // An ask raised while working on what another agent asked shows in that agent's chat too, where the person may be. One raised by work the person started answers its suggestion.
             const message = store.addMessage(agent.id, "agent", asking(question), "done", { google, ask: "waiting", question, jobId, replyTo: work?.id, peerId: owed?.agent_id, requestId: parent ?? rest.id });
             const settle = (answer: Exclude<Ask, "waiting">, words: string, value?: string) => {
@@ -1208,7 +1225,13 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
                   secrets.set(reply.secret, "[private]");
                   settle("allowed", "", file.path);
                 } else if (reply === true) settle("allowed", "");
-                else return false;
+                else if ("remember" in reply && question.remember && grant) {
+                  const current = store.agent(agent.id);
+                  if (!current || current.approval_mode !== "auto" || (grant.connection && !allowsConnection(current, grant.connection))) return false;
+                  const approvals = current.approvals ?? [];
+                  if (!approvals.some(({ key }) => key === grant.key)) store.updateAgent(current, { approvals: [...approvals, grant] });
+                  settle("allowed", "");
+                } else return false;
                 return true;
               },
               close: (words) => settle("unanswered", words),
@@ -1223,7 +1246,8 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           person: person.name,
           agentId: agent.id,
           agent: agent.name,
-          ask: (question) => ask(question, stop.signal),
+          ask: (question, permission) => ask(question, stop.signal, permission),
+          permissions: () => store.agent(agent.id),
           keep: (file) => store.keepFile(agent.id, file),
           signal: stop.signal,
         });
@@ -1262,8 +1286,10 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
           return Number.isNaN(parsed.getTime()) ? null : parsed.getTime();
         };
         const notices = new Set<string>();
-        const served = connections.serve(person.id, () => (store.agent(agent.id) ?? agent).allowed_connections, async (server, name, input, signal) => {
-          const answer = await ask(toolQuestion(server, name, input), signal);
+        const served = connections.serve(person.id, () => (store.agent(agent.id) ?? agent).allowed_connections, async (server, name, input, signal, connection, path) => {
+          const account = store.connection(person.id, connection)?.account;
+          const permission = toolPermission(connection, name, `${server} · ${name}`, account, path);
+          const answer = await ask(toolQuestion(server, name, input), signal, permission);
           return answer.allowed ? null : answer.words;
         });
         const pending = () => rest.kind === "reply" && message?.sender === "person"
@@ -1294,7 +1320,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             let question: Question;
             let boundAccount: string | undefined;
             const cancelled = AbortSignal.any([stop.signal, withdrawn]);
-            if (name === "calendar_add_event" || name === "calendar_change_event" || name === "calendar_remove_event") {
+            if (name === "calendar_add_event" || name === "calendar_add_events" || name === "calendar_change_event" || name === "calendar_remove_event") {
               try {
                 const resolved = await connections.calendarQuestion(person.id, name, effectiveInput, cancelled, checkToolAllowed, choose(cancelled));
                 question = resolved.question;
@@ -1326,6 +1352,7 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             } else {
               try {
                 question = (await connections.appleQuestion(person.id, name, effectiveInput, AbortSignal.any([cancelled, AbortSignal.timeout(15_000)]))) ?? toolQuestion("Sidebots", name, effectiveInput);
+                if (meta?.connection === "apple_calendar" && typeof effectiveInput.account === "string") boundAccount = effectiveInput.account.trim();
               } catch (error) {
                 return { allowed: false, words: cancelled.aborted ? "The request was cancelled." : String(error) };
               }
@@ -1333,7 +1360,10 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
             }
             const refused = checkToolAllowed?.();
             if (refused) return { allowed: false, words: refused };
-            const decision = await ask(why ? { ...question, why } : question, withdrawn);
+            const permission = meta?.checked !== "acts" ? undefined
+              : !boundAccount || name === "gmail_modify" ? {}
+              : toolPermission(meta.connection, name, words(name), boundAccount);
+            const decision = await ask(why ? { ...question, why } : question, withdrawn, permission);
             if (decision.allowed && boundAccount) {
               return { ...decision, updatedInput: { ...effectiveInput, account: boundAccount } };
             }
@@ -1577,7 +1607,11 @@ export function createQueue(store: Store, drivers: Drivers, connections: Connect
               choose: choose(signal),
               agentHome: store.agentHome(agent.id),
               signal,
-              ask: (question) => ask(question, signal),
+              ask: (question) => {
+                const account = meta && store.connection(person.id, meta.connection, fields?.account)?.account;
+                const file = (effective as { id?: string }).id;
+                return ask(question, signal, meta && toolPermission(meta.connection, tool, [words(tool), file].filter(Boolean).join(" · "), account, file));
+              },
               notify: (words) => {
                 if (!signal.aborted && !notices.has(words)) store.addMessage(agent.id, "sidebots", redact(words), "done", { google });
                 notices.add(words);

@@ -865,6 +865,19 @@ test("a change to an agent shows at once over what the server says, and changes 
   store.stopSync();
 });
 
+test("permission changes require a live response and are never queued for a later reconnect", async (t) => {
+  const { store, answers, savedNow } = app(t, { agents: [agent("mochi", { approval_mode: "auto" })], pending: {} });
+  answers["PATCH /agents/mochi"] = () => { throw new ApiError("offline", 0); };
+  await assert.rejects(store.changeAgent("mochi", { approval_mode: "full" }));
+  assert.equal(store.useAgent("mochi")?.approval_mode, "auto");
+  assert.deepEqual(savedNow().pending, {});
+  answers["PATCH /agents/mochi"] = () => agent("mochi", { approval_mode: "supervised", approvals: [{ key: "one", label: "private@example.com" }] });
+  await store.changeAgent("mochi", { approval_mode: "supervised" });
+  assert.equal(store.useAgent("mochi")?.approval_mode, "supervised");
+  assert.equal(store.useAgent("mochi")?.approvals?.length, 1);
+  assert.doesNotMatch(JSON.stringify(savedNow()), /private@example/);
+});
+
 test("the apps an agent may use show at once, and letting it use every app sends null", async (t) => {
   const { store, calls, answers, savedNow } = app(t, { agents: [agent("mochi")] });
   answers["PATCH /agents/mochi"] = ({ body }) => agent("mochi", body as object);

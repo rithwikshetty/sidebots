@@ -56,7 +56,7 @@ type State = {
 };
 
 /** What the person can change about an agent. */
-export type AgentChanges = { name?: string; avatarId?: string; provider?: Provider; model?: Model; effort?: Effort; fast?: boolean; muted?: boolean; hidden?: boolean; color?: string | null; allowed_connections?: ConnectionId[] | null };
+export type AgentChanges = { approval_mode?: Agent["approval_mode"]; revoke_approval?: string; name?: string; avatarId?: string; provider?: Provider; model?: Model; effort?: Effort; fast?: boolean; muted?: boolean; hidden?: boolean; color?: string | null; allowed_connections?: ConnectionId[] | null };
 
 /** What a store needs of the app that makes it. `Picked` is a file as that app's pickers give it. */
 export type Platform<Picked> = {
@@ -122,6 +122,7 @@ function offlineCopy({ online: _online, behind: _behind, holes: _holes, ...state
     messages: chats,
     agents: state.agents.map((agent) => ({
       ...agent,
+      approvals: undefined,
       latest: fromGoogle(agent.latest) ? null : agent.latest,
       result: fromGoogle(agent.result) ? null : agent.result,
       attention: fromGoogle(agent.attention) ? null : agent.attention,
@@ -832,6 +833,11 @@ export function createStore<Picked>(platform: Platform<Picked>) {
    */
   function changeAgent(agentId: string, changes: AgentChanges): Promise<void> {
     if (!state.agents.some((agent) => agent.id === agentId)) return Promise.resolve();
+    if (changes.approval_mode !== undefined || changes.revoke_approval !== undefined) {
+      return request<AgentWithLatest>(`/agents/${agentId}`, { method: "PATCH", body: changes }).then((updated) => {
+        set({ agents: state.agents.map((agent) => agent.id === agentId ? withPending(updated) : agent) });
+      });
+    }
     set({ pending: { ...state.pending, [agentId]: { ...state.pending[agentId], ...changes } } });
     set({ agents: state.agents.map((agent) => (agent.id === agentId ? withPending(agent) : agent)) });
     return sendChanges(agentId);

@@ -2155,6 +2155,99 @@ test("an agent asks before it does what its provider won't decide, waits for the
   );
 });
 
+test("a phone remembers a send only for this agent and account, and can revoke it mid-turn", async () => {
+  const decisions: boolean[] = [];
+  const { store, queue, call } = setup(async (turn) => {
+    for (const account of ["home@example.com", "home@example.com", "work@example.com", "home@example.com"]) {
+      const answer = await turn.askTool("gmail_send", { account, subject: "Hello", to: ["a@example.com"], body: "Hi" }, turn.stop.signal);
+      decisions.push(answer.allowed);
+    }
+    return reply("Done");
+  });
+  const person = store.personByName(ME)!;
+  for (const account of ["home@example.com", "work@example.com"]) store.setConnection(person.id, "gmail", { account, token: "refresh" });
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  const other = store.createAgent(person, "Pip", "cog", "claude");
+  const path = `/agents/${agent.id}`;
+  assert.equal((await call(HER, "PATCH", path, { approval_mode: "full" })).status, 404);
+  assert.equal((await call(ME, "PATCH", path, { approval_mode: "typo" })).status, 400);
+  const scopes: string[] = [];
+  store.onChange((change) => {
+    if (!("message" in change) || change.message.ask !== "waiting") return;
+    const message = change.message;
+    scopes.push(message.question!.remember!);
+    queueMicrotask(async () => {
+      if (scopes.length === 2) {
+        const saved = store.agent(agent.id)!.approvals!;
+        assert.equal(saved.length, 1);
+        assert.deepEqual(store.agent(other.id)!.approvals, []);
+        await call(ME, "PATCH", path, { revoke_approval: saved[0].key });
+      }
+      await call(ME, "POST", `${path}/asks/${message.id}`, scopes.length === 1 ? { remember: true } : { allow: false });
+    });
+  });
+  store.addMessage(agent.id, "person", "send", "queued");
+  await queue.kick(agent.id);
+  assert.deepEqual(decisions, [true, true, false, false]);
+  assert.deepEqual(scopes, ["Gmail send · home@example.com", "Gmail send · work@example.com", "Gmail send · home@example.com"]);
+  assert.deepEqual(store.agent(agent.id)!.approvals, []);
+});
+
+test("Full access respects denied apps and still requires a person for provider requests", async () => {
+  const decisions: boolean[] = [];
+  const { store, queue, call } = setup(async (turn) => {
+    decisions.push((await turn.askTool("gmail_send", {}, turn.stop.signal)).allowed);
+    decisions.push((await turn.ask(command("echo ok"), turn.stop.signal)).allowed);
+    return reply("Done");
+  });
+  const person = store.personByName(ME)!;
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  const path = `/agents/${agent.id}`;
+  assert.equal((await call(ME, "PATCH", path, { approval_mode: "full", allowed_connections: [] })).status, 200);
+  store.onChange((change) => {
+    if (!("message" in change) || change.message.ask !== "waiting") return;
+    queueMicrotask(() => {
+      assert.equal(queue.answer(agent.id, change.message.id, { remember: true }), false);
+      queue.answer(agent.id, change.message.id, false);
+    });
+  });
+  store.addMessage(agent.id, "person", "test", "queued");
+  await queue.kick(agent.id);
+  assert.deepEqual(decisions, [false, false]);
+});
+
+test("a group of calendar additions waits for one decision before making any writes", async () => {
+  const events = ["Breakfast", "Lunch"].map((title, i) => ({ title, start: `2026-12-2${i}`, end: `2026-12-2${i + 1}` }));
+  const { store, queue, web, call } = setup(async (turn) => {
+    const tool = toolsFor(turn).find((item) => item.name === "calendar_add_events")!;
+    const result = await runTool(turn, tool, { events }, turn.stop.signal);
+    return reply(result.text);
+  });
+  const person = store.personByName(ME)!;
+  const agent = store.createAgent(person, "Ruby", "cog", "claude");
+  store.setConnection(person.id, "calendar", { account: "alex@example.com", token: "refresh" });
+  const sent: string[] = [];
+  web.request = async (url, init) => {
+    if (url.endsWith("/token")) return Response.json({ access_token: "access", expires_in: 3600, scope: "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly" });
+    const { id, params } = mcpCall(init);
+    sent.push(params.name);
+    return mcpReply(id, { id: "created" });
+  };
+  for (const allow of [false, true]) {
+    store.addMessage(agent.id, "person", "Add both", "queued");
+    const task = queue.kick(agent.id);
+    await pushed();
+    const card = store.messages(agent.id).at(-1)!;
+    assert.equal(card.question?.what, "Add 2 events?");
+    assert.match(card.question!.text!, /Breakfast[\s\S]*Lunch/);
+    assert.deepEqual(sent, []);
+    assert.equal((await call(ME, "POST", `/agents/${agent.id}/asks/${card.id}`, { allow })).status, 200);
+    await task;
+  }
+  assert.deepEqual(sent, ["create_event", "create_event"]);
+  assert.equal(store.messages(agent.id).filter((message) => message.ask).length, 2);
+});
+
 test("a calendar move asks with the event and both local times, and withdrawing it leaves the event alone", async () => {
   const input = { id: "e1", calendar: "work@group.calendar.google.com", start: "2026-12-23T10:00", end: "2026-12-23T10:15" };
   const withdrawn = new AbortController();

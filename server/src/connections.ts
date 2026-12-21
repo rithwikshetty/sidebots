@@ -32,7 +32,7 @@ const NOTION_READS = new Set([
   "notion-calendar-list-calendars", "notion-calendar-list-events", "notion-calendar-search-events",
   "notion-calendar-list-coworkers-events", "notion-calendar-list-contacts", "notion-calendar-list-calendar-resources",
 ]);
-type ApproveCall = (server: string, name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<string | null>;
+type ApproveCall = (server: string, name: string, input: Record<string, unknown>, signal: AbortSignal, connection: ConnectionId, path: string) => Promise<string | null>;
 const LOCAL_ACCOUNT = "On this Mac";
 
 /**
@@ -407,7 +407,7 @@ async function eventOn(call: Call, on: Calendar, id: string) {
 }
 
 const calendarApproval = Symbol("calendarApproval");
-type CalendarInput = EventChanges & { id?: string; calendar?: string; account?: string; [calendarApproval]?: { on: Calendar; current?: Event } };
+type CalendarInput = EventChanges & { events?: z.infer<typeof EVENTS_TO_ADD>; id?: string; calendar?: string; account?: string; [calendarApproval]?: { on: Calendar; current?: Event } };
 
 function eventState({ summary, status, start, end, location, description, attendees, recurringEventId, iCalUID }: Event) {
   const guests = (attendees ?? []).map(({ email, self, organizer }) => [email.toLowerCase(), !!self, !!organizer]).sort();
@@ -434,6 +434,19 @@ function eventTime(start?: Moment, end?: Moment) {
   const from = new Date(start.dateTime ?? `${start.date}T00:00`);
   const to = new Date(end.dateTime ?? `${end.date}T00:00`);
   return localEventTime(from, to, !!(start.date && end.date));
+}
+
+function proposedTime(input: EventChanges, current?: Event) {
+  const { startTime, endTime, allDay } = eventTimes(input, current);
+  return localEventTime(new Date(startTime), new Date(endTime), allDay);
+}
+
+const eventLabel = (event: { title: string }, index: number) => `${index + 1}. ${oneLine(event.title) || "(No title)"}`;
+
+async function addEvent(call: Call, on: Calendar, event: EventChanges) {
+  const added = await call<Event>("create_event", { calendarId: calendarId(on), ...eventOf(event) });
+  if (!added.id) throw new Told("Google Calendar returned no event id. Check the calendar before trying again.");
+  return `Added, as event ${added.id}${added.htmlLink ? `: ${added.htmlLink}` : ""}`;
 }
 
 const starts = (event: Event) => Date.parse(event.start?.dateTime ?? `${event.start?.date}T00:00`);
@@ -530,6 +543,16 @@ const EVENT_PARTS = {
   guests: z.array(z.string()).optional().describe("Who is invited, each an email address. Google mails each of them the invitation."),
 };
 const WHEN = "as YYYY-MM-DDTHH:MM by this machine's clock, or as YYYY-MM-DD for an event that takes whole days";
+const NEW_EVENT = {
+  title: z.string().describe("What the event is called"),
+  start: z.string().describe(`When it starts, ${WHEN}`),
+  end: z.string().describe("When it ends, written the same way. An event that takes whole days ends on the day after its last."),
+  ...EVENT_PARTS,
+};
+const EVENTS_TO_ADD = z.array(z.strictObject(NEW_EVENT).refine(
+  ({ start, end }) => DAY.test(start) === DAY.test(end) && Date.parse(end) > Date.parse(start),
+  "Give two dates or two times with the end after the start.",
+)).min(2);
 const ON = {
   calendar: z.string().optional().describe("The calendar the event is on: its id or its name, as calendar_events and calendar_list give them. Leave it out for the person's own calendar."),
   ...ACCOUNT,
@@ -887,19 +910,39 @@ const APPS: Record<OAuthConnection, { maker: Maker; multiAccount: boolean; scope
       }),
       define({
         name: "calendar_add_event",
-        description: "Add an event to the person's Google Calendar.",
+        description: "Add one event to the person's Google Calendar. For several events on the same calendar, use calendar_add_events once.",
         checked: "acts",
-        input: {
-          title: z.string().describe("What the event is called"),
-          start: z.string().describe(`When it starts, ${WHEN}`),
-          end: z.string().describe("When it ends, written the same way. An event that takes whole days ends on the day after its last."),
-          ...ON,
-          ...EVENT_PARTS,
-        },
+        input: { ...NEW_EVENT, ...ON },
         run: async (event, call) => {
           const { on } = await calendarWrite(call, event);
-          const added = await call<Event>("create_event", { calendarId: calendarId(on), ...eventOf(event) });
-          return `Added, as event ${added.id}: ${added.htmlLink}`;
+          return addEvent(call, on, event);
+        },
+      }),
+      define({
+        name: "calendar_add_events",
+        description: "Add several events to one Google Calendar on one account. Give all requested events together for one review. Stops at the first problem. Do not retry the group.",
+        checked: "acts",
+        input: { events: EVENTS_TO_ADD, ...ON },
+        run: async (input, call) => {
+          const events = EVENTS_TO_ADD.parse(input.events);
+          const { on } = await calendarWrite(call, input);
+          const labels = events.map(eventLabel);
+          const added: string[] = [];
+          for (const [index, event] of events.entries()) {
+            try {
+              added.push(`${labels[index]} — ${await addEvent(call, on, event)}`);
+            } catch (error) {
+              const reason = error instanceof Error ? error.message : String(error);
+              return [
+                `Confirmed ${added.length} of ${events.length} events.`,
+                ...added,
+                `${labels[index]} — Unconfirmed: ${reason}`,
+                ...labels.slice(index + 1).map((label) => `${label} — Not attempted`),
+                "Do not repeat the group. Check the unconfirmed event before trying again.",
+              ].join("\n");
+            }
+          }
+          return [`Added ${added.length} events.`, ...added].join("\n");
         },
       }),
       define({
@@ -1528,7 +1571,7 @@ export function createConnections(
         const { name, arguments: input = {} } = rpc.params ?? {};
         if (typeof name !== "string" || !name || !input || typeof input !== "object" || Array.isArray(input)) return new Response(null, { status: 400 });
         if (connection !== "notion" || !NOTION_READS.has(name.replaceAll("_", "-"))) {
-          const reason = turn.approve ? await turn.approve(at.name, name, input, asked.signal!) : "This action needs approval.";
+          const reason = turn.approve ? await turn.approve(at.name, name, input, asked.signal!, connection, at.path) : "This action needs approval.";
           if (reason !== null) return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { isError: true, content: [{ type: "text", text: reason }] } });
         }
       }
@@ -1886,18 +1929,31 @@ export function createConnections(
       const kept = resolveAccount(personId, "calendar", input.account);
       const call = await callFor(personId, "calendar", kept.account, { signal, checkAllowed, choose });
       const on = await calendarNamed(call, input.calendar);
+      const facts: Question["facts"] = [["Calendar", on.primary ? "Primary" : nameOf(on)]];
+      if (tool === "calendar_add_events") {
+        const events = EVENTS_TO_ADD.parse(input.events);
+        facts.push(["Account", kept.account]);
+        const text = events.map((event, index) => [
+          eventLabel(event, index),
+          proposedTime(event),
+          event.place && `Place: ${event.place}`,
+          event.guests?.length && `Invite: ${event.guests.join(", ")}`,
+          event.notes && `Notes: ${event.notes}`,
+        ].filter(Boolean).join("\n")).join("\n\n");
+        const updatedInput = { events, account: kept.account, calendar: on.id, [calendarApproval]: { on } };
+        return {
+          account: kept.account,
+          updatedInput,
+          question: { kind: "tool", title: CONNECTIONS.calendar.name, what: `Add ${events.length} events?`, facts, text, detail: JSON.stringify(updatedInput, null, 2) },
+        };
+      }
       const current = input.id !== undefined ? await eventOn(call, on, input.id) : undefined;
       const changingTime = input.start !== undefined || input.end !== undefined;
       const action = tool === "calendar_add_event" ? "Add" : tool === "calendar_remove_event" ? "Remove" : changingTime ? "Move" : "Update";
       const title = current ? current.summary : input.title;
-      const facts: Question["facts"] = [["Calendar", on.primary ? "Primary" : nameOf(on)]];
       if (store.connectionAccounts(personId, "calendar").length > 1 || input.account) facts.push(["Account", kept.account]);
       if (current) facts.push([changingTime ? "From" : "When", eventTime(current.start, current.end)]);
-      if (changingTime) {
-        const { startTime, endTime, allDay } = eventTimes(input, current);
-        const moment = (time: string) => (allDay ? { date: time.slice(0, 10) } : { dateTime: time });
-        facts.push([current ? "To" : "When", eventTime(moment(startTime), moment(endTime))]);
-      }
+      if (changingTime) facts.push([current ? "To" : "When", proposedTime(input, current)]);
       if (current && input.title !== undefined) facts.push(["New title", input.title || "(No title)"]);
       if (input.place !== undefined) facts.push(["Place", input.place || "Remove location"]);
       if (input.guests) {

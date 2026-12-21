@@ -11,7 +11,7 @@ The full design is in [docs/specs/2026-11-15-sidebots.md](docs/specs/2026-11-15-
 - **Agents act on their own.** Each runs under its provider's own safety check, which decides what is safe to run, and nobody is asked about those actions. On Claude Code that is auto mode. An action it can't decide on, the agent asks its person about in its chat. It leaves the action undone when they say no, or don't answer within half an hour. On Codex it is the sandbox, which lets an agent write in its own folder and read the rest of the machine, and Codex's reviewer, a model that allows or refuses whatever needs more, such as the network. An agent it refuses says so in its reply.
 - **Agents can reach everything the server's user account can.** Every agent runs as the account that started the server, and can read and change that account's files, run commands as it, and use the skills and connections each person has in their providers.
 - **A connection is for all your agents.** An app you connect in Sidebots, such as Gmail, can be read and acted in as you by every one of your agents. An agent's mail and calendar changes go through its provider's safety check on Claude Code, and to you for a yes or no on Codex. What it does in Notion goes through its provider's safety check on both.
-- **The shared browser is yours and your agents'.** A site you sign in to there can be read by any of your agents you let onto that site, and pressed and filled in as you when you say yes. It asks for each site once in every turn, and for every button, form and download. The browser keeps its own sign-ins on this computer, apart from your own browsers.
+- **The shared browser is yours and your agents'.** Agents you allow onto a site can use your sign-in there. Choose the approval mode for each agent before giving it access. The browser keeps its own sign-ins on this computer, apart from your own browsers.
 - **Share a server only with people you would trust with that machine.** Each person sees only their own agents in the apps, but all agents run as the same account.
 - **A pairing code lets a device in.** The server has no passwords. It answers only devices that have paired with it. A phone pairs by scanning a code you make for one person, and the desktop app pairs itself with a code it has the server make. Whoever scans a phone's code reaches that person's agents, so show it only to them.
 
@@ -204,11 +204,19 @@ Type @ in a message to pick another of your agents. Start the message with the n
 
 Open **Skills** beside the + on a Mac, or from the + menu on a phone, for the skills this agent works with: the ones it saved from working with you, and the ones your Claude Code or Codex has on the computer. Open one to read its steps. **Use** starts a message that asks for it.
 
+### Approvals
+
+Open an agent’s settings on desktop or mobile and choose **Approvals**. The setting applies to that agent’s chats and scheduled jobs on this computer.
+
+- **Supervised** asks before opening pages, following links, pressing buttons, filling forms, downloading files and changing connected apps. Saved permissions stay inactive.
+- **Auto** is the default. Approve a site once per turn to browse it. Buttons, forms and downloads still ask. Agents can look up information in built-in apps and prepare Gmail drafts. On eligible cards, choose **Deny**, **Allow once** or **Always allow for this bot**. The last option applies to future requests for the scope shown, even with different inputs. Revoke it in the agent’s settings.
+- **Full access** lets the agent use the browser and its allowed tools without Sidebots asking, including sending mail and deleting events. Only give this to an agent you trust. Sign-ins, private fields, browser handovers and confirmations required by a service or model provider still need you.
+
 ### The shared browser
 
 Ask an agent to do something on a website, or press the globe in a chat on the Mac to open the browser beside it. It runs in the desktop app, so the window has to be open on the server's computer. You watch the page as the agent works.
 
-- The agent asks before it opens a page, follows a link, presses a button, fills in a form or downloads a file.
+- A saved browser permission covers navigation on that exact origin, including the protocol, hostname and port. It applies across sign-ins on that site.
 - Passwords, codes, card details and file uploads are yours alone. The agent can't read or fill them in, and hands you the page with what it needs. Do that part, then choose **Hand back**. Files you download meanwhile go to the agent, unless you take them off the list.
 - **Take over** stops the agent at any point until you hand the page back.
 - **Clear website data** in the browser's menu signs you out of everything there.
@@ -302,9 +310,9 @@ While you have a Google app connected, Sidebots uses temporary provider sessions
 
 In Gmail, agents can search conversations, read messages, draft replies, archive and label messages, and send mail. For attachments, open the link to the message in Gmail. In Google Drive, agents search your files and shared drives, read Google Docs as Markdown, read any tab of a Google Sheet, read Google Slides, extract text from PDFs on a Mac, download files locally and create Docs, Sheets, text or CSV files. Sidebots checks Drive access during sign-in and shows account problems in Connections.
 
-To edit a native Sheet, use a spreadsheet already authorised for Sidebots, such as one the agent created from CSV. For an Excel file in a synced folder, turn on **Excel workbook** in Connections and choose the file on your Mac. Review the proposed cell values before approving. Sidebots verifies the local file after saving. Open it in Excel to recalculate formulas and check Drive separately for sync status.
+To edit a native Sheet, use a spreadsheet already authorised for Sidebots, such as one the agent created from CSV. For an Excel file in a synced folder, turn on **Excel workbook** in Connections and choose the file on your Mac. In Supervised you can review the proposed cell values before approving. Sidebots verifies the local file after saving. Open it in Excel to recalculate formulas and check Drive separately for sync status.
 
-Sidebots asks before a connected tool makes a change, including calendar edits through Notion. Known Notion lookups can run in the background. Each tool call on a server you add yourself needs your approval, including reads.
+Known Notion lookups run in the background. Auto asks before using a tool on a custom server, including reads, unless you have saved permission for that tool. For several new events on one Google Calendar, the agent can present the whole list for a single review. If a write fails, it stops and reports which events were confirmed.
 
 Notion's tools are Notion's own. Notion runs a server that gives them, as [MCP](https://modelcontextprotocol.io), and Sidebots connects Claude Code or Codex to that server under your sign-in, so your agents have whichever tools Notion offers that day. A sign-in to Notion names no client id that Notion handed out. It names the address of a file, [sidebots.app/oauth-client.json](https://sidebots.app/oauth-client.json), which says what Sidebots is and where a sign-in may come back to, and Notion reads the file. Your own build signs in with the same file.
 

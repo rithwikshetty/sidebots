@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
-import { AudioLines, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, NotebookText, Pencil, Play, Square, Trash2 } from "lucide-react-native";
-import { JOB_RUN, USAGE_DAYS, scheduleWords, type About, type AgentWithLatest, type Job, type Logo, type Message } from "@server/contract";
+import { AudioLines, Check, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, NotebookText, Pencil, Play, Square, Trash2 } from "lucide-react-native";
+import { APPROVAL_MODES, JOB_RUN, USAGE_DAYS, scheduleWords, type About, type AgentWithLatest, type ApprovalMode, type Job, type Logo, type Message } from "@server/contract";
 import { groupFacts } from "@client/commitments";
 import { accessNote, startingAccess, withAccess } from "@client/connections";
 import { agenda, conditionWords, nextWords, openWords } from "@client/jobs";
@@ -21,7 +21,7 @@ import { ModelButton } from "@/components/ModelButton";
 import { AddButton, Section, SectionTitle } from "@/components/Section";
 import { SheetDone, SheetEdits, TYPING_SCROLL } from "@/components/SheetBar";
 import { TextButton } from "@/components/TextButton";
-import { confirmDelete, confirmDeleteJob, problem } from "@/lib/alerts";
+import { confirmDelete, confirmDeleteJob, confirmFullAccess, problem } from "@/lib/alerts";
 import { useToday } from "@/lib/layout";
 import { HIDE, MOVE, POP_IN, SHOW } from "@/lib/motion";
 import { openChat } from "@/lib/push";
@@ -165,12 +165,55 @@ function SettingsTab({ agent, change }: { agent: AgentWithLatest; change: (chang
       </Section>
 
       <AccessSection agent={agent} change={change} />
+      <ApprovalSection agent={agent} change={change} />
 
       <Section>
         <Pressable onPress={() => confirmDelete(agent)} accessibilityRole="button" style={styles.row}>
           <Text style={[styles.rowTitle, { color: theme.danger }]}>Delete agent</Text>
         </Pressable>
       </Section>
+    </>
+  );
+}
+
+function ApprovalSection({ agent, change }: { agent: AgentWithLatest; change: (changes: AgentChanges) => void }) {
+  const theme = useTheme();
+  const current = agent.approval_mode ?? "auto";
+  const select = (mode: ApprovalMode) => {
+    if (mode === current) return;
+    const apply = () => change({ approval_mode: mode });
+    if (mode === "full") confirmFullAccess(agent, apply);
+    else apply();
+  };
+  return (
+    <>
+      <Section title="Approvals">
+        {(Object.keys(APPROVAL_MODES) as ApprovalMode[]).map((mode) => {
+          const { name, description } = APPROVAL_MODES[mode];
+          const selected = mode === current;
+          return (
+            <Pressable key={mode} onPress={() => select(mode)} accessibilityRole="button" accessibilityState={{ selected }} style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
+              <View style={styles.rowText}>
+                <Text style={[styles.rowTitle, { color: theme.ink }]}>{name}</Text>
+                <Text style={[styles.rowNote, { color: theme.ink2 }]}>{description}</Text>
+              </View>
+              {selected ? <Check size={18} strokeWidth={2.5} color={theme.tintInk} /> : null}
+            </Pressable>
+          );
+        })}
+      </Section>
+      {agent.approvals?.length ? (
+        <Section title="Remembered approvals" note="These apply only in Auto.">
+          {agent.approvals.map(({ key, label }) => (
+            <Animated.View key={key} entering={SHOW} exiting={HIDE} layout={MOVE} style={styles.row}>
+              <Text style={[styles.rowText, styles.rowTitle, { color: theme.ink }]}>{label}</Text>
+              <Pressable onPress={() => change({ revoke_approval: key })} accessibilityRole="button" accessibilityLabel={`Revoke ${label}`} style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
+                <Text style={[styles.rowTitle, { color: theme.danger }]}>Revoke</Text>
+              </Pressable>
+            </Animated.View>
+          ))}
+        </Section>
+      ) : null}
     </>
   );
 }
