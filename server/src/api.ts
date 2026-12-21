@@ -7,8 +7,8 @@ import { z } from "zod";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
-import { COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, FACT_CATEGORIES, INSTRUCTIONS_CHARS, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, SHARED_MEMORY_CHARS, avatarStateOf, catalogFor, effortMoved, isServer, scheduleProblem } from "./contract.ts";
-import type { BrowserResult, ConnectionId, Effort, FactCategory, JobFields, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
+import { APPROVAL_MODES, COLOR, CONNECTIONS, CONTRACT_HEADER, CONTRACT_VERSION, FACT_CATEGORIES, INSTRUCTIONS_CHARS, KEEPALIVE_MS, MESSAGE_BYTES, PROVIDERS, SHARED_MEMORY_CHARS, avatarStateOf, catalogFor, effortMoved, isServer, scheduleProblem } from "./contract.ts";
+import type { ApprovalMode, BrowserResult, ConnectionId, Effort, FactCategory, JobFields, Paired, Provider, PushToken, Schedule, StreamEvent } from "./contract.ts";
 import type { Connections } from "./connections.ts";
 import type { AgentChanges, Device, Person, Store } from "./store.ts";
 import { relatedWords } from "./apple.ts";
@@ -197,7 +197,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
    * starts on there, and keeps its effort when the provider has it.
    */
   app.patch("/agents/:id", async (c) => {
-    const { name, avatarId, provider, model, effort, fast, muted, hidden, color, allowed_connections } = await c.req.json<{
+    const { name, avatarId, provider, model, effort, fast, muted, hidden, color, allowed_connections, approval_mode, revoke_approval } = await c.req.json<{
       name?: string;
       avatarId?: string;
       provider?: string;
@@ -208,6 +208,8 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
       hidden?: boolean;
       color?: string | null;
       allowed_connections?: ConnectionId[] | null;
+      approval_mode?: ApprovalMode;
+      revoke_approval?: string;
     }>();
     let agent = ownAgent(c.var.person, c.req.param("id"));
     if (!agent) return c.json({ error: "No such agent." }, 404);
@@ -247,6 +249,14 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
     if (color !== undefined) {
       if (color !== null && (typeof color !== "string" || !COLOR.test(color))) return c.json({ error: "A colour is #RRGGBB, or null for the avatar's." }, 400);
       changes.color = color === null ? null : color.toUpperCase();
+    }
+    if (approval_mode !== undefined) {
+      if (typeof approval_mode !== "string" || !Object.hasOwn(APPROVAL_MODES, approval_mode)) return c.json({ error: "Unknown approval mode." }, 400);
+      changes.approval_mode = approval_mode;
+    }
+    if (revoke_approval !== undefined) {
+      if (typeof revoke_approval !== "string") return c.json({ error: "Invalid permission." }, 400);
+      changes.approvals = (agent.approvals ?? []).filter(({ key }) => key !== revoke_approval);
     }
     if (allowed_connections !== undefined) {
       if (allowed_connections !== null) {
@@ -473,6 +483,7 @@ export function createApi(store: Store, queue: Queue, connections: Connections, 
 
   const reply = z.union([
     z.strictObject({ allow: z.boolean() }),
+    z.strictObject({ remember: z.literal(true) }),
     z.strictObject({ choice: z.string().trim().min(1).max(2000) }),
     z.strictObject({ secret: z.string().max(16384).refine((value) => !!value.trim()) }),
   ]);

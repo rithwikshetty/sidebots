@@ -34,10 +34,8 @@ class NotificationService: UNNotificationServiceExtension {
       content.threadIdentifier = notice.agentId
       // expo-notifications hands the app whatever is under "body" as the notification's data, and a tap opens that agent's chat.
       var data = ["agent_id": notice.agentId]
-      if notice.answerable == true, let messageId = notice.messageId {
-        data["message_id"] = messageId
-        content.categoryIdentifier = "ask"
-      }
+      data["message_id"] = notice.messageId
+      if notice.answerable == true, notice.messageId != nil { content.categoryIdentifier = "ask" }
       content.userInfo["body"] = data
       WidgetCenter.shared.reloadTimelines(ofKind: "today")
     }

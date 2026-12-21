@@ -41,7 +41,7 @@ export type Upload = { name: string; bytes: Uint8Array };
 /** What a message can carry besides its text: files, the message it answers, the job that sent it, when it is an ask, where the ask stands and what it asks, the other agent when it is between two, and the change it tells of when it is a notice of one. */
 export type Extras = { id?: string; google?: ReadonlySet<string>; sendId?: string; requestId?: string; files?: Upload[]; replyTo?: string; jobId?: string; interim?: boolean; ask?: Ask; question?: Question; peerId?: string; switched?: Switched };
 /** What the person can change about an agent. */
-export type AgentChanges = Partial<Pick<Agent, "name" | "avatar_id" | "provider" | "model" | "effort" | "fast" | "muted" | "hidden" | "color" | "allowed_connections">>;
+export type AgentChanges = Partial<Pick<Agent, "name" | "avatar_id" | "provider" | "model" | "effort" | "fast" | "muted" | "hidden" | "color" | "allowed_connections" | "approval_mode" | "approvals">>;
 /**
  * What the store tells its listeners about: a message that was added, changed
  * status or had its ask closed, with the agents whose chats it is in, or an
@@ -168,6 +168,9 @@ alter table jobs rename column gmail_error to check_error;`,
   REFRESH_CODEX_TOOLS,
   { table: "messages", column: "google_sources", change: "alter table messages add column google_sources text" },
   REFRESH_CODEX_TOOLS,
+  { table: "agents", column: "approval_mode", change: "alter table agents add column approval_mode text not null default 'auto'" },
+  { table: "agents", column: "approvals", change: "alter table agents add column approvals text not null default '[]'" },
+  REFRESH_CODEX_TOOLS,
 ];
 
 const SCHEMA = `
@@ -195,6 +198,8 @@ create table if not exists agents (
   hidden      integer not null default 0,
   color       text,
   allowed_connections text,
+  approval_mode text not null default 'auto',
+  approvals text not null default '[]',
   session_id  text,
   read_at     integer not null default 0,
   chat_changes integer not null default 0,
@@ -434,13 +439,14 @@ const toMessage = ({ send_id: _sendId, request_id: _requestId, google_sources, p
   pinned: pinned === 1,
 });
 /** An agent as SQLite holds it, with yes and no as 1 and 0 and what it last answered with as JSON text. */
-type AgentRow = Omit<Agent, "fast" | "muted" | "hidden" | "ran_on" | "allowed_connections"> & { fast: number; muted: number; hidden: number; ran_on: string | null; allowed_connections: string | null };
+type AgentRow = Omit<Agent, "fast" | "muted" | "hidden" | "ran_on" | "allowed_connections" | "approvals"> & { approvals: string; fast: number; muted: number; hidden: number; ran_on: string | null; allowed_connections: string | null };
 const toAgent = (row: AgentRow): Agent => ({
   ...row,
   fast: row.fast === 1,
   muted: row.muted === 1,
   hidden: row.hidden === 1,
   ran_on: row.ran_on === null ? null : (JSON.parse(row.ran_on) as Selection),
+  approvals: JSON.parse(row.approvals),
   allowed_connections: row.allowed_connections === null ? null : (JSON.parse(row.allowed_connections) as ConnectionId[]),
 });
 export const jobRunId = (job: Job) => `${job.id}/${job.run_count}`;
@@ -912,6 +918,12 @@ export function openStore(home: string, key?: Key) {
         }
       }
       connectionsFile.write(all);
+      if (kept === null || replace) {
+        for (const agent of this.agentsFor(personId)) {
+          const approvals = agent.approvals?.filter((item) => item.connection !== connection || (account && item.account?.toLowerCase() !== account.toLowerCase()));
+          if (approvals && approvals.length !== agent.approvals?.length) this.updateAgent(agent, { approvals });
+        }
+      }
       const after = next.map((each) => `${each.account}\0${each.grant ?? ""}\0${each.problem ?? ""}`).join("\n");
       if (after !== before) changed({ person_id: personId, connections: true, ...(removedSources.length && { removedSources }) });
     },
@@ -977,6 +989,8 @@ export function openStore(home: string, key?: Key) {
         hidden: false,
         color: null,
         allowed_connections: null,
+        approval_mode: "auto",
+        approvals: [],
         session_id: null,
         read_at: 0,
         chat_changes: 0,
@@ -1030,7 +1044,7 @@ export function openStore(home: string, key?: Key) {
       const values: (string | number | null)[] = columns.map((column) => {
         const value = changes[column];
         if (typeof value === "boolean") return Number(value);
-        if (column === "allowed_connections") return value === null || value === undefined ? null : JSON.stringify(value);
+        if (column === "allowed_connections" || column === "approvals") return value === null || value === undefined ? null : JSON.stringify(value);
         return (value ?? null) as string | number | null;
       });
       db.prepare(`update agents set ${columns.map((column) => `${column} = ?`).join(", ")} where id = ?`).run(...values, agent.id);

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { Cable, Check, ChevronRight, Clock, FilePenLine, Globe, Lightbulb, ListChecks, LockKeyhole, Minus, Plug, Terminal, X } from "lucide-react";
 import { fenced, isSuggestion, type Ask, type AskReply, type Message, type Question } from "@server/contract.ts";
 import { askDetailLabel, askOutcome, askWhy } from "@client/messages.ts";
@@ -16,7 +16,7 @@ import { Markdown } from "./Markdown.tsx";
 import { FlowDots } from "./WorkingLine.tsx";
 
 const ICONS = { command: Terminal, page: Globe, file: FilePenLine, tool: Plug, connection: Cable, choice: ListChecks, secret: LockKeyhole, work: Lightbulb };
-// The two answers under every ask: the one that lets the agent go on is last, in the chat's colour, and the one that doesn't is before it.
+// The answer that lets the agent go on once is last, in the chat's colour.
 const YES = "min-w-24 bg-chat";
 const NO = "min-w-24 bg-field shadow-none hover:bg-hover active:bg-press";
 
@@ -25,7 +25,7 @@ const NO = "min-w-24 bg-field shadow-none hover:bg-hover active:bg-press";
  * waits, an ask is a raised card framed in the chat's colour: the sort of
  * thing it is, this one in plain words, the facts that matter, the words of
  * a message it would send and the provider's reason for asking, over a row
- * with the two answers and, behind a button, the thing itself when the card
+ * with the answers and, behind a button, the thing itself when the card
  * doesn't say it already. The agent goes on, or leaves the thing undone, as
  * soon as one is pressed. One that came in while the chat was open, as
  * `arriving` says, grows into place under a ring of the chat's colour. Once
@@ -279,21 +279,21 @@ function Receipt({ message, question, ask, from, settling }: { message: Message;
 }
 
 /**
- * The answers to an ask that waits, at the end of its last row, the one that
- * lets the agent go on last: Don't allow and Allow, Not now and Connect for a
- * connection, which takes the person through the app's sign-in, and Not now
- * and Start for a suggestion. One that hands the person the shared browser
+ * An approval offers a one-time answer and, when the agent can remember
+ * it, the scope of a lasting permission. A connection takes the person
+ * through sign-in. One that hands the person the shared browser
  * opens it, and has Skip and Hand back. A choice or a private request has a
  * field to answer in, with Skip and Send.
  */
 function Answers({ message, question }: { message: Message; question: Question }) {
   const computer = useActiveComputer();
+  const scope = useId();
   const [sending, setSending] = useState(false);
   const { connection } = question;
   const answer = (value: AskReply) => {
     if (sending) return;
     setSending(true);
-    const signIn = connection && value === true;
+    const signIn = connection && !question.remember && value === true;
     (signIn ? connect(connection) : answerAsk(message, value))
       .catch((failure) => problem(signIn ? "Couldn't connect" : "Couldn't answer", failure))
       .finally(() => setSending(false));
@@ -330,6 +330,20 @@ function Answers({ message, question }: { message: Message; question: Question }
           </Button>
         )}
         <span className="ml-auto flex gap-2">{pair("Skip", "Hand back")}</span>
+      </div>
+    );
+  }
+  if (question.remember) {
+    return (
+      <div className="flex w-full flex-wrap items-center gap-2" data-testid="ask-answers">
+        <div id={scope} className="w-full text-sm wrap-anywhere">
+          <span className="block text-xs text-ink2">“Always allow” applies to</span>
+          <span>{question.remember}</span>
+        </div>
+        <Button aria-describedby={scope} disabled={sending} onClick={() => answer({ remember: true })} className="h-auto min-h-8 max-w-full py-1 whitespace-normal">
+          Always allow for this bot
+        </Button>
+        <span className="ml-auto flex flex-wrap justify-end gap-2">{pair("Deny", "Allow once")}</span>
       </div>
     );
   }

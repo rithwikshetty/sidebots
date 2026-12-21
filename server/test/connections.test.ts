@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type ConditionCheck } from "../src/store.ts";
-import { createConnections } from "../src/connections.ts";
+import { CONNECTION_TOOLS, createConnections } from "../src/connections.ts";
 
 // What a sign-in to Gmail, one to Google Calendar and one to Google Drive ask Google to allow, as Google names it back.
 const EVERYTHING = ["openid", "userinfo.email", "gmail.modify", "calendar.events", "calendar.calendarlist.readonly", "drive.readonly", "drive.file"].map((scope) => (scope === "openid" ? scope : `https://www.googleapis.com/auth/${scope}`)).join(" ");
@@ -30,7 +30,7 @@ function setup(answer: (name: string, args: Record<string, any>) => unknown = ()
     sent,
     prepareCalendar,
     calendarQuestion: (tool: string, input: object) => prepareCalendar(tool, input).then((r) => r.question),
-    use: (tool: string, input: unknown, context?: { agentHome?: string }) => connections.use(person.id, tool, input, context),
+    use: (tool: string, input: unknown, context?: { agentHome?: string; checkAllowed?: () => string | null }) => connections.use(person.id, tool, input, context),
     account: () => connections.account(person.id, "calendar"),
     meetings: (minutes: number, last?: ConditionCheck) => connections.approachingMeetings(person.id, minutes, last, new AbortController().signal),
     ended: (minutes: number, last?: ConditionCheck) => connections.endedMeetings(person.id, minutes, last, new AbortController().signal),
@@ -296,6 +296,63 @@ test("calendar writes target only the requested calendar and fields, notify gues
   assert.deepEqual(sent, [["update_event", { eventId: "e1", summary: "Dinner", location: "", description: "", notificationLevel: "ALL" }]]);
   assert.equal(await use("calendar_remove_event", { id: "e1", calendar: "primary" }), "Removed.");
   assert.deepEqual(sent.at(-1), ["delete_event", { eventId: "e1", notificationLevel: "ALL" }]);
+});
+
+test("one Google Calendar review lists all ten events and pins the account, calendar and reviewed invitations", async () => {
+  const tool = "calendar_add_events";
+  const meta = CONNECTION_TOOLS.find(({ name }) => name === tool);
+  assert.deepEqual([meta?.connection, meta?.checked], ["calendar", "acts"]);
+  const { prepareCalendar, use, sent } = setup((name, args) => name === "list_calendars"
+    ? { calendars: [{ id: "work-id", summary: "Work" }] }
+    : { id: args.summary, htmlLink: `https://calendar.example/${args.summary}` });
+  const guests = ["anna@example.com"];
+  const events = [
+    { title: "Kickoff", start: "2026-12-15T15:00", end: "2026-12-15T16:00", guests, place: "Office", notes: "Bring plans" },
+    ...Array.from({ length: 9 }, (_, i) => ({ title: `Day ${i + 1}`, start: `2026-12-${16 + i}`, end: `2026-12-${17 + i}` })),
+  ];
+  const { question, updatedInput } = await prepareCalendar(tool, { calendar: "Work", events });
+  assert.deepEqual(sent, [["list_calendars", { pageSize: 250 }]]);
+  assert.equal(question.what, "Add 10 events?");
+  assert.deepEqual(question.facts, [["Calendar", "Work"], ["Account", "alex@example.com"]]);
+  assert.deepEqual(JSON.parse(question.detail), { account: "alex@example.com", calendar: "work-id", events });
+  const lines = question.text!.split("\n\n");
+  assert.deepEqual(lines.map((line) => line.split("\n")[0]), events.map(({ title }, i) => `${i + 1}. ${title}`));
+  assert.match(lines[0].replace(/\s+/g, " "), /15 Dec 2026.*3:00 – 4:00 pm.*Office.*anna@example.com.*Bring plans/);
+  assert.match(lines[9], /24 Dec 2026, all day/);
+  guests.push("unreviewed@example.com");
+  const result = await use(tool, updatedInput);
+  assert.match(result, /^Added 10 events\./);
+  assert.match(result, /https:\/\/calendar.example\/Day 9/);
+  assert.deepEqual(sent.slice(1).map(([name, args]) => [name, args.calendarId, args.summary]), events.map(({ title }) => ["create_event", "work-id", title]));
+  assert.deepEqual(sent[1][1].attendees, [{ email: "anna@example.com" }]);
+  assert.equal(sent[1][1].notificationLevel, "ALL");
+  assert.equal(sent[10][1].allDay, true);
+});
+
+test("a bad later event or a second calendar or account prevents the whole group from starting", async () => {
+  const { prepareCalendar, use, sent } = setup();
+  const event = { title: "Trip", start: "2026-12-23", end: "2026-12-24" };
+  for (const invalid of [{ end: event.start }, { start: "2026-12-23T10:00" }, { account: "other@example.com" }, { calendar: "Work" }]) {
+    const input = { events: [event, { ...event, ...invalid }] };
+    await assert.rejects(prepareCalendar("calendar_add_events", input));
+    await use("calendar_add_events", input);
+  }
+  assert.deepEqual(sent, []);
+});
+
+test("grouped creation stops on an unconfirmed event or revoked access without retrying", async () => {
+  const events = ["First", "Second", "Third"].map((title) => ({ title, start: "2026-12-23", end: "2026-12-24" }));
+  const { use, sent } = setup((_, args) => args.summary === "Second"
+    ? Response.json({ error: { message: "Unavailable" } }, { status: 503 })
+    : { id: "e1" });
+  const result = await use("calendar_add_events", { events });
+  assert.match(result, /Confirmed 1 of 3 events.*First.*e1.*Second.*Unavailable.*Third — Not attempted/s);
+  assert.deepEqual(sent.map(([, args]) => args.summary), ["First", "Second"]);
+
+  sent.length = 0;
+  const revoked = await use("calendar_add_events", { events }, { checkAllowed: () => sent.length ? "Access revoked" : null });
+  assert.match(revoked, /Confirmed 0 of 3 events.*First.*Access revoked.*Second — Not attempted.*Third — Not attempted/s);
+  assert.deepEqual(sent.map(([, args]) => args.summary), ["First"]);
 });
 
 test("adding keeps the calendar id even if its name is reused, and removing stops after a rename of the event", async () => {

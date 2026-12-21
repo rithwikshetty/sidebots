@@ -8,7 +8,7 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Request } from "@playwright/test";
-import { PROVIDERS, scheduleWords } from "../../server/src/contract.ts";
+import { APPROVAL_MODES, PROVIDERS, scheduleWords } from "../../server/src/contract.ts";
 import { COST_NOTE, KINDS, dollars, usedBy } from "../../client/usage.ts";
 import { expect, test } from "./fixtures.ts";
 import {
@@ -226,6 +226,28 @@ test.describe("an agent's page", () => {
     await page.getByRole("switch", { name: "Hide" }).click();
     await expect(page.getByTestId("hidden-agents")).toHaveText(/Hidden · 1/);
     await expect(page.getByTestId(`agent-${atlas.id}`)).toBeVisible();
+  });
+
+  test("approvals default to Auto and full access needs confirmation for this agent", async ({ page, server }) => {
+    await openAgentPage(page, (await agentNamed(server, "Pip")).id);
+    const approvals = page.getByTestId("agent-approvals");
+    const full = approvals.getByRole("radio", { name: APPROVAL_MODES.full.name });
+    const supervised = approvals.getByRole("radio", { name: APPROVAL_MODES.supervised.name });
+    await expect(approvals.getByRole("radio", { name: APPROVAL_MODES.auto.name })).toBeChecked();
+    await supervised.click();
+    await expect(approvals).toContainText(APPROVAL_MODES.supervised.description);
+    await until(() => agentNamed(server, "Pip"), (agent) => agent.approval_mode === "supervised");
+    await full.click();
+    const confirm = page.getByTestId("confirm");
+    await expect(confirm).toContainText("Give Pip full access?");
+    await expect(confirm).toContainText("scheduled jobs");
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await expect(supervised).toBeChecked();
+    await full.click();
+    await confirm.getByRole("button", { name: "Give full access" }).click();
+    await expect(full).toBeChecked();
+    await until(() => agentNamed(server, "Pip"), (agent) => agent.approval_mode === "full");
+    expect((await agentNamed(server, "Atlas")).approval_mode ?? "auto").toBe("auto");
   });
 
   test("Delete agent asks first, and Cancel keeps the agent", async ({ page, server }) => {

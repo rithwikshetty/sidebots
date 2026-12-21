@@ -340,7 +340,7 @@ const runTurn: RunTurn = async (turn) => {
       allowedTools: tools.filter((each) => each.checked !== "reads").map((each) => `mcp__sidebots__${each.name}`),
       permissionMode: "auto",
       disallowedTools: ["AskUserQuestion"],
-      // Connection actions ask at execution, including when auto mode allows them.
+      // Sidebots checks connected actions at execution.
       canUseTool: async (toolName, input, { signal, mcpServer, decisionReason }) => {
         if (mcpServer && Object.hasOwn(attachedServers, mcpServer.name)) return { behavior: "allow", updatedInput: input };
         if (tools.some((each) => each.checked === "acts" && toolName === `mcp__sidebots__${each.name}`)) return { behavior: "allow", updatedInput: input };

@@ -295,10 +295,33 @@ test.describe("asks in seeded chats", () => {
       await expect(card.getByTestId("code-block")).toHaveCount(0);
     };
     await checkMail();
-    await card.getByRole("button", { name: "Allow", exact: true }).click();
+    await card.getByRole("button", { name: "Allow once" }).click();
     await expect(body).toBeHidden();
     await card.getByTestId("ask-receipt").click();
     await checkMail();
+    expect((await agentOf(server, id)).approvals ?? []).toEqual([]);
+  });
+
+  test("a remembered Gmail permission shows its scope and can be revoked in the agent's settings", async ({ page, server }) => {
+    const id = await openChat(page, server, "Pip");
+    await sendFromApp(page, "/ask gmail");
+    const ask = await waitingAsk(server, id);
+    const scope = ask.question!.remember!;
+    expect(scope).toBeTruthy();
+    const answers = askRow(page, ask).getByTestId("ask-answers");
+    await expect(answers.getByText(scope, { exact: true })).toBeVisible();
+    await expect(answers.getByRole("button", { name: "Deny" })).toBeVisible();
+    await expect(answers.getByRole("button", { name: "Allow once" })).toBeVisible();
+    await answers.getByRole("button", { name: "Always allow for this bot" }).click();
+    await expect(answers).toBeHidden();
+    const saved = await until(() => agentOf(server, id), (agent) => agent.approvals?.length === 1);
+    const { label } = saved.approvals![0];
+    await page.getByTestId("chat-agent").click();
+    const approvals = page.getByTestId("agent-approvals");
+    await expect(approvals.getByText(label, { exact: true })).toBeVisible();
+    await approvals.getByRole("button", { name: `Revoke ${label}` }).click();
+    await expect(approvals.getByText(label, { exact: true })).toBeHidden();
+    await until(() => agentOf(server, id), (agent) => !agent.approvals?.length);
   });
 
   test("asks that ended long ago say how they ended", async ({ page, server }) => {

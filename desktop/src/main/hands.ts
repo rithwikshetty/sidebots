@@ -44,7 +44,8 @@ export function hands(doing: Doing): Did {
     if ((el.getAttribute("autocomplete") ?? "").toLowerCase().split(/\s+/).some((token) => SECRET_FILL.test(token))) return true;
     return [el.name, el.id, nameOf(el), el.getAttribute("placeholder") ?? ""].some((words) => SECRET.test(words.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ")));
   };
-  const secrets = [...document.querySelectorAll<HTMLElement>("input, textarea, select")].filter((el) => isSecret(el) && shown(el));
+  const payment = (el: HTMLElement) => /^(?:(?:confirm|agree|accept|continue) (?:and|&) )?(?:pay\b|purchase(?: now)?$|buy now\b|place (?:my |your )?order\b|(?:submit|confirm|complete|make) (?:a )?(?:payment|purchase|order)\b)/i.test(nameOf(el));
+  const secrets = [...document.querySelectorAll<HTMLElement>("input, textarea, select, button, [role=button]")].filter((el) => shown(el) && (isSecret(el) || (formOf(el) && (!isInput(el) || el.type === "submit" || el.type === "button") && payment(el))));
   // What a form with a secret in it sends is the person's to send. Outside a form, any secret on the page that is outside one too counts.
   const sendsSecret = (el: HTMLElement) => secrets.some((secret) => formOf(secret) === formOf(el));
 
@@ -58,6 +59,7 @@ export function hands(doing: Doing): Did {
       if (isSelect(el)) return { role: "choice", name, value: short(el.selectedOptions[0]?.label), options: [...el.options].slice(0, OPTIONS).map((option) => short(option.label)) };
       return { role: "field", name, value: short(isInput(el) || isArea(el) ? el.value : el.innerText) };
     }
+    if (payment(el)) return { role: "button", name, private: true };
     if (el.tagName === "A" && (role === null || role === "link")) {
       const { href, protocol } = el as HTMLAnchorElement;
       // A link that goes nowhere is a button by another name.

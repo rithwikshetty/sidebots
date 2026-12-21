@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { AudioLines, ChevronRight, CircleAlert, CircleCheck, Clock3, NotebookText, X } from "lucide-react";
-import { selectionWords, SHARED_MEMORY_CHARS, USAGE_DAYS, plainText, type About, type AgentWithLatest, type Fact, type Job, type Message, type Catalogs } from "@server/contract.ts";
+import { APPROVAL_MODES, selectionWords, SHARED_MEMORY_CHARS, USAGE_DAYS, plainText, type About, type AgentWithLatest, type ApprovalMode, type Fact, type Job, type Message, type Catalogs } from "@server/contract.ts";
 import { ApiError } from "@client/api.ts";
 import { accessNote, startingAccess, withAccess } from "@client/connections.ts";
 import { WORK } from "@client/suggestions.ts";
@@ -16,6 +16,7 @@ import { AvatarPicker } from "../ui/AvatarPicker.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
 import { BrandLogo } from "../ui/BrandLogo.tsx";
 import { Button, IconButton } from "../ui/Button.tsx";
+import { confirm } from "../ui/Confirm.tsx";
 import { Switch } from "../ui/Switch.tsx";
 import { ColorPicker } from "./ColorPicker.tsx";
 import { FactEditor, FactsSection } from "./Facts.tsx";
@@ -275,6 +276,7 @@ function SettingsTab({ agent, change, edit, turn }: { agent: AgentWithLatest; ch
       </Section>
 
       <AccessSection agent={agent} change={change} />
+      <ApprovalSection agent={agent} change={change} />
 
       <Section>
         <RowButton onClick={() => void confirmDelete(agent)} className="text-sm font-medium text-danger hover:text-danger" data-testid="delete-agent">
@@ -282,6 +284,47 @@ function SettingsTab({ agent, change, edit, turn }: { agent: AgentWithLatest; ch
         </RowButton>
       </Section>
     </>
+  );
+}
+
+function ApprovalSection({ agent, change }: { agent: AgentWithLatest; change: (changes: AgentChanges) => void }) {
+  const mode = agent.approval_mode ?? "auto";
+  const choose = async (next: ApprovalMode) => {
+    if (next === "full") {
+      const yes = await confirm({
+        title: `Give ${agent.name} full access?`,
+        message: "This bot and its scheduled jobs can send messages, delete files and take other actions without Sidebots asking first. Sensitive browser steps still need you.",
+        action: "Give full access",
+        destructive: true,
+      });
+      if (!yes) return;
+    }
+    change({ approval_mode: next });
+  };
+  return (
+    <Section testId="agent-approvals">
+      <SectionTitle>Approvals</SectionTitle>
+      <Choices
+        label="Approvals"
+        options={{ supervised: APPROVAL_MODES.supervised.name, auto: APPROVAL_MODES.auto.name, full: APPROVAL_MODES.full.name }}
+        value={mode}
+        onChange={choose}
+      />
+      <p className="mt-1 text-xs text-pretty text-ink2">{APPROVAL_MODES[mode].description}</p>
+      {agent.approvals?.length ? (
+        <div className="mt-4">
+          <SectionTitle>Remembered in Auto</SectionTitle>
+          {agent.approvals.map(({ key, label }) => (
+            <Row key={key}>
+              <RowText title={label} />
+              <Button size="sm" variant="ghost" className="text-tint-ink" aria-label={`Revoke ${label}`} onClick={() => change({ revoke_approval: key })}>
+                Revoke
+              </Button>
+            </Row>
+          ))}
+        </div>
+      ) : null}
+    </Section>
   );
 }
 

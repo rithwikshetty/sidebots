@@ -107,6 +107,29 @@ test("what a private field holds is never read, and neither it nor its form's bu
   expect(search.clicks).toBe(1);
 });
 
+test.each(["Pay now", "Confirm and pay", "Purchase"])("%s needs the person, including submission through another field", (text) => {
+  const form = { requestSubmit: vi.fn() };
+  add({ tag: "input", attributes: { type: "email" }, form });
+  const button = add({ tag: "button", text, form });
+  const { elements } = read();
+  expect(elements[1]!.private).toBe(true);
+  expect(run({ do: "press", element: elements[1]! }).outcome).toBe("private");
+  expect(run({ do: "fill", fields: [{ element: elements[0]!, value: "me@example.com" }], submit: true }).outcome).toBe("private");
+  expect(button.clicks).toBe(0);
+  expect(form.requestSubmit).not.toHaveBeenCalled();
+});
+
+test("purchase history and order lookups are ordinary navigation and search", () => {
+  const form = { requestSubmit: vi.fn() };
+  add({ tag: "a", text: "Purchase history", href: "https://shop.example/orders", protocol: "https:" });
+  add({ tag: "input", attributes: { type: "text", "aria-label": "Purchase order number" }, form });
+  add({ tag: "button", text: "Find purchase", form });
+  const { elements } = read();
+  expect(elements[0]!.role).toBe("link");
+  expect(run({ do: "fill", fields: [{ element: elements[1]!, value: "123" }], submit: true }).outcome).toBe("done");
+  expect(form.requestSubmit).toHaveBeenCalledOnce();
+});
+
 test("a form with a private field in it isn't sent with what was filled in beside it", () => {
   const form = { requestSubmit: vi.fn() };
   const email = add({ tag: "input", attributes: { type: "email", "aria-label": "Email" }, form });

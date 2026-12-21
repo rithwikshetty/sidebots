@@ -29,7 +29,7 @@ const DOT = 6;
  * thing it is, this one in plain words, the facts that matter, the words of
  * a message it would send and the provider's reason for asking, over the
  * thing itself behind a tap, when the card doesn't say it already, and the
- * two answers. The agent goes on, or leaves the thing undone, as soon as one
+ * answers. The agent goes on, or leaves the thing undone, as soon as one
  * is tapped. One that is `arriving` came in while the chat was open, and a
  * ring of the chat's colour spreads from it. Once answered, or left, it is a
  * short line that says how it ended and opens to what was asked. A suggestion
@@ -171,7 +171,7 @@ function Facts({ question, theme, raised = false }: { question: Question; theme:
 function Ring({ color }: { color: string }) {
   const spread = useSharedValue(0);
   useEffect(() => {
-    spread.value = withDelay(RING_AFTER_MS, withTiming(1, RING));
+    spread.set(withDelay(RING_AFTER_MS, withTiming(1, RING)));
   }, [spread]);
   const ring = useAnimatedStyle(() => ({
     opacity: interpolate(spread.value, [0, 0.05, 1], [0, 0.5, 0]),
@@ -184,7 +184,7 @@ function Ring({ color }: { color: string }) {
 function Beacon({ color }: { color: string }) {
   const sent = useSharedValue(0);
   useEffect(() => {
-    sent.value = withRepeat(withTiming(1, BEACON), -1);
+    sent.set(withRepeat(withTiming(1, BEACON), -1));
   }, [sent]);
   const ring = useAnimatedStyle(() => ({
     opacity: interpolate(sent.value, [0, 0.7, 1], [0.6, 0, 0]),
@@ -297,8 +297,8 @@ function Receipt({ message, question, ask, from, settling }: { message: Message;
 }
 
 /**
- * The answers to an ask that waits, the one that lets the agent go on last
- * and in the chat's colour: Don't allow and Allow, Not now and Connect for a
+ * The answers to an ask that waits, with a scope under the option to remember
+ * an approval. Other asks have Don't allow and Allow, Not now and Connect for a
  * connection, which takes the person through the app's sign-in, and Not now
  * and Start for a suggestion. One that hands the person the shared browser
  * says where the browser is, and has Skip and Hand back. A choice or a
@@ -307,7 +307,7 @@ function Receipt({ message, question, ask, from, settling }: { message: Message;
 function Answers({ message, question }: { message: Message; question: Question }) {
   const theme = useTheme();
   const [sending, setSending] = useState(false);
-  const { connection } = question;
+  const { connection, remember } = question;
   const suggestion = isSuggestion(message);
   const answer = (value: AskReply) => {
     if (sending) return;
@@ -330,16 +330,26 @@ function Answers({ message, question }: { message: Message; question: Question }
           disabled={sending}
           accessibilityRole="button"
           style={({ pressed }) => [styles.answer, !suggestion && [styles.wide, { backgroundColor: theme.field }], { opacity: pressed || sending ? 0.6 : 1 }]}>
-          <Text style={[styles.answerText, { color: suggestion ? theme.ink2 : theme.ink }]}>{connection || suggestion ? "Not now" : question.takeover ? "Skip" : "Don't allow"}</Text>
+          <Text style={[styles.answerText, { color: suggestion ? theme.ink2 : theme.ink }]}>{connection || suggestion ? "Not now" : question.takeover ? "Skip" : remember ? "Deny" : "Don't allow"}</Text>
         </Pressable>
         <Pressable
           onPress={() => answer(true)}
           disabled={sending}
           accessibilityRole="button"
           style={({ pressed }) => [styles.answer, !suggestion && styles.wide, { backgroundColor: theme.tint, opacity: pressed || sending ? 0.6 : 1 }]}>
-          <Text style={[styles.answerText, { color: theme.onTint }]}>{connection ? "Connect" : suggestion ? "Start" : question.takeover ? "Hand back" : "Allow"}</Text>
+          <Text style={[styles.answerText, { color: theme.onTint }]}>{connection ? "Connect" : suggestion ? "Start" : question.takeover ? "Hand back" : remember ? "Allow once" : "Allow"}</Text>
         </Pressable>
       </View>
+      {remember ? (
+        <Pressable
+          onPress={() => answer({ remember: true })}
+          disabled={sending}
+          accessibilityRole="button"
+          style={({ pressed }) => [styles.answer, styles.remember, { backgroundColor: theme.field, opacity: pressed || sending ? 0.6 : 1 }]}>
+          <Text style={[styles.answerText, { color: theme.ink }]}>Always allow for this bot</Text>
+          <Text style={[styles.notice, styles.scope, { color: theme.ink2 }]}>{remember}</Text>
+        </Pressable>
+      ) : null}
     </Animated.View>
   );
 }
@@ -448,5 +458,7 @@ const styles = StyleSheet.create({
   answer: { minHeight: 44, maxWidth: "100%", justifyContent: "center", paddingHorizontal: 14, paddingVertical: 7, borderRadius: 12, borderCurve: "continuous" },
   wide: { flexGrow: 1, minWidth: 108 },
   answerText: { textAlign: "center", fontSize: 15, fontWeight: "600" },
+  remember: { marginTop: 8, gap: 3 },
+  scope: { textAlign: "center" },
   choice: { textAlign: "left" },
 });
